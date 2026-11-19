@@ -12,10 +12,10 @@
 // The upstream connection ending, or any send to it failing, closes the client and exits 1.
 //
 // Two shapes of the sending side are kept on purpose:
-//   - a request header is never forwarded until all 33 bytes are in hand, and never ends a large send: server.c
-//     reads a header with one recv() and drops the client if it is short, so a header split across sends could end
-//     the session. Small requests are coalesced into sends of at most STAGE bytes; a large payload goes header
-//     alone, then the payload streamed as it arrives.
+//   - a request is forwarded only once it has arrived whole, header and payload (store and forward, bounded by
+//     server.c's 64 MB bulk buffer), so a client that dies mid-message leaves nothing of it upstream. And a header
+//     never ends a large send: server.c reads a header with one recv() and drops the client if it is short. Small
+//     requests are coalesced into sends of at most STAGE bytes; a large one goes header alone, then its payload.
 //   - a reply that carries a descriptor goes to the client as one 17-byte sendmsg with the fd attached, as server.c
 //     sends it: the client's recvmsg (pci_tinygpu.c rpc()) fails on anything but exactly 17 bytes.
 #include "../common/tg.h"
@@ -46,7 +46,7 @@ static uint64_t g_fifo_head, g_fifo_tail;   // entries [head, tail)
 static int g_client = -1, g_client_alive;
 static unsigned g_session;
 // per-session counters, printed when the client goes
-static unsigned long g_n_req, g_n_posted, g_n_cmdreg, g_n_map, g_n_mapfd, g_n_dropped, g_n_padded;
+static unsigned long g_n_req, g_n_posted, g_n_cmdreg, g_n_map, g_n_mapfd, g_n_dropped, g_n_cut;
 
 static void say(const char *fmt, ...) {
   va_list ap;
@@ -109,56 +109,83 @@ static void note_request(const tg_req_t *q) {
   }
 }
 
-static void serve_client(int cfd) {
+// One whole request, header and payload, goes upstream. Small ones are coalesced into the stage; a large one goes
+// header alone, then its payload, so no header ever ends a large send.
+static void forward_whole(const uint8_t *m, size_t total) {
+  tg_req_t q;
+  memcpy(&q, m, sizeof(q));
+  note_request(&q);
+  if (tg_req_answered(q.cmd)) fifo_push(&q);
+  if (total <= STAGE) {
+    if (g_stage_len + total > STAGE) stage_flush();
+    stage_put(m, total);
+  } else {
+    stage_flush();
+    up_send(m, sizeof(q));
+    up_send(m + sizeof(q), total - sizeof(q));
+  }
+}
+
+// THE RULE: a request goes upstream only once it has arrived whole, header and entire payload. A message still
+// arriving is held here (up to TG_MAX_PAYLOAD), so a client that dies mid-message leaves nothing of it upstream and
+// the stream stays framed without inventing a byte. Whole messages already in the read buffer go straight from it.
+static uint8_t *g_msg;
+static size_t g_msg_cap;
+// 0 when the client ended its side (end of file), -1 on an error or a request icudad refuses
+static int serve_client(int cfd) {
   static uint8_t buf[CBUF];
-  uint8_t hdr[sizeof(tg_req_t)];
-  size_t have = 0;          // header bytes in hand
-  uint64_t pay_left = 0;    // payload bytes still to come for the current request
-  int pay_big = 0;          // that payload is streamed, not staged
+  size_t mlen = 0;      // bytes of the incomplete message held in g_msg
+  uint64_t total = 0;   // its full size, once its header is in
+  int rc = 0;
   for (;;) {
     ssize_t n = recv(cfd, buf, sizeof(buf), 0);
     if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
+    if (n <= 0) { rc = n == 0 ? 0 : -1; break; }
     for (uint8_t *p = buf, *end = buf + n; p < end;) {
-      if (!pay_left) {
-        size_t take = sizeof(hdr) - have < (size_t)(end - p) ? sizeof(hdr) - have : (size_t)(end - p);
-        memcpy(hdr + have, p, take);
-        have += take;
-        p += take;
-        if (have < sizeof(hdr)) break;
-        have = 0;
+      if (!mlen && (size_t)(end - p) >= sizeof(tg_req_t)) {
         tg_req_t q;
-        memcpy(&q, hdr, sizeof(q));
-        note_request(&q);
-        if (tg_req_answered(q.cmd)) fifo_push(&q);
+        memcpy(&q, p, sizeof(q));
         uint64_t pay = tg_req_payload(&q);
-        pay_big = pay > STAGE - sizeof(hdr);
-        if (pay_big) { stage_flush(); up_send(hdr, sizeof(hdr)); }
-        else { if (g_stage_len + sizeof(hdr) + pay > STAGE) stage_flush(); stage_put(hdr, sizeof(hdr)); }
-        pay_left = pay;
-      } else {
-        size_t take = pay_left < (uint64_t)(end - p) ? (size_t)pay_left : (size_t)(end - p);
-        if (pay_big) up_send(p, take); else stage_put(p, take);
-        pay_left -= take;
-        p += take;
+        if (pay > TG_MAX_PAYLOAD) goto refuse;
+        if ((uint64_t)(end - p) >= sizeof(q) + pay) { forward_whole(p, sizeof(q) + (size_t)pay); p += sizeof(q) + pay; continue; }
       }
+      if (mlen < sizeof(tg_req_t)) {
+        size_t take = sizeof(tg_req_t) - mlen < (size_t)(end - p) ? sizeof(tg_req_t) - mlen : (size_t)(end - p);
+        if (g_msg_cap < sizeof(tg_req_t)) { g_msg = realloc(g_msg, g_msg_cap = 64 << 10); if (!g_msg) { say("out of memory"); exit(1); } }
+        memcpy(g_msg + mlen, p, take);
+        mlen += take;
+        p += take;
+        if (mlen < sizeof(tg_req_t)) break;
+        tg_req_t q;
+        memcpy(&q, g_msg, sizeof(q));
+        uint64_t pay = tg_req_payload(&q);
+        if (pay > TG_MAX_PAYLOAD) goto refuse;
+        total = sizeof(q) + pay;
+        if (g_msg_cap < total) { g_msg = realloc(g_msg, g_msg_cap = (size_t)total); if (!g_msg) { say("out of memory"); exit(1); } }
+      }
+      size_t take = total - mlen < (uint64_t)(end - p) ? (size_t)(total - mlen) : (size_t)(end - p);
+      memcpy(g_msg + mlen, p, take);
+      mlen += take;
+      p += take;
+      if (mlen == total) { forward_whole(g_msg, (size_t)total); mlen = 0; }
     }
     stage_flush();
   }
-  // The client is gone. Leave the upstream on a message boundary: a cut header was never sent and is dropped; a
-  // cut payload has its header upstream already, and the server is waiting for the rest, so it gets zeros.
-  if (have) say("client cut a request header after %zu of %zu bytes; dropped, nothing of it was forwarded", have, sizeof(hdr));
-  if (pay_left) {
-    say("client cut a write payload with %llu bytes to go; padding them with zeros to keep the upstream in step",
-        (unsigned long long)pay_left);
-    g_n_padded += pay_left;
-    static const uint8_t zeros[64 << 10];
-    while (pay_left) {
-      size_t take = pay_left < sizeof(zeros) ? (size_t)pay_left : sizeof(zeros);
-      up_send(zeros, take);
-      pay_left -= take;
-    }
+  if (mlen) {
+    g_n_cut++;
+    say("client cut a message after %zu of %llu bytes; dropped, nothing of it was forwarded", mlen,
+        (unsigned long long)(mlen < sizeof(tg_req_t) ? sizeof(tg_req_t) : total));
   }
+  goto out;
+refuse:
+  say("client sent a request whose payload is over %llu bytes (server.c's bulk buffer); dropping the client, "
+      "nothing of that request was forwarded", (unsigned long long)TG_MAX_PAYLOAD);
+  stage_flush();
+  rc = -1;
+out:
+  // a message buffer grown for a bulk write is not kept for the next client
+  if (g_msg_cap > (1u << 20)) { free(g_msg); g_msg = NULL; g_msg_cap = 0; }
+  return rc;
 }
 
 // ---- upstream thread: upstream -> client ----
@@ -332,22 +359,24 @@ int main(int argc, char **argv) {
     g_session++;
     g_client = cfd;
     g_client_alive = 1;
-    g_n_req = g_n_posted = g_n_cmdreg = g_n_map = g_n_mapfd = g_n_dropped = g_n_padded = 0;
+    g_n_req = g_n_posted = g_n_cmdreg = g_n_map = g_n_mapfd = g_n_dropped = g_n_cut = 0;
     pthread_mutex_unlock(&g_mu);
     say("client %u connected", g_session);
 
-    serve_client(cfd);
+    int ended = serve_client(cfd);
 
-    // replies still owed to this client are read and dropped before anyone else gets a byte
+    // Replies still owed to this client come back before anyone else gets a byte. A client that only ended its
+    // sending side (end of file: a half-close, or a process that died) is still sent them, as server.c would have;
+    // to a dead one the send fails and the rest is dropped. After an error or a refused request they are dropped.
     pthread_mutex_lock(&g_mu);
-    g_client_alive = 0;
+    if (ended != 0) g_client_alive = 0;
     unsigned long owed = (unsigned long)(g_fifo_tail - g_fifo_head);
     while (g_fifo_head != g_fifo_tail) pthread_cond_wait(&g_cv, &g_mu);
     g_client = -1;
     pthread_mutex_unlock(&g_mu);
     close(cfd);
     say("client %u gone: %lu requests (%lu posted), %lu PCI_COMMAND writes, %lu MAP_SYSMEM_FD, %lu MAP_SYSMEM, "
-        "%lu replies owed at the end, %lu reply bytes dropped, %lu payload bytes padded",
-        g_session, g_n_req, g_n_posted, g_n_cmdreg, g_n_mapfd, g_n_map, owed, g_n_dropped, g_n_padded);
+        "%lu replies owed at the end, %lu reply bytes dropped, %lu cut messages dropped",
+        g_session, g_n_req, g_n_posted, g_n_cmdreg, g_n_mapfd, g_n_map, owed, g_n_dropped, g_n_cut);
   }
 }

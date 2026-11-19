@@ -21,6 +21,9 @@ _Static_assert(sizeof(tg_resp_t) == 17, "response is 17 packed bytes");
 
 #define TG_PCI_COMMAND 0x04
 #define TG_PCI_COMMAND_MASTER 0x4
+// the largest payload a request may carry: server.c's BULK_BUF_SIZE (64 MB), which MMIO_WRITE's recvall fills
+// without a bound check; macuda's tg_wr_block does not chunk, so this is the real limit
+#define TG_MAX_PAYLOAD (64ull << 20)
 #define TG_SOCKBUF (64 << 20)   // what pci_tinygpu.c:724-725 and server.c's handle_client both ask for
 
 // Framing. A request is the header plus arg1 payload bytes for MMIO_WRITE, SYSMEM_WRITE and PROBE (server.c

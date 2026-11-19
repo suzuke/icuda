@@ -34,6 +34,8 @@ static const char *g_path;
 // MOCK_TG_SPLIT=1: every reply header goes in two sends 2 ms apart (5 bytes, with the fd if any, then 12), so a
 // reader sees it straddle two reads. server.c never does this; it is here to exercise icudad's reassembly.
 static int g_split;
+// MOCK_TG_TRACE=1: one stderr line per request read, so a test can show what did and did not reach the server
+static int g_trace;
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
 
@@ -130,6 +132,8 @@ static void serve(int fd) {
       fprintf(stderr, "mock: SHORT HEADER (%zd of %zu bytes); ending the session as server.c would\n", n, sizeof(q));
       break;
     }
+    if (g_trace)
+      fprintf(stderr, "mock: req cmd=%u bar=%u off=%#llx len=%llu\n", q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
     int rc = 0;
     switch (q.cmd) {
     case CMD_PING: case CMD_RESIZE_BAR: case CMD_RESET: rc = send_resp(fd, 0, 0, 0, -1); break;
@@ -190,6 +194,7 @@ int main(int argc, char **argv) {
   }
   if (!path) { fprintf(stderr, "usage: mock_tg --listen PATH\n"); return 2; }
   signal(SIGPIPE, SIG_IGN);
+  g_trace = getenv("MOCK_TG_TRACE") && !strcmp(getenv("MOCK_TG_TRACE"), "1");
   g_split = getenv("MOCK_TG_SPLIT") && !strcmp(getenv("MOCK_TG_SPLIT"), "1");
   // a fake card: the config space of a GA106 with memory decoding on and bus mastering off, BARs in a fixed pattern
   memset(g_cfg, 0, sizeof(g_cfg));

@@ -266,14 +266,21 @@ static void part_c(tgc_proc_t *proxy) {
   tg_resp_t r;
   size_t tl = 0;
   CHECK(tgc_rpc(c, CMD_MMIO_READ, 1, 0x800000, 1 << 20, 0, NULL, 0, &r, buf, sizeof(buf), &tl, NULL) == 0 && tl == sizeof(buf), "1 MB read");
-  int head_ok = 1, tail_ok = 1;
-  for (size_t i = 0; i < sizeof(g_cut); i++) head_ok &= buf[i] == 0xab;
-  for (size_t i = sizeof(g_cut); i < sizeof(buf); i++) tail_ok &= buf[i] == 0;
-  CHECK(head_ok && tail_ok, "the cut write landed as its 300 KB, then zeros (icudad padded the rest)");
+  {
+    // the direct mock never saw a write there: its bytes are the pattern both mocks started with
+    static uint8_t ref[1 << 20];
+    int d = tgc_connect_wait(sock_a, 2000);
+    size_t rl = 0;
+    CHECK(d >= 0 && tgc_rpc(d, CMD_MMIO_READ, 1, 0x800000, 1 << 20, 0, NULL, 0, &r, ref, sizeof(ref), &rl, NULL) == 0 && rl == sizeof(ref), "reference read, direct");
+    if (d >= 0) close(d);
+    CHECK(!memcmp(buf, ref, sizeof(buf)), "not one byte of the cut 1 MB write reached the server's BAR");
+  }
   CHECK(tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x250410de, "config read right after");
   CHECK(rd32(c, 0, 0x2000) == 0xfeedf00d, "mmio read right after");
   close(c);
-  CHECK(tgc_log_has(log_p, "padding them with zeros"), "icudad logged the padding");
+  CHECK(tgc_log_has(log_b, "mock: req cmd=7 bar=0 off=0x20004c len=4"), "the server saw the last posted write before the cut");
+  CHECK(!tgc_log_has(log_b, "cmd=7 bar=1 off=0x800000"), "the server never saw the cut message's header");
+  CHECK(tgc_log_has(log_p, "client cut a message after 307233 of 1048609 bytes"), "icudad logged the cut message as dropped");
 
   v = victim(cut_header);
   CHECK(v > 0, "victim 2 sent a cut header");
@@ -282,7 +289,34 @@ static void part_c(tgc_proc_t *proxy) {
   CHECK(c >= 0 && rd32(c, 0, 0x210000) == 0x0c0ffee0 && rd32(c, 0, 0x210004) == 0x0c0ffee1, "writes before the cut header landed");
   CHECK(tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x250410de, "served after a cut header");
   close(c);
-  CHECK(tgc_log_has(log_p, "cut a request header after 20 of 33 bytes"), "icudad logged the cut header");
+  CHECK(tgc_log_has(log_p, "client cut a message after 20 of 33 bytes"), "icudad logged the cut header");
+  CHECK(tgc_log_has(log_b, "off=0x210004") && !tgc_log_has(log_b, "cmd=7 bar=0 off=0x210008"), "the server saw the write before the cut header and nothing of it");
+
+  // a payload over server.c's 64 MB bulk buffer: refused whole, the client dropped, nothing of it forwarded
+  c = tgc_connect_wait(sock_p, 3000);
+  CHECK(c >= 0 && !tgc_send_req(c, CMD_MMIO_WRITE, 1, 0x900000, (64ull << 20) + 4, 0) && !tg_send_all(c, g_cut, 4096), "oversized write sent");
+  char x;
+  CHECK(c >= 0 && recv(c, &x, 1, 0) == 0, "icudad dropped the client that sent it");
+  if (c >= 0) close(c);
+  c = tgc_connect_wait(sock_p, 3000);
+  CHECK(c >= 0 && rd32(c, 0, 0x2000) == 0xfeedf00d, "next client served after the refusal");
+  if (c >= 0) close(c);
+  CHECK(!tgc_log_has(log_b, "cmd=7 bar=1 off=0x900000"), "the server never saw the oversized request");
+  CHECK(tgc_log_has(log_p, "payload is over 67108864 bytes"), "icudad said why");
+
+  // a half-close: requests sent, the sending side shut, replies still read; all of them must come
+  c = tgc_connect_wait(sock_p, 3000);
+  int okh = c >= 0;
+  if (okh) {
+    for (int i = 0; i < 3; i++) okh &= !tgc_send_req(c, CMD_CFG_READ, 0, 0, 4, 0);
+    okh &= !tgc_send_req(c, CMD_MMIO_READ, 1, 0x400000, 1 << 20, 0);
+    okh &= !shutdown(c, SHUT_WR);
+    for (int i = 0; i < 3; i++) okh &= tgc_take(c, CMD_CFG_READ, 4, &r, NULL, 0, NULL) == 0 && r.resp0 == 0x250410de;
+    okh &= tgc_take(c, CMD_MMIO_READ, 1 << 20, &r, buf, sizeof(buf), &tl) == 0 && tl == sizeof(buf);
+    okh &= recv(c, &x, 1, 0) == 0;
+    close(c);
+  }
+  CHECK(okh, "a client that half-closes still gets every reply it is owed, then end of file");
 
   v = victim(unread_big_reply);
   CHECK(v > 0, "victim 3 asked for 1 MB and an fd");
@@ -478,9 +512,11 @@ int main(int argc, char **argv) {
   P.tail = malloc(TAILCAP);
 
   tgc_proc_t ma = {0}, mb = {0}, px = {0};
+  setenv("MOCK_TG_TRACE", "1", 1);   // the mock behind icudad logs every request it reads
   int up = !tgc_spawn(&ma, log_a, (char *[]){g_mock, "--listen", sock_a, NULL}) && !tgc_spawn(&mb, log_b, (char *[]){g_mock, "--listen", sock_b, NULL}) &&
            !tgc_wait_path(sock_a, 3000) && !tgc_wait_path(sock_b, 3000) &&
            !tgc_spawn(&px, log_p, (char *[]){g_icudad, "--listen", sock_p, "--upstream", sock_b, NULL}) && !tgc_wait_path(sock_p, 3000);
+  unsetenv("MOCK_TG_TRACE");
   CHECK(up, "mocks and icudad started");
   if (up) {
     g_fd_d = tgc_connect_wait(sock_a, 2000);
