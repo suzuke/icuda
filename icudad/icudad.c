@@ -202,10 +202,11 @@ static int up_connect(void) {
 
 // ---- the client side ----
 
-// wait for ev on fd, or a signal (the wake pipe): 1 ready, 0 the deadline passed, -1 a signal asked icudad to stop
-static int wait_client(int fd, short ev, uint64_t deadline) {
+// wait for ev on fd, or a signal (the wake pipe): 1 ready, 0 the deadline passed, -1 a signal asked icudad to stop.
+// stoppable 0: a signal does not end the wait (the WEDGED refusal, which a signal does not end either)
+static int wait_client(int fd, short ev, uint64_t deadline, int stoppable) {
   for (;;) {
-    if (g_term) return -1;
+    if (g_term && stoppable) return -1;
     uint64_t now = tg_now_ns();
     if (now >= deadline) return 0;
     uint64_t ms = (deadline - now + 999999u) / 1000000u;
@@ -213,10 +214,11 @@ static int wait_client(int fd, short ev, uint64_t deadline) {
     int n = poll(p, 2, ms > 600000 ? 600000 : (int)ms);
     if (n < 0 && errno != EINTR) return 0;
     if (n > 0 && p[0].revents) return 1;
+    if (n > 0 && p[1].revents) wake_clear();
   }
 }
 // len bytes to the client, the first carrying `pass` (an fd, or -1), within the deadline. 0 sent, -1 not.
-static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadline) {
+static int cl_send_x(int fd, const void *buf, size_t len, int pass, uint64_t deadline, int stoppable) {
   size_t off = 0;
   while (off < len) {
     union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } cb;
@@ -235,11 +237,12 @@ static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadl
     ssize_t n = sendmsg(fd, &m, MSG_DONTWAIT);
     if (n > 0) { off += (size_t)n; pass = -1; continue; }   // the descriptor went with the first byte
     if (n < 0 && errno == EINTR) continue;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_client(fd, POLLOUT, deadline) == 1) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_client(fd, POLLOUT, deadline, stoppable) == 1) continue;
     return -1;
   }
   return 0;
 }
+static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadline) { return cl_send_x(fd, buf, len, pass, deadline, 1); }
 static void client_socket(int cfd) {
   int one = 1, lowat = 2048;
   setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -258,13 +261,13 @@ static const char WEDGED_MSG[] =
 _Static_assert(sizeof(WEDGED_MSG) - 1 <= TG_MAX_ERRMSG, "a client's tg_resp_check takes messages up to TG_MAX_ERRMSG");
 static void refuse_client(int cfd) {
   client_socket(cfd);
-  if (wait_client(cfd, POLLIN, tg_deadline_ms(1000)) == 1) {
+  if (wait_client(cfd, POLLIN, tg_deadline_ms(1000), 0) == 1) {
     uint8_t h[sizeof(tg_req_t)];
     (void)!recv(cfd, h, sizeof(h), 0);
   }
   tg_resp_t r = {.status = 1, .resp0 = sizeof(WEDGED_MSG) - 1, .resp1 = 0};
   uint64_t dl = tg_deadline_ms(1000);
-  if (cl_send(cfd, &r, sizeof(r), -1, dl) == 0) (void)cl_send(cfd, WEDGED_MSG, sizeof(WEDGED_MSG) - 1, -1, dl);
+  if (cl_send_x(cfd, &r, sizeof(r), -1, dl, 0) == 0) (void)cl_send_x(cfd, WEDGED_MSG, sizeof(WEDGED_MSG) - 1, -1, dl, 0);
   close(cfd);
   say("WEDGED: refused a client (server.c's refusal shape, with icudad's message)");
 }

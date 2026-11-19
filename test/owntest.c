@@ -364,6 +364,7 @@ static void c_verify_fails(void) {   // the card ignores the write: the read-bac
   if (g_ip.pid > 0) kill(g_ip.pid, SIGTERM);
   usleep(500000);
   CHECK(alive(&g_ip) && !mock_session_ended(), "SIGTERM while WEDGED: icudad stays, the upstream stays open");
+  CHECK(refused_wedged(), "and still refuses a new client with the message, after the signal");
   stop();
 }
 static void c_verify_recovers(void) {   // two writes ignored, the third lands: backoff, then recovered
