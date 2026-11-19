@@ -26,7 +26,7 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 ```
 
 這兩個環境變數代表人的同意，腳本自己不會設定。前者只交給 icudad，後者只交給最後直接讀卡的 robench，用戶端和 preflight
-兩個都拿不到。真 socket 上不接受 `MACUDA`、`ICUDA_BUILD` 指到預設以外的地方，也不接受任何 `KC_` 測試開關。
+兩個都拿不到。真 socket 上不接受 `MACUDA`、`ICUDA_BUILD` 指到預設以外的地方、任何 `KC_` 測試開關，也不接受 `--foreground`。
 
 **啟動方式：腳本會自己脫離。** 檢查通過後，它用 double fork 加 setsid 在獨立的 session 裡重新啟動自己。SIGHUP 忽略，
 stdin 是 `/dev/null`，輸出全部寫進 `<run dir>/run.log`。然後印出 run 目錄、`run.pid` 和一行 watch 指令，立刻返回。
@@ -53,7 +53,8 @@ main session 只做兩件事：用 `tail -f <run dir>/run.log` 看進度，並�
    都被忽略，不會讀到一半被打斷），再跑一次 preflight，並看整段期間 kernel 有沒有 DART 錯誤。
 
 正常情況每個階段大約 1 到 2 分鐘。每一步都有時限，最壞情況下，第二階段約 10 分鐘、第一階段約 15 分鐘
-（多了用戶端最長 300 秒和看門狗那一輪），之後一定會停下並寫出 DONE。最後的 `log show` 不在時限內，通常幾十秒。
+（多了用戶端最長 300 秒和看門狗那一輪），之後一定會停下並寫出 DONE。最後的 `log show` 不在時限內：mock 排練中
+（只涵蓋幾秒）不到 1 秒，跨幾分鐘的區間沒有量過。
 
 ## 過程中看什麼
 
@@ -97,7 +98,8 @@ exit 0 代表 bus master 已關閉。接著跑 preflight，再看 `icudad.log` �
   第一階段另外要求用戶端 exit 0，而且它透過 icudad 寫過 bus master on（真的用到了卡）。
   第二階段另外要求 `kill -KILL` 成功、用戶端 exit 137（死於 SIGKILL）、icudad 清除前讀到 bus master 是開著的。
 - **第一階段 PASS 之後，看 `pairing for stage 2 would hold:`。** 是 `yes` 才跑第二階段。如果是 `NO: ...`，
-  第二階段一定會在 kill 前停下，先把那一行回報再決定。
+  第二階段一定會在 kill 前停下，先把那一行回報再決定。如果是 `unchecked`（輸出還沒到觸發量就結束）或 `not known`
+  （檢查途中用戶端結束），代表沒量到，重跑第一階段，可以把 `KC_TOKENS` 調高讓它跑久一點。
 - **INCONCLUSIVE（exit 2）：重跑。** 這次沒有真正測到：用戶端在 kill 前自己結束、沒有死於 SIGKILL、kill 時 bus master 是關的，
   或第一階段的用戶端沒開過 bus master。icudad 照樣清除，卡是安全的，括號裡寫了原因。
 - **FAIL（exit 1）**：括號裡寫出哪一項不符合。如果同時印出 OPERATOR STEPS，先照上一節處理，再看原因。

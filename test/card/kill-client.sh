@@ -123,6 +123,10 @@ done
 if [ "$IS_REAL" = 1 ] && [ -n "$TEST_KNOBS" ]; then
   die0 "refusing: test-only override(s)$TEST_KNOBS with the real server's socket $SOCK"
 fi
+# the real run is never attached to the caller: --foreground there is the detached child's alone
+if [ "$IS_REAL" = 1 ] && [ "$FG" = 1 ] && [ "$DETACHED" != 1 ]; then
+  die0 "refusing: --foreground with the real server's socket $SOCK; the real run always launches detached (drop --foreground)"
+fi
 
 PREFLIGHT=${KC_PREFLIGHT:-$MACUDA/tools/preflight.sh}
 SERVER_PAT=${KC_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server $SOCK\$}
@@ -296,8 +300,16 @@ if [ "$FG" = 0 ]; then
   } >> "$D/run.log"
   KC_DETACHED=1 KC_RUN_DIR="$D" "${DETACH[@]}" bash "$SELF" ${ARGS[@]+"${ARGS[@]}"} --foreground < /dev/null >> "$D/run.log" 2>&1 ||
     die0 "the detached start failed (see $D/run.log)"
-  i=0; while [ ! -s "$D/run.pid" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
-  [ -s "$D/run.pid" ] || die0 "the detached run did not write $D/run.pid within 5 s (see $D/run.log)"
+  i=0; while [ ! -s "$D/run.pid" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+  if [ ! -s "$D/run.pid" ]; then
+    # not a refusal: the detached run may be alive and still starting (pick-bin.sh, a slow disk); nothing to run.log
+    cat >&2 <<EOF
+kill-client: the detached run has not written $D/run.pid in 30 s. It MAY STILL BE STARTING: do not launch again.
+  check:  tail -n 20 $D/run.log; pgrep -fl 'kill-client.sh .*--foreground'
+  watch:  $(watch_cmd "$D")
+EOF
+    exit 3
+  fi
   cat <<EOF
 kill-client: $STAGE
 kill-client: running DETACHED, pid $(cat "$D/run.pid") (its own session; this shell, its process group or the tool that
@@ -583,6 +595,7 @@ else
     lim=$(( TRIGGER_TIMEOUT * 20 )) i=0 bytes=0
     while [ $i -lt $lim ]; do
       alive "$CPID" || { client_went; break; }
+      icudad_gone && halt "icudad (pid $IPID) died while the client was starting, before the kill"
       bytes=$(wc -c < "$D/client.out" | tr -d ' ')
       [ "$bytes" -ge "$TRIGGER_BYTES" ] && break
       sleep 0.05; i=$((i + 1))

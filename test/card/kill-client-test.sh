@@ -221,6 +221,8 @@ check 'has "$D/dry.out" "launched DETACHED\|each launched DETACHED" && has "$D/d
 check 'has "$D/dry.out" "lsof -a -U -p <client pid>" && has "$D/dry.out" "(c) the server holds" && has "$D/dry.out" "TINYGPU_APP=/nonexistent/icuda-card-test/TinyGPU"' \
   "the plan shows the pairing checks and the TINYGPU_APP override"
 check 'grep "robench $D/dry/tinygpu.sock 1 1" "$D/dry.out" | grep -q "IGNORE"' "the direct read is shown, under the wrapper that ignores INT, TERM and HUP"
+env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run --foreground >"$D/dry-fg.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/dry-fg.out" "refusing: --foreground with the real server.s socket" && [ ! -e "$D/dry-real" ]' "--foreground with the real socket: refused (rc $rc)"
 env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
 check '[ $rc = 0 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
   "the real run's plan, with no override (the real socket is only printed) (rc $rc)"
