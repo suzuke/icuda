@@ -1057,6 +1057,57 @@ static void v_long_error(void) {
 
 // ===================== the run =====================
 
+// ===================== tg_conn_set_stop: the owner's stop flag =====================
+
+// set before a call: nothing of the call is sent, the connection latches BROKEN with the flag as its cause
+static void c_stop_flag(void) {
+#ifndef CONNTEST_OLD_ONLY
+  if (start(NULL)) return;
+  static _Atomic int flag;
+  atomic_store(&flag, 0);
+  tg_conn_set_stop(H, &flag);
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "with the flag clear the session works");
+  int before = mock_reqs();
+  atomic_store(&flag, 1);
+  CHECK(cfg_read(0, 4, &v, 1000) == TG_E_DEAD, "with it set a call is refused");
+  uint32_t w = 1;
+  tg_tok_t t;
+  CHECK(C->write(H, 0, 0x100, &w, 4, 1000) == TG_E_DEAD && C->issue(H, 0, 0x100, 4, &t, 1000) == TG_E_DEAD, "so are a write and a split read");
+  CHECK(st() == TG_CONN_BROKEN && strstr(why(), "stop flag") != NULL, "BROKEN, the flag its cause (%s: %s)", sname(st()), why());
+  CHECK(mock_reqs() == before, "and not one request reached the mock (%d, %d before)", mock_reqs(), before);
+  stop();
+#endif
+}
+// set by another thread during a 200 MB write (four messages, the mock taking 150 ms before each payload): no message
+// starts after it; the one under way may be cut
+#ifndef CONNTEST_OLD_ONLY
+static _Atomic int g_stop;
+static void *stop_later(void *a) { (void)a; usleep(200000); atomic_store(&g_stop, 1); return NULL; }
+#endif
+static void c_stop_mid_write(void) {
+#ifndef CONNTEST_OLD_ONLY
+  if (start((const char *[]){"MOCK_TG_BAR1_MB=256", "MOCK_TG_WRITE_LAG_MS=150", NULL})) return;
+  atomic_store(&g_stop, 0);
+  tg_conn_set_stop(H, &g_stop);
+  static uint8_t w[200 << 20];
+  uint64_t sent = 0;
+  pthread_t th;
+  pthread_create(&th, NULL, stop_later, NULL);
+  int rc = C->writes(H, 1, 0, w, sizeof(w), &sent, 10000);
+  pthread_join(th, NULL);
+  usleep(30000);
+  char needle[32];
+  snprintf(needle, sizeof(needle), "req cmd=%u ", (unsigned)CMD_MMIO_WRITE);
+  int writes = count_lines(g_mlog, needle);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "the write stopped on the flag (rc %d, %s)", rc, sname(st()));
+  CHECK(sent < sizeof(w), "before its end (%llu of %zu bytes in whole messages)", (unsigned long long)sent, sizeof(w));
+  CHECK(writes >= 1 && (uint64_t)writes <= sent / TG_MAX_PAYLOAD + 1, "no message started after the flag: %d MMIO_WRITE headers for %llu MB sent whole",
+        writes, (unsigned long long)(sent >> 20));
+  stop();
+#endif
+}
+
 enum { RED, GREEN, NEWONLY };
 typedef struct { const char *name; void (*fn)(void); int old; const char *note; int timeout_ms; } tcase_t;
 static const tcase_t CASES[] = {
@@ -1107,6 +1158,8 @@ static const tcase_t CASES[] = {
   {"via_bad_reply", v_bad_reply, NEWONLY, "icudad forwards a framed out-of-contract reply, as before", 0},
   {"via_refused", v_refused, NEWONLY, "server.c:192-196 through icudad: icudad's first and bar", 0},
   {"via_long_error", v_long_error, NEWONLY, "icudad still ends on an implausible error length, as before", 0},
+  {"stop_flag", c_stop_flag, NEWONLY, "tg_conn_set_stop: no old API", 0},
+  {"stop_mid_write", c_stop_mid_write, NEWONLY, "tg_conn_set_stop under a write: no old API", 20000},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 #define CASE_TIMEOUT_MS 8000
