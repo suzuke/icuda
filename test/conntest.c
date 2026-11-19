@@ -36,8 +36,9 @@
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 
-static char g_dir[256], g_mock[600];
+static char g_dir[256], g_mock[600], g_icudad[600];
 static int g_old;
+static int g_via;   // the case talks to icudad, which talks to the mock: libicuda's real path
 
 // ---- the client adapter ----
 typedef struct {
@@ -101,8 +102,8 @@ static const char *sname(int s) { static char b[16]; snprintf(b, sizeof(b), "%d"
 static const client_t *C;
 static void *H;
 static int g_fd = -1;
-static tgc_proc_t g_mp;
-static char g_sock[400], g_mlog[400];
+static tgc_proc_t g_mp, g_ip;
+static char g_sock[400], g_mlog[400], g_isock[400], g_ilog[400];
 
 static uint64_t ms_since(uint64_t t0) { return (tgc_now_ns() - t0) / 1000000ull; }
 static int count_lines(const char *log, const char *needle) {
@@ -129,13 +130,22 @@ static int start(const char *const env[]) {
     CHECK(0, "the mock started");
     return -1;
   }
-  g_fd = tgc_connect_wait(g_sock, 3000);
+  if (g_via) {
+    snprintf(g_isock, sizeof(g_isock), "%s/i%d.sock", g_dir, (int)getpid());
+    snprintf(g_ilog, sizeof(g_ilog), "%s/i%d.log", g_dir, (int)getpid());
+    if (tgc_spawn(&g_ip, g_ilog, (char *[]){g_icudad, "--listen", g_isock, "--upstream", g_sock, NULL}) || tgc_wait_path(g_isock, 5000)) {
+      CHECK(0, "icudad started");
+      return -1;
+    }
+  }
+  g_fd = tgc_connect_wait(g_via ? g_isock : g_sock, 3000);
   CHECK(g_fd >= 0, "connected to the mock");
   if (g_fd < 0) return -1;
   H = C->wrap(g_fd);
   return H ? 0 : -1;
 }
 static void stop(void) {
+  tgc_stop(&g_ip);
   tgc_stop(&g_mp);
   CHECK(!mock_has("SHORT HEADER"), "the mock never read a short request header");
 }
@@ -692,6 +702,42 @@ static void c_tokens_threads(void) {
   stop();
 }
 
+// ===================== through icudad: the engine against its real peer =====================
+
+static void v_fd_ok(void) { g_via = 1; c_fd_ok(); }
+static void v_tokens(void) { g_via = 1; c_tokens(); }
+static void v_write_64mb(void) { g_via = 1; c_write_64mb(); }
+static void v_split(void) { g_via = 1; c_split(); }
+// a reply out of contract but framed (a too-wide config value): icudad forwards it as before and logs it, the
+// client's own check refuses it, and icudad serves the next client
+static void v_bad_reply(void) {
+  g_via = 1;
+  if (start((const char *[]){"MOCK_TG_FAULT=cfgwide", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  int rc = cfg_read(4, 2, NULL, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_PEER, "the client refuses the reply icudad forwarded (rc %d, %s)", rc, sname(st()));
+  usleep(50000);
+  CHECK(tgc_log_has(g_ilog, "is out of contract (a config value wider than the size read"), "icudad logged it as out of contract");
+  int status;
+  CHECK(!tgc_wait_exit(&g_ip, 100, &status), "icudad is still up");
+  close(g_fd);
+  g_fd = tgc_connect_wait(g_isock, 3000);
+  H = C->wrap(g_fd);
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 2000) == 0 && v == ID, "and serves the next client in step");
+  stop();
+}
+// an error message over TG_MAX_ERRMSG: icudad ends, as it did before tg_resp_check (its exit triggers are unchanged)
+static void v_long_error(void) {
+  g_via = 1;
+  if (start((const char *[]){"MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=5000", NULL})) return;
+  int rc = cfg_read(0, 4, NULL, 2000);
+  CHECK(rc == TG_E_DEAD, "the client's call fails (rc %d, %s)", rc, sname(st()));
+  int status = 0;
+  CHECK(tgc_wait_exit(&g_ip, 2000, &status) && WIFEXITED(status) && WEXITSTATUS(status) == 1, "icudad exited 1");
+  CHECK(tgc_log_has(g_ilog, "an error reply with an implausible message length"), "saying why");
+  stop();
+}
+
 // ===================== the run =====================
 
 enum { RED, GREEN, NEWONLY };
@@ -727,6 +773,12 @@ static const tcase_t CASES[] = {
   {"two_threads", c_two_threads, RED, "C1 shape 3, gap 3", 0},
   {"tokens", c_tokens, NEWONLY, "L1, gap 21: OLD has one implicit FIFO, no tokens", 0},
   {"tokens_threads", c_tokens_threads, NEWONLY, "the two halves at once: no old API", 0},
+  {"via_fd_ok", v_fd_ok, NEWONLY, "through icudad (the engine and icudad together)", 0},
+  {"via_split", v_split, NEWONLY, "through icudad", 0},
+  {"via_tokens", v_tokens, NEWONLY, "through icudad", 0},
+  {"via_write_64mb", v_write_64mb, NEWONLY, "through icudad", 60000},
+  {"via_bad_reply", v_bad_reply, NEWONLY, "icudad forwards a framed out-of-contract reply, as before", 0},
+  {"via_long_error", v_long_error, NEWONLY, "icudad still ends on an implausible error length, as before", 0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 #define CASE_TIMEOUT_MS 8000
@@ -796,6 +848,7 @@ int main(int argc, char **argv) {
   mkdir(fake, 0700);
   setenv("TMPDIR", fake, 1);
   snprintf(g_mock, sizeof(g_mock), "%s/mock_tg", argv[1]);
+  snprintf(g_icudad, sizeof(g_icudad), "%s/icudad", argv[1]);
   printf("conntest (%s client): working in %s\n", C->name, g_dir);
   int total = 0, failed = 0, bad = 0;
   for (int i = 0; i < NCASES; i++) {

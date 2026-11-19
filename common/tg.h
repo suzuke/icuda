@@ -94,7 +94,6 @@ static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_res
   if (r->status != 0) return r->resp0;
   return cmd == CMD_MMIO_READ ? req_arg1 : 0;
 }
-static inline int tg_resp_has_fd(uint8_t cmd, const tg_resp_t *r) { return cmd == CMD_MAP_SYSMEM_FD && r->status == 0; }
 
 // THE ONE VALIDATION every reply goes through, the counterpart of tg_req_check. Derived from server.c only
 // (handle_client, server.c:185-253; the dext lines where server.c passes a value through). q is the request the reply

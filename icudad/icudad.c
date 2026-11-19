@@ -28,6 +28,7 @@
 // environment as well, may the upstream be the real server's socket; the listen path never may.
 #include "../common/tg.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -50,7 +51,7 @@ static int g_readonly;   // --readonly: forward tg_cmd_readonly commands only
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static struct { uint8_t cmd; uint64_t arg1; } g_fifo[FIFO_CAP];
+static struct { uint8_t cmd; uint64_t arg0, arg1; } g_fifo[FIFO_CAP];   // what tg_resp_check needs of each request
 static uint64_t g_fifo_head, g_fifo_tail;   // entries [head, tail)
 static int g_client = -1, g_client_alive;
 static unsigned g_session;
@@ -73,6 +74,11 @@ static void upstream_lost(const char *why) {
   pthread_mutex_unlock(&g_mu);
   if (g_listen_path) unlink(g_listen_path);
   _exit(1);
+}
+
+static void cloexec(int fd) {
+  int fl = fcntl(fd, F_GETFD);
+  if (fl != -1) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
 }
 
 static void up_send(const void *buf, size_t len) {
@@ -99,6 +105,7 @@ static void fifo_push(const tg_req_t *q) {
     while (g_fifo_tail - g_fifo_head == FIFO_CAP) pthread_cond_wait(&g_cv, &g_mu);
   }
   g_fifo[g_fifo_tail % FIFO_CAP].cmd = q->cmd;
+  g_fifo[g_fifo_tail % FIFO_CAP].arg0 = q->arg0;
   g_fifo[g_fifo_tail % FIFO_CAP].arg1 = q->arg1;
   g_fifo_tail++;
   pthread_mutex_unlock(&g_mu);
@@ -285,7 +292,7 @@ static void *upstream_main(void *arg) {
   size_t rhave = 0;
   int in_frame = 0;          // an entry is being answered: cmd/arg1 below are its
   uint8_t cmd = 0;
-  uint64_t arg1 = 0, tail_left = 0;
+  uint64_t arg0 = 0, arg1 = 0, tail_left = 0;
   for (;;) {
     char cbuf[CMSG_SPACE(MAX_FDS * sizeof(int))];
     struct iovec iov = {.iov_base = buf, .iov_len = sizeof(buf)};
@@ -299,6 +306,8 @@ static void *upstream_main(void *arg) {
         for (size_t i = 0; i < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int); i++) {
           int f;
           memcpy(&f, CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+          int fl = fcntl(f, F_GETFD);   // close-on-exec at once, as common/tg_conn does
+          if (fl != -1) fcntl(f, F_SETFD, fl | FD_CLOEXEC);
           if (nfds < MAX_FDS) fds[nfds++] = f; else close(f);
         }
     if (msg.msg_flags & MSG_CTRUNC) say("upstream sent more descriptors than fit; some were dropped");
@@ -310,7 +319,7 @@ static void *upstream_main(void *arg) {
         pthread_mutex_lock(&g_mu);
         uint64_t at = g_fifo_head + done;
         int have_entry = at < g_fifo_tail;
-        if (have_entry) { cmd = g_fifo[at % FIFO_CAP].cmd; arg1 = g_fifo[at % FIFO_CAP].arg1; }
+        if (have_entry) { cmd = g_fifo[at % FIFO_CAP].cmd; arg0 = g_fifo[at % FIFO_CAP].arg0; arg1 = g_fifo[at % FIFO_CAP].arg1; }
         pthread_mutex_unlock(&g_mu);
         if (!have_entry) upstream_lost("a reply came that no request asked for (the stream is out of step)");
         in_frame = 1;
@@ -328,7 +337,17 @@ static void *upstream_main(void *arg) {
         if (rhave < sizeof(rhdr)) break;
         tg_resp_t r;
         memcpy(&r, rhdr, sizeof(r));
-        if (tg_resp_has_fd(cmd, &r)) {
+        // THE reply check (common/tg.h). icudad acts on only two of its outcomes, as before it: a tail no length
+        // implies (an error message over TG_MAX_ERRMSG) ends it below, and a reply no request asked for ended it
+        // above. Anything else out of contract is logged and forwarded as framed; the client's own tg_resp_check
+        // refuses it. Ending on more would close the upstream, which may have bus mastering on: that policy is
+        // phase 1's (design.zh-TW.md, decided 2).
+        tg_req_t aq = {.cmd = cmd, .arg0 = arg0, .arg1 = arg1};
+        uint64_t tl;
+        int want_fd;
+        const char *why;
+        int verdict = tg_resp_check(&aq, &r, &tl, &want_fd, &why);
+        if (want_fd) {
           if (!straddles) to_client(seg, (size_t)(p - sizeof(rhdr) - seg));
           int pass = -1;
           if (nfds) { pass = fds[0]; memmove(fds, fds + 1, (size_t)--nfds * sizeof(int)); }
@@ -340,8 +359,11 @@ static void *upstream_main(void *arg) {
         if (cmd == CMD_MAP_SYSMEM_FD || cmd == CMD_MAP_SYSMEM)
           say("%s -> status %u, %llu bytes, index %llu", cmd == CMD_MAP_SYSMEM_FD ? "MAP_SYSMEM_FD" : "MAP_SYSMEM", r.status,
               (unsigned long long)r.resp0, (unsigned long long)r.resp1);
-        if (r.status != 0 && r.resp0 > TG_MAX_ERRMSG) upstream_lost("an error reply with an implausible message length (the stream is out of step)");
-        tail_left = tg_resp_tail(cmd, arg1, &r);
+        if (tl == TG_TAIL_UNKNOWN) upstream_lost("an error reply with an implausible message length (the stream is out of step)");
+        if (verdict != TG_RESP_OK)
+          say("upstream reply to command %u is out of contract (%s; status %u resp0 %#llx); forwarded as framed", cmd, why, r.status,
+              (unsigned long long)r.resp0);
+        tail_left = tl;
         rhave = sizeof(rhdr);
       } else {
         size_t take = tail_left < (uint64_t)(end - p) ? (size_t)tail_left : (size_t)(end - p);
@@ -394,6 +416,8 @@ int main(int argc, char **argv) {
   if (real_ok) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
   if ((g_up = real_ok ? tg_connect_unguarded(upath) : tg_connect(upath)) < 0) return 1;
   if ((g_lis = tg_listen(lpath, 16)) < 0) return 1;
+  cloexec(g_up);
+  cloexec(g_lis);
   g_listen_path = lpath;
   signal(SIGTERM, on_term);
   signal(SIGINT, on_term);
@@ -407,6 +431,7 @@ int main(int argc, char **argv) {
     if (cfd < 0) { if (errno == EINTR || errno == ECONNABORTED) continue; say("accept: %s", strerror(errno)); return 1; }
     int one = 1;
     setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    cloexec(cfd);
     tg_sockbuf(cfd);
     pthread_mutex_lock(&g_mu);
     g_session++;

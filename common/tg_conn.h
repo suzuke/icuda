@@ -12,8 +12,8 @@
 //     descriptor is always attributed to the reply it came with, and checked against tg_resp_check's want_fd.
 //     Extras, and any it cannot hand to a caller, are closed.
 //   - Each 33-byte request header goes in one send(), never behind a payload. server.c reads a header with ONE recv()
-//     and ends the session on a short one (server.c:201). With the unix socket's send low-water mark (2048 bytes) a
-//     33-byte non-blocking send is all or nothing.
+//     and ends the session on a short one (server.c:201). With the send low-water mark pinned at 2048 bytes, a 33-byte
+//     non-blocking send is all or nothing: with less space than that the kernel says EAGAIN.
 //   - The first framing error, contract break or timeout LATCHES the connection: tg_conn_state() reports it from then
 //     on, with its first cause, and no call clears it. Ordinary calls on a latched connection fail at once and touch
 //     nothing.
@@ -73,8 +73,11 @@ typedef struct tg_conn tg_conn_t;
 uint64_t tg_now_ns(void);
 uint64_t tg_deadline_ms(uint64_t ms);
 
-// Wrap a connected stream socket. The fd stays the caller's: the engine never closes it. It sets SO_NOSIGPIPE and
-// FD_CLOEXEC on it. The struct is large (the owed queue); allocate it statically or on the heap.
+// Wrap a connected stream socket. The fd stays the caller's: the engine never closes it. It sets SO_NOSIGPIPE,
+// FD_CLOEXEC, a send low-water mark of 2048 bytes and O_NONBLOCK on it. O_NONBLOCK is on the open file description, so
+// dups and forked copies share it, and from then on every read and write on the fd goes through the engine. macOS
+// ignores MSG_DONTWAIT on a unix socket's send: a full socket blocks the send (measured), which a deadline cannot
+// bound. The struct is large (the owed queue); allocate it statically or on the heap.
 void tg_conn_init(tg_conn_t *c, int fd);
 int tg_conn_fd(const tg_conn_t *c);
 
@@ -162,9 +165,10 @@ struct tg_conn {
   int rx_whole, rx_verdict, rx_want_fd, rx_fds[TG_RX_FDS], rx_nfds, rx_ctrunc;
   const char *rx_why;
   uint64_t rx_tail, rx_stored;   // the tail's length, bytes of it stored for the caller
+  uint64_t rx_idx;               // the owed entry it answers
   // the call being answered (tg_call / tg_rescue_call), while it waits
-  int call_on;
-  uint64_t call_seq;
+  int call_on, call_done, call_ok;
+  uint64_t call_seq, call_stored;
   tg_resp_t *call_r;
   void *call_tail;
   size_t call_cap;
