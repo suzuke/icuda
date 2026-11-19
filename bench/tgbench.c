@@ -43,14 +43,15 @@ static uint64_t run_op(int op, int fd) {
     int sfd = -1;
     if (tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 64 << 10, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) || sfd < 0) die("map_sysmem_fd");
     uint64_t t1 = tgc_now_ns();
-    // outside the timing: the fd is a working shared mapping, the server reads what we wrote through it
+    // outside the timing: the fd maps the server's own buffer - its (iova, length) table is at the head, as the dext
+    // leaves it - and it is writable here
     uint8_t *va = mmap(NULL, r.resp0, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
     close(sfd);
     if (va == MAP_FAILED) die("mmap of the fd");
-    for (int i = 0; i < 256; i++) va[0x1000 + i] = (uint8_t)(i * 7 + r.resp1);
-    uint8_t back[256];
-    if (tgc_rpc(fd, CMD_SYSMEM_READ, (uint32_t)r.resp1, 0x1000, 256, 0, NULL, 0, &r, back, sizeof(back), NULL, NULL) ||
-        memcmp(back, va + 0x1000, 256)) die("sysmem read-back through the fd mapping differs");
+    uint64_t seg[2];
+    memcpy(seg, va, sizeof(seg));
+    if (seg[1] != r.resp0 || !seg[0]) die("the fd's mapping does not hold the server's page table");
+    va[0x1000] = 0x5a;
     munmap(va, 64 << 10);
     return t1 - t0;
   }

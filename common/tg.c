@@ -9,39 +9,51 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-// "<dir>/tinygpu.sock" with <dir> resolved; out empty when dir is empty
+// "<dir>/tinygpu.sock" as spelled (one trailing slash dropped), into out; empty when dir is empty
 static void real_name(const char *dir, char *out, size_t n) {
   out[0] = 0;
   if (!dir || !*dir) return;
-  char d[PATH_MAX], r[PATH_MAX];
+  char d[PATH_MAX];
   snprintf(d, sizeof(d), "%s", dir);
   size_t l = strlen(d);
   while (l > 1 && d[l - 1] == '/') d[--l] = 0;
-  snprintf(out, n, "%s/tinygpu.sock", realpath(d, r) ? r : d);
+  snprintf(out, n, "%s/tinygpu.sock", d);
 }
-// the path with its directory resolved and its last component kept
+// The path fully resolved: realpath of the whole path when it exists (symlinks in every component, the last one
+// included); otherwise realpath of its directory plus the last component as spelled.
 static void canon(const char *path, char *out, size_t n) {
   char d[PATH_MAX], r[PATH_MAX];
+  if (realpath(path, r)) { snprintf(out, n, "%s", r); return; }
   const char *slash = strrchr(path, '/');
   if (!slash) { snprintf(d, sizeof(d), "./%s", path); canon(d, out, n); return; }
   snprintf(d, sizeof(d), "%.*s", (int)(slash - path), path);
   if (!*d) snprintf(d, sizeof(d), "/");
   snprintf(out, n, "%s/%s", realpath(d, r) ? r : d, slash + 1);
 }
+// one protected spelling against the path: as spelled, resolved, and by device + inode
+static int same_as(const char *path, const char *cpath, const struct stat *pst, int pst_ok, const char *prot) {
+  if (!prot[0]) return 0;
+  if (!strcmp(path, prot)) return 1;
+  char c[PATH_MAX];
+  canon(prot, c, sizeof(c));
+  if (!strcmp(cpath, c)) return 1;
+  struct stat st;   // stat only: nothing connects to, binds or opens the protected socket
+  return pst_ok && stat(prot, &st) == 0 && st.st_dev == pst->st_dev && st.st_ino == pst->st_ino;
+}
 
 int tg_is_real_socket(const char *path) {
-  char c[PATH_MAX], a[PATH_MAX], b[PATH_MAX], darwin[PATH_MAX] = "";
-  canon(path, c, sizeof(c));
-  real_name(getenv("TMPDIR"), a, sizeof(a));
+  char cpath[PATH_MAX], a[PATH_MAX], b[PATH_MAX], lit[PATH_MAX] = "", darwin[PATH_MAX] = "";
+  canon(path, cpath, sizeof(cpath));
+  struct stat pst;
+  int pst_ok = stat(path, &pst) == 0;
+  const char *t = getenv("TMPDIR");
+  real_name(t, a, sizeof(a));
+  if (t && *t) snprintf(lit, sizeof(lit), "%stinygpu.sock", t);
 #ifdef _CS_DARWIN_USER_TEMP_DIR
   if (!confstr(_CS_DARWIN_USER_TEMP_DIR, darwin, sizeof(darwin))) darwin[0] = 0;
 #endif
   real_name(darwin, b, sizeof(b));
-  // also the literal spelling, in case a resolution above failed on one side only
-  char lit[PATH_MAX] = "";
-  const char *t = getenv("TMPDIR");
-  if (t && *t) snprintf(lit, sizeof(lit), "%stinygpu.sock", t);
-  return (a[0] && !strcmp(c, a)) || (b[0] && !strcmp(c, b)) || (lit[0] && !strcmp(path, lit));
+  return same_as(path, cpath, &pst, pst_ok, a) || same_as(path, cpath, &pst, pst_ok, lit) || same_as(path, cpath, &pst, pst_ok, b);
 }
 
 static int fill_addr(const char *path, struct sockaddr_un *addr) {

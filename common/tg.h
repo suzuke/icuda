@@ -26,28 +26,63 @@ _Static_assert(sizeof(tg_resp_t) == 17, "response is 17 packed bytes");
 #define TG_MAX_PAYLOAD (64ull << 20)
 #define TG_SOCKBUF (64 << 20)   // what pci_tinygpu.c:724-725 and server.c's handle_client both ask for
 
-// Framing. A request is the header plus arg1 payload bytes for MMIO_WRITE, SYSMEM_WRITE and PROBE (server.c
-// MMIO_WRITE recvall; serve.py SYSMEM_WRITE and PROBE), nothing for the rest.
-static inline uint64_t tg_req_payload(const tg_req_t *q) {
-  return (q->cmd == CMD_MMIO_WRITE || q->cmd == CMD_SYSMEM_WRITE || q->cmd == CMD_PROBE) ? q->arg1 : 0;
+// FRAMING, FROM server.c ONLY (macuda tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c, the server
+// TinyGPU.app runs; its handle_client switch is server.c:203-253). serve.py and the python client are not sources.
+//   cmd                 request payload        reply                                        server.c
+//   MAP_BAR (1)         none                   17 bytes                                     :205-207, sent at :252
+//   MAP_SYSMEM_FD (2)   none                   17 bytes, + fd via SCM_RIGHTS on status 0    :209-214
+//   CFG_READ (3)        none                   17 bytes                                     :216-220
+//   CFG_WRITE (4)       none                   17 bytes                                     :222-226
+//   RESET (5)           none                   17 bytes                                     :231-233
+//   MMIO_READ (6)       none                   17 bytes, + arg1 bytes on status 0           :235-241
+//   MMIO_WRITE (7)      arg1 bytes (recvall)   NONE: posted                                 :243-247
+//   RESIZE_BAR (11)     none                   17 bytes                                     :228-229
+//   anything else       NONE consumed          17 bytes, status 1, resp0 0                  :249-252
+// An error reply carries resp0 bytes of message after it: only send_error does that (server.c:84-88, used once,
+// :195, when the driver is unavailable); every other error has resp0 = 0. So "status != 0: resp0 bytes follow" holds.
+#define TG_MAX_BARS 6           // server.c MAX_BARS; validate_bar takes `uint8_t bar` (server.c:167) but indexes
+                                // g_bars[req.bar] with the full u32 (:237, :245), so bar >= 6 must never reach it
+#define TG_MAX_ERRMSG 4096      // longer than any message server.c sends; a longer one means the stream is broken
+
+static inline int tg_cmd_known(uint8_t cmd) {
+  return cmd == CMD_MAP_BAR || cmd == CMD_MAP_SYSMEM_FD || cmd == CMD_CFG_READ || cmd == CMD_CFG_WRITE ||
+         cmd == CMD_RESET || cmd == CMD_MMIO_READ || cmd == CMD_MMIO_WRITE || cmd == CMD_RESIZE_BAR;
 }
-// MMIO_WRITE and SYSMEM_WRITE are posted: no reply ever (server.c `continue`s past send_response). Every other
-// command, unknown ones included, gets exactly one reply.
-static inline int tg_req_answered(uint8_t cmd) { return cmd != CMD_MMIO_WRITE && cmd != CMD_SYSMEM_WRITE; }
-// The bytes after a reply header: on error resp0 bytes of message; on success the read length the request asked for
-// (MMIO_READ, SYSMEM_READ), resp0 bytes (PROBE's device list, MAP_SYSMEM's page list), else nothing.
+
+// THE ONE VALIDATION every request goes through before any arithmetic on its fields.
+//   TG_FORWARD  a whole, valid, allowlisted request: *payload is its payload length (<= TG_MAX_PAYLOAD, so
+//               sizeof(tg_req_t) + *payload cannot overflow)
+//   TG_UNKNOWN  a command server.c does not handle: answer status 1 locally, consume no payload, forward nothing
+//   TG_REFUSE   a length or index that is out of range or would wrap: drop the client, forward nothing
+// *why says which, for the log.
+enum { TG_FORWARD = 0, TG_UNKNOWN = 1, TG_REFUSE = -1 };
+static inline int tg_req_check(const tg_req_t *q, uint64_t *payload, const char **why) {
+  *payload = 0;
+  *why = "";
+  if (!tg_cmd_known(q->cmd)) { *why = "a command server.c does not handle"; return TG_UNKNOWN; }
+  if (q->cmd == CMD_MMIO_READ || q->cmd == CMD_MMIO_WRITE) {
+    if (q->bar >= TG_MAX_BARS) { *why = "a BAR index server.c would read past g_bars with"; return TG_REFUSE; }
+    if (q->arg1 > TG_MAX_PAYLOAD) { *why = "a length over server.c's 64 MB bulk buffer"; return TG_REFUSE; }
+    if (q->arg0 > UINT64_MAX - q->arg1) { *why = "an offset + length that wraps (server.c validate_bar would pass it)"; return TG_REFUSE; }
+    if (q->cmd == CMD_MMIO_WRITE) *payload = q->arg1;
+  }
+  if (q->cmd == CMD_MAP_SYSMEM_FD && q->arg0 > UINT64_MAX - 0xfff) {
+    *why = "a DMA size whose page rounding wraps (server.c:137)";
+    return TG_REFUSE;
+  }
+  return TG_FORWARD;
+}
+static inline int tg_req_answered(uint8_t cmd) { return cmd != CMD_MMIO_WRITE; }
+// the bytes after a reply header, for a request tg_req_check passed (so req_arg1 <= TG_MAX_PAYLOAD)
 static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_resp_t *r) {
   if (r->status != 0) return r->resp0;
-  if (cmd == CMD_MMIO_READ || cmd == CMD_SYSMEM_READ) return req_arg1;
-  if (cmd == CMD_PROBE || cmd == CMD_MAP_SYSMEM) return r->resp0;
-  return 0;
+  return cmd == CMD_MMIO_READ ? req_arg1 : 0;
 }
-// Only a successful MAP_SYSMEM_FD reply carries a descriptor (server.c map_sysmem_fd + send_response(fd, &resp, shm_fd)).
 static inline int tg_resp_has_fd(uint8_t cmd, const tg_resp_t *r) { return cmd == CMD_MAP_SYSMEM_FD && r->status == 0; }
 
 // Nonzero when `path` names the real TinyGPU server's socket: ${TMPDIR}tinygpu.sock, or the same name in the user's
-// Darwin temp directory whatever TMPDIR says, compared after resolving the directory (/var -> /private/var). A
-// path whose directory cannot be resolved is compared as given.
+// Darwin temp directory whatever TMPDIR says. Compared as spelled, fully resolved (symlinks in every component,
+// the last one included, /var -> /private/var), and by device and inode when both exist (hard links).
 int tg_is_real_socket(const char *path);
 // Connect to a unix socket, refusing the real server's. -1 with a message on stderr on failure.
 int tg_connect(const char *path);

@@ -1,8 +1,7 @@
 // A stand-in for the TinyGPU server, for phase 0: no card, no IOKit. It speaks the protocol of server.c (macuda
 // tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c) and answers every command at once from memory: a
-// 4 KB config space, two BARs, and shared-memory DMA buffers handed over as real fds. Where server.c does not
-// implement a command (PROBE, MAP_SYSMEM, SYSMEM_READ/WRITE, PING) this follows tinygrad's TCP server,
-// extra/remote/serve.py, so every command has an answer and the proxy can be checked against all of them.
+// 4 KB config space, two BARs, and shared-memory DMA buffers handed over as real fds. It handles exactly the
+// commands server.c handles and answers everything else as server.c's `default` does: status 1, nothing consumed.
 //
 // Kept from server.c on purpose: one client at a time with listen backlog 1; a request header read with ONE recv,
 // and a short one ends the session (logged as SHORT HEADER, so a proxy that splits headers is caught); MMIO_WRITE
@@ -60,18 +59,10 @@ static int send_resp(int fd, uint8_t status, uint64_t r0, uint64_t r1, int pass_
   usleep(2000);
   return tg_send_all(fd, (uint8_t *)&r + 5, sizeof(r) - 5);
 }
-static int send_err(int fd, const char *m) {
-  if (send_resp(fd, 1, strlen(m), 0, -1)) return -1;
-  return tg_send_all(fd, m, strlen(m));
-}
 
 static int bar_ok(uint32_t bar, uint64_t off, uint64_t len) {
   return bar < 2 && len <= BULK_MAX && off <= BAR_SIZE[bar] && len <= BAR_SIZE[bar] - off;
 }
-static int sys_ok(uint32_t idx, uint64_t off, uint64_t len) {
-  return idx < (uint32_t)g_nsys && off <= g_sys[idx].size && len <= g_sys[idx].size - off && len <= BULK_MAX;
-}
-
 static int map_sysmem_fd(int fd, uint64_t size) {
   if (g_nsys >= MAX_SYSMEM) return send_resp(fd, 1, 0, 0, -1);   // server.c: status 1, no message
   size_t sz = (size + 0xfff) & ~(size_t)0xfff;
@@ -80,11 +71,11 @@ static int map_sysmem_fd(int fd, uint64_t size) {
   snprintf(name, sizeof(name), "/icuda_mock_%d_%d", (int)getpid(), g_nsys);
   shm_unlink(name);
   int sfd = shm_open(name, O_CREAT | O_RDWR | O_EXCL, 0600);
-  if (sfd < 0) return send_err(fd, "shm_open failed");
+  if (sfd < 0) return send_resp(fd, 1, 0, 0, -1);
   shm_unlink(name);   // the fd keeps it; nothing is left behind by a killed mock
   uint8_t *va = MAP_FAILED;
   if (ftruncate(sfd, (off_t)sz) == 0) va = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
-  if (va == MAP_FAILED) { close(sfd); return send_err(fd, "shm sizing failed"); }
+  if (va == MAP_FAILED) { close(sfd); return send_resp(fd, 1, 0, 0, -1); }
   // as the dext leaves it: (iova, length) pairs at the head of the buffer, ended by (0, 0); one fake segment
   uint64_t table[4] = {0x800000000ull + (uint64_t)g_nsys * 0x10000000ull, sz, 0, 0};
   memcpy(va, table, sizeof(table));
@@ -93,23 +84,6 @@ static int map_sysmem_fd(int fd, uint64_t size) {
   int idx = g_nsys++;
   int rc = send_resp(fd, 0, sz, (uint64_t)idx, sfd);
   close(sfd);
-  return rc;
-}
-
-static int map_sysmem(int fd, uint64_t size) {
-  if (g_nsys >= MAX_SYSMEM) return send_err(fd, "too many sysmem mappings");
-  size_t sz = (size + 0xfff) & ~(size_t)0xfff;
-  if (!sz) sz = 0x1000;
-  uint8_t *va = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-  if (va == MAP_FAILED) return send_err(fd, "mmap failed");
-  size_t np = sz / 0x1000;
-  uint64_t *pages = malloc(np * 8);
-  for (size_t i = 0; i < np; i++) pages[i] = 0x900000000ull + (uint64_t)g_nsys * 0x10000000ull + i * 0x1000;
-  g_sys[g_nsys].va = va;
-  g_sys[g_nsys].size = sz;
-  int idx = g_nsys++;
-  int rc = send_resp(fd, 0, np * 8, (uint64_t)idx, -1) || tg_send_all(fd, pages, np * 8);
-  free(pages);
   return rc;
 }
 
@@ -135,50 +109,36 @@ static void serve(int fd) {
     if (g_trace)
       fprintf(stderr, "mock: req cmd=%u bar=%u off=%#llx len=%llu\n", q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
     int rc = 0;
+    // server.c:203-253, case for case; errors are status 1 with resp0 0 and no message, as server.c sends them
     switch (q.cmd) {
-    case CMD_PING: case CMD_RESIZE_BAR: case CMD_RESET: rc = send_resp(fd, 0, 0, 0, -1); break;
-    case CMD_PROBE: {
-      if (q.arg1 > BULK_MAX || tg_recv_all(fd, g_bulk, q.arg1)) { rc = -1; break; }
-      static const char devs[] = "mock-tinygpu:0";
-      rc = send_resp(fd, 0, sizeof(devs) - 1, 1, -1) || tg_send_all(fd, devs, sizeof(devs) - 1);
-      break;
-    }
+    case CMD_RESIZE_BAR: case CMD_RESET: rc = send_resp(fd, 0, 0, 0, -1); break;
     case CMD_MAP_BAR:
       rc = q.bar < 2 ? send_resp(fd, 0, 0x100000000ull * (q.bar + 1), BAR_SIZE[q.bar], -1) : send_resp(fd, 1, 0, 0, -1);
       break;
     case CMD_MAP_SYSMEM_FD: rc = map_sysmem_fd(fd, q.arg0); break;
-    case CMD_MAP_SYSMEM: rc = map_sysmem(fd, q.arg0); break;
     case CMD_CFG_READ:
-      if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4)) rc = send_err(fd, "bad config read");
+      if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4)) rc = send_resp(fd, 1, 0, 0, -1);
       else rc = send_resp(fd, 0, cfg_get(q.arg0, q.arg1), 0, -1);
       break;
     case CMD_CFG_WRITE:
-      if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4) || q.arg0 + q.arg1 > CFG_SIZE) { rc = send_err(fd, "bad config write"); break; }
+      if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4) || q.arg0 + q.arg1 > CFG_SIZE) { rc = send_resp(fd, 1, 0, 0, -1); break; }
       memcpy(g_cfg + q.arg0, &q.arg2, q.arg1);
       rc = send_resp(fd, 0, 0, 0, -1);
       break;
-    case CMD_MMIO_READ:
-      // server.c answers a bad range with status 1 and no message; a message is sent here so the error tail is framed too
-      if (!bar_ok(q.bar, q.arg0, q.arg1)) { rc = send_err(fd, "mmio read outside the bar"); break; }
-      rc = send_resp(fd, 0, q.arg1, 0, -1) || tg_send_all(fd, g_bar[q.bar] + q.arg0, q.arg1);
+    case CMD_MMIO_READ: case CMD_MMIO_WRITE:
+      // what would hurt the real server, logged loudly and the session ended; a test checks none of it ever arrives
+      if (q.bar >= 6) { fprintf(stderr, "mock: DANGER bar %u: server.c would index past g_bars\n", q.bar); rc = -1; break; }
+      if (q.arg1 > BULK_MAX) { fprintf(stderr, "mock: DANGER length %#llx: server.c would overflow g_bulk_buf\n", (unsigned long long)q.arg1); rc = -1; break; }
+      if (q.arg0 > UINT64_MAX - q.arg1) { fprintf(stderr, "mock: DANGER offset+length wraps: server.c validate_bar would pass it\n"); rc = -1; break; }
+      if (q.cmd == CMD_MMIO_READ) {
+        if (!bar_ok(q.bar, q.arg0, q.arg1)) { rc = send_resp(fd, 1, 0, 0, -1); break; }
+        rc = send_resp(fd, 0, q.arg1, 0, -1) || tg_send_all(fd, g_bar[q.bar] + q.arg0, q.arg1);
+      } else {
+        if (tg_recv_all(fd, g_bulk, q.arg1)) { rc = -1; break; }
+        if (bar_ok(q.bar, q.arg0, q.arg1)) memcpy(g_bar[q.bar] + q.arg0, g_bulk, q.arg1);
+      }
       break;
-    case CMD_MMIO_WRITE:
-      if (q.arg1 > BULK_MAX || tg_recv_all(fd, g_bulk, q.arg1)) { rc = -1; break; }
-      if (bar_ok(q.bar, q.arg0, q.arg1)) memcpy(g_bar[q.bar] + q.arg0, g_bulk, q.arg1);
-      break;
-    case CMD_SYSMEM_READ:
-      if (!sys_ok(q.bar, q.arg0, q.arg1)) { rc = send_err(fd, "sysmem read outside the mapping"); break; }
-      rc = send_resp(fd, 0, q.arg1, 0, -1) || tg_send_all(fd, g_sys[q.bar].va + q.arg0, q.arg1);
-      break;
-    case CMD_SYSMEM_WRITE:
-      if (q.arg1 > BULK_MAX || tg_recv_all(fd, g_bulk, q.arg1)) { rc = -1; break; }
-      if (sys_ok(q.bar, q.arg0, q.arg1)) memcpy(g_sys[q.bar].va + q.arg0, g_bulk, q.arg1);
-      break;
-    default: {
-      char m[64];
-      snprintf(m, sizeof(m), "unknown command %u", q.cmd);
-      rc = send_err(fd, m);
-    }
+    default: rc = send_resp(fd, 1, 0, 0, -1);   // server.c:249-252: nothing consumed
     }
     if (rc) break;
   }
