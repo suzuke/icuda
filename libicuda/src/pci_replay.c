@@ -348,7 +348,8 @@ static int u_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   }
   return ICD_OK;
 }
-#define LOCKED(r, what, body) do { if (!icd_lock(&(r)->lock)) return icd_reentered(&(r)->dev, "replay: " what); \
+#define LOCKED(r, what, body) do { int lk_ = icd_lock(&(r)->lock, &(r)->dev); if (lk_ < 0) return icd_forked(&(r)->dev, "replay: " what); \
+                                   if (!lk_) return icd_reentered(&(r)->dev, "replay: " what); \
                                    int rc_ = (body); icd_unlock(&(r)->lock); return rc_; } while (0)
 static int rp_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) { replay_t *r = b->dev->ctx; LOCKED(r, "read", u_rd(b, off, dst, n)); }
 static int rp_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) { replay_t *r = b->dev->ctx; LOCKED(r, "write", u_wr(b, off, src, n)); }
@@ -530,7 +531,7 @@ int icd_replay_stats(icd_dev_t *d, icd_replay_stats_t *s) {
 }
 void icd_replay_break_books_for_test(icd_dev_t *d) {
   replay_t *r = as_replay(d);
-  if (!r || !icd_lock(&r->lock)) return;
+  if (!r || icd_lock(&r->lock, d) != 1) return;
   if (r->cursor < r->nops) r->cursor++;   // the exact shape of the bug: forward progress nobody wrote down
   icd_unlock(&r->lock);
 }

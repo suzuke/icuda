@@ -55,7 +55,8 @@ static int u_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   memcpy(u->bar[b->index] + b->base + off, src, n);
   return ICD_OK;
 }
-#define LOCKED(n, what, body) do { if (!icd_lock(&(n)->lock)) return icd_reentered(&(n)->dev, "null: " what); \
+#define LOCKED(n, what, body) do { int lk_ = icd_lock(&(n)->lock, &(n)->dev); if (lk_ < 0) return icd_forked(&(n)->dev, "null: " what); \
+                                   if (!lk_) return icd_reentered(&(n)->dev, "null: " what); \
                                    int rc_ = (body); icd_unlock(&(n)->lock); return rc_; } while (0)
 static int nul_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) { nul_t *u = b->dev->ctx; LOCKED(u, "read", u_rd(b, off, dst, n)); }
 static int nul_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) { nul_t *u = b->dev->ctx; LOCKED(u, "write", u_wr(b, off, src, n)); }
@@ -136,7 +137,7 @@ int icd_open_null(unsigned flags, icd_dev_t **out) {
 // test hook: what the null device saw
 void icd_null_counts(icd_dev_t *d, unsigned long *resets, unsigned long *fences) {
   nul_t *n = d && d->ops == &nul_ops ? d->ctx : NULL;
-  if (n) icd_lock(&n->lock);
+  if (n && icd_lock(&n->lock, &n->dev) != 1) n = NULL;   // a forked child (or a re-entry) reads zeros, never waits
   if (resets) *resets = n ? n->resets : 0;
   if (fences) *fences = n ? n->fences : 0;
   if (n) icd_unlock(&n->lock);

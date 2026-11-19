@@ -21,6 +21,7 @@
 #else
 #include "../include/icuda_lost.h"
 #include "../include/icuda_pci.h"
+#include "../include/icuda_replay.h"
 #include "../src/exe_path.h"
 #include "../src/internal.h"
 #endif
@@ -1138,6 +1139,76 @@ static void c_null_threads(void) {
   CHECK(fences == NTHR * 500ul, "every fence counted (%lu)", fences);
   icd_close(g_nd);
 }
+// fork while another thread is inside the session lock (the verifier's repro): the child's copy of the lock may be
+// held by a thread that does not exist there. Every exported call that takes the lock refuses in the child (ICD_EFORK,
+// -1, zeros) without touching it, so no child hangs. Ten forks each of a replay and a null device, a thread of the
+// parent looping on the locking calls throughout.
+static icd_dev_t *g_fd_dev;
+static _Atomic int g_fspin;
+static void *fork_spin(void *a) {
+  int isnull = (int)(intptr_t)a;
+  icd_replay_stats_t st;
+  unsigned long x, y;
+  uint32_t v;
+  while (atomic_load(&g_fspin)) {
+    if (isnull) { icd_null_counts(g_fd_dev, &x, &y); icd_cfg_rd(g_fd_dev, 0, 4, &v); }
+    else { icd_replay_stats(g_fd_dev, &st); icd_replay_expect_write(g_fd_dev, 1, "spin"); }
+  }
+  return NULL;
+}
+static void fork_locks(int isnull) {
+  char pre[400];
+  if (isnull) CHECK(icd_open_null(ICD_NULL_RPC, &g_fd_dev) == ICD_OK, "a null device, RPC windows");
+  else {
+    snprintf(pre, sizeof(pre), "%s/rf%d", g_dir, (int)getpid());
+    char tp[420];
+    snprintf(tp, sizeof(tp), "%s.trace", pre);
+    FILE *f = fopen(tp, "w");
+    for (int i = 0; i < 64; i++) fputs("cfgr 0 4 0x10de\n", f);
+    fclose(f);
+    CHECK(icd_open_replay(pre, &g_fd_dev) == ICD_OK, "a replay device: %s", icd_last_error());
+  }
+  if (!g_fd_dev) return;
+  atomic_store(&g_fspin, 1);
+  pthread_t th;
+  pthread_create(&th, NULL, fork_spin, (void *)(intptr_t)isnull);
+  sleep_ms(10);
+  int hung = 0, wrong = 0;
+  for (int i = 0; i < 10; i++) {
+    fflush(stdout);
+    pid_t c = fork();
+    if (c == 0) {
+      alarm(2);   // a hang ends as SIGALRM
+      int ok = 1;
+      uint32_t v = 0;
+      if (isnull) {
+        unsigned long r = 9, fe = 9;
+        icd_null_counts(g_fd_dev, &r, &fe);
+        ok &= r == 0 && fe == 0;
+      } else {
+        icd_replay_stats_t st;
+        ok &= icd_replay_stats(g_fd_dev, &st) == ICD_EFORK && icd_replay_gap(g_fd_dev, 1, 1, "x") == ICD_EFORK &&
+              icd_replay_expect_write(g_fd_dev, 1, "x") == ICD_EFORK && icd_replay_forgiven_table(g_fd_dev, stdout) == ICD_EFORK;
+        icd_replay_break_books_for_test(g_fd_dev);
+      }
+      ok &= icd_cfg_rd(g_fd_dev, 0, 4, &v) == ICD_EFORK;
+      icd_close(g_fd_dev);
+      _exit(ok ? 0 : 1);
+    }
+    int st = 0;
+    waitpid(c, &st, 0);
+    if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM) hung++;
+    else if (!WIFEXITED(st) || WEXITSTATUS(st)) wrong++;
+  }
+  atomic_store(&g_fspin, 0);
+  pthread_join(th, NULL);
+  CHECK(hung == 0, "no forked child hung on a lock its parent held (%d of 10 hung)", hung);
+  CHECK(wrong == 0, "every locking call refused in the child (%d of 10 children saw otherwise)", wrong);
+  CHECK(icd_state(g_fd_dev, NULL, 0) == ICD_ST_OK, "and the parent's device is untouched");
+  icd_close(g_fd_dev);
+}
+static void c_fork_locks_replay(void) { fork_locks(0); }
+static void c_fork_locks_null(void) { fork_locks(1); }
 // a signal handler that re-enters the transport on the thread inside it: refused (MISUSE), never a deadlock
 static volatile sig_atomic_t g_reent_rc = 99;
 static void reent_handler(int s) { (void)s; uint32_t v; g_reent_rc = icd_cfg_rd(D, 0, 2, &v); }
@@ -1301,6 +1372,8 @@ static const tcase_t CASES[] = {
   {"quiesce_ok", N(c_quiesce_ok), NEWONLY, "quiesce, reset, fence; the server gone", 0},
   {"fork_pid", N(c_fork_pid), NEWONLY, "gap 12: the pid check, without the atfork handler", 0},
   {"null_threads", N(c_null_threads), NEWONLY, "the null device's ops from eight threads", 0},
+  {"fork_locks_replay", N(c_fork_locks_replay), NEWONLY, "fork while a thread holds the replay lock", 0},
+  {"fork_locks_null", N(c_fork_locks_null), NEWONLY, "fork while a thread holds the null lock", 0},
   {"reenter", N(c_reenter), NEWONLY, "a handler re-entering on the thread inside the transport", 0},
   {"waits_behind", N(c_busy), NEWONLY, "a second thread waits behind a held call, bounded by its deadline", 0},
   {"lost_window", N(c_lost_window), NEWONLY, "lost.c: window, and L4", 0},

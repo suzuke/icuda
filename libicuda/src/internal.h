@@ -37,13 +37,20 @@ extern _Atomic unsigned long icd_crash_len[ICD_NSIG];
 void icd_crash_handler(int sig);
 
 // A session's lock: the transport serialises its own callers. Every backend op holds it for its own duration only,
-// which its deadline bounds. icd_lock returns 1 with the lock held, or 0 when this very thread holds it already: a
-// signal handler that interrupted an op on its own thread and called into the transport. That is misuse (the
-// transport is not async-signal-safe), and waiting would deadlock, so the caller refuses with icd_reentered.
+// which its deadline bounds. icd_lock(l, d) returns:
+//    1  the lock held;
+//   -1  this process did not open d (icd_foreign: a forked child, its generation or pid not the opener's). The lock is
+//       never touched there: the child's copy may be held by a parent thread that does not exist in the child, and
+//       waiting on it would hang forever. The caller returns ICD_EFORK (icd_forked);
+//    0  this very thread holds it already: a signal handler that interrupted an op on its own thread and called into
+//       the transport. That is misuse (the transport is not async-signal-safe), and waiting would deadlock: the caller
+//       refuses with icd_reentered.
+// Every exported call that takes a session lock goes through icd_lock, so none can skip the fork gate.
 typedef struct { pthread_mutex_t mu; _Atomic uintptr_t holder; } icd_lock_t;
 void icd_lock_init(icd_lock_t *l);
 void icd_lock_fini(icd_lock_t *l);
-int icd_lock(icd_lock_t *l);
+int icd_lock(icd_lock_t *l, icd_dev_t *d);
 void icd_unlock(icd_lock_t *l);
 int icd_reentered(icd_dev_t *d, const char *what);   // latches MISUSE, returns ICD_EBUSY
+int icd_forked(icd_dev_t *d, const char *what);      // records the refusal, returns ICD_EFORK (no latch)
 #endif

@@ -48,15 +48,18 @@ design decisions it cites are in `docs/design.zh-TW.md`.
 
 ## Threads
 
+The rule, as in docs/import-plan.md: **the transport serialises its own ops (each bounded by a deadline); the driver
+never holds its own locks while waiting on card completion (fences, semaphores, idle).**
+
 **The transport is thread-safe.**
 - Each session has one lock, and every op holds it for its own duration only. That covers config, window, split
   read, DMA, fence and reset, on the TinyGPU, null and replay backends, and the replay's `icd_replay_*` calls.
-- Every op has a deadline, so a hold is bounded. A waiting thread waits for at most the ops queued ahead of it, each
-  of them bounded.
+- Every op has a deadline, so a hold is bounded. A waiting thread waits for the ops that take the lock before it,
+  each bounded. The lock is not FIFO, so their number is not fixed.
 - Mapped windows (`ptr != NULL`) are memory, as a card's BAR is, and take no lock.
 
-**Rule for the driver: it must not hold a lock of its own while it waits for the card to finish something** (a
-fence, a semaphore, a GSP reply polled in a loop). Transport calls themselves are bounded and take their own lock, so
+**For the driver, this means it never holds a lock of its own while it waits for the card to finish something** (a
+fence, a semaphore, going idle, a GSP reply polled in a loop). Transport calls themselves are bounded and take their own lock, so
 the driver's lock only needs to cover its own state.
 
 macuda held a global lock across card calls. Once that lock stops covering waits, llama.cpp's threads may call in
@@ -68,6 +71,12 @@ MISUSE and ended the session.
 - an access outside its window or misaligned in it;
 - a signal handler that re-enters the transport on the thread inside it. The transport is not async-signal-safe, and
   waiting there would deadlock. The re-entry is detected (the lock records its holder) and refused with `ICD_EBUSY`.
+
+**Fork.** Every call that takes a session lock goes through `icd_lock(l, d)`, which runs the fork gate (`icd_foreign`:
+generation and pid) before it touches the lock. A forked child gets `ICD_EFORK` (`icd_null_counts`: zeros;
+`icd_replay_break_books_for_test`: nothing) and never waits on its copy of a lock that a thread of the parent may
+have held at the fork. xporttest's `fork_locks_replay` and `fork_locks_null` fork ten times each while a parent thread
+loops on the locking calls.
 
 **Crash path across threads.**
 - The handler's first act is the store that marks the process crashed.
@@ -89,10 +98,24 @@ MISUSE and ended the session.
 
 ## Known limits (documented, not fixed)
 
-- **`exit()` can wait for an op in flight.** The atexit teardown's quiesce takes the session lock like any op. If
-  another thread is inside a call when the process exits, the teardown waits for that call: until it is answered, or
-  until it misses its deadline (`ICD_TIMEOUT_DEFAULT_MS`, 10 s, unless set) and latches LOST, after which the teardown
-  sends nothing.
+- **`exit()` can wait for ops in flight.** The atexit teardown's quiesce takes the session lock like any op. If another
+  thread is inside a call when the process exits, the teardown waits until that call is answered or misses its
+  deadline.
+  - An op's deadline is `timeout_ms + 50 ms x (its bytes >> 20)`, counted once for the whole op, all its 64 MB
+    messages included.
+  - `timeout_ms` is `ICD_TIMEOUT_DEFAULT_MS` (10 s), or `ICUDA_TIMEOUT_MS`, or `icd_set_timeout`, either of which
+    allows 1 ms to 600 s.
+  - So one 4 GB write under `ICUDA_TIMEOUT_MS=600000` holds the lock for up to 600 + 4096 x 0.05 = 804.8 s.
+  - Other threads' ops may take the lock before the teardown, each adding its own deadline.
+  - If the session is still OK, the teardown's own config ops then take up to `timeout_ms` each.
+  - Once an op misses its deadline the session is LOST, and every later op, the teardown's included, fails at once.
+- **handler_reach.sh does not see inline assembly.** It reads clang's call graph, the object's symbols, indirect
+  branches and the IR's `write` calls. A `write` issued as an inline-asm `svc` (or `syscall`) passes all four. The
+  handler's unit has none; a review of crash_handler.c must keep it so.
+- **Host code can run after the signal.** When the writer thread sees the stop flag before the handler has finished,
+  its call returns `ICD_ELOST` and the host's own code runs on that thread (it may log, or reach its own `exit` or
+  `_exit`) until the handler's `_exit` ends the process. None of it can reach the session: the gate and the stop flag
+  refuse every op.
 
 - **A raw-fork child keeps its copy of the descriptor.** A child made without the atfork handlers (`syscall(SYS_fork)`,
   or a fork from code that bypasses libc) is refused every op by the pid check, but its copy of the session fd is not

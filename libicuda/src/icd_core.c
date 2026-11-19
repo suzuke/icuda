@@ -135,7 +135,8 @@ void icd_lock_init(icd_lock_t *l) {
   atomic_init(&l->holder, 0);
 }
 void icd_lock_fini(icd_lock_t *l) { pthread_mutex_destroy(&l->mu); }
-int icd_lock(icd_lock_t *l) {
+int icd_lock(icd_lock_t *l, icd_dev_t *d) {
+  if (icd_foreign(d)) return -1;   // before the lock, always: a forked child never waits on its copy
   uintptr_t me = (uintptr_t)pthread_self();
   if (atomic_load_explicit(&l->holder, memory_order_relaxed) == me) return 0;   // only this thread stores its own id
   pthread_mutex_lock(&l->mu);
@@ -145,6 +146,9 @@ int icd_lock(icd_lock_t *l) {
 void icd_unlock(icd_lock_t *l) {
   atomic_store_explicit(&l->holder, 0, memory_order_relaxed);
   pthread_mutex_unlock(&l->mu);
+}
+int icd_forked(icd_dev_t *d, const char *what) {
+  return icd_fail(ICD_EFORK, "%s: this process (pid %d) did not open the %s session", what, (int)getpid(), d->name);
 }
 int icd_reentered(icd_dev_t *d, const char *what) {
   icd_latch(d, ICD_ST_MISUSE, "%s: called from a signal handler that interrupted this thread inside the transport", what);

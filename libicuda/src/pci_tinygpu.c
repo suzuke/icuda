@@ -126,7 +126,8 @@ static int u_take(const icd_bar_t *b, icd_tok_t *tok, void *dst, uint32_t len) {
 }
 // The locked entry points. The pid check comes before the lock: a child that skipped the atfork handlers may hold a
 // copy of a lock some other thread of the parent held at fork, and must not wait on it.
-#define LOCKED(t, what, body) do { OWN_OR_EFORK(t); if (!icd_lock(&(t)->lock)) return icd_reentered(&(t)->dev, "tinygpu: " what); \
+#define LOCKED(t, what, body) do { int lk_ = icd_lock(&(t)->lock, &(t)->dev); if (lk_ < 0) return icd_forked(&(t)->dev, "tinygpu: " what); \
+                                   if (!lk_) return icd_reentered(&(t)->dev, "tinygpu: " what); \
                                    int rc_ = (body); icd_unlock(&(t)->lock); return rc_; } while (0)
 static int tgb_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) { tgb_t *t = b->dev->ctx; LOCKED(t, "MMIO read", u_rd(b, off, dst, n)); }
 static int tgb_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) { tgb_t *t = b->dev->ctx; LOCKED(t, "MMIO write", u_wr(b, off, src, n)); }

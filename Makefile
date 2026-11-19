@@ -66,26 +66,17 @@ $(B)/xporttest-old: libicuda/test/xporttest.c $(MOLD)/.copied common/tgc.c $(COM
 $(B)/replaytest-old: libicuda/test/replaytest.c $(MOLD)/.copied common/tgc.c $(COMMON) $(COMMON_H)
 	$(CC) $(MFLAGS) -fsanitize=address -fno-omit-frame-pointer -DREPLAY_OLD -o $@ libicuda/test/replaytest.c \
 	  $(MOLD)/src/pci_replay.c $(MOLD)/src/err.c $(MOLD)/src/sha256.c common/tgc.c $(COMMON)
-# The cases added for the review of 9a7671f, run on libicuda as it was at PREV (git archive into $(B)/prev): each must
-# fail there on its own.
-PREV ?= 9a7671f
-PREV_XPORT := sig_writer_other sig_writer_blocked threads null_threads waits_behind
-PREV_REPLAY := dma_small num_space threads
-$(B)/prev/.copied: | $(B)
-	rm -rf $(B)/prev && mkdir -p $(B)/prev && git archive $(PREV) libicuda common | tar -x -C $(B)/prev
-	git log -1 --format='libicuda %h %s' $(PREV) > $@
-$(B)/xporttest-prev: libicuda/test/xporttest.c $(B)/prev/.copied
-	$(CC) $(CFLAGS) -o $@ libicuda/test/xporttest.c $(B)/prev/libicuda/src/*.c $(B)/prev/common/tgc.c $(B)/prev/common/tg_conn.c \
-	  $(B)/prev/common/tg.c -lpthread
-$(B)/replaytest-prev: libicuda/test/replaytest.c $(B)/prev/.copied
-	$(CC) $(CFLAGS) -o $@ libicuda/test/replaytest.c $(B)/prev/libicuda/src/*.c $(B)/prev/common/tgc.c $(B)/prev/common/tg_conn.c \
-	  $(B)/prev/common/tg.c -lpthread
-test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old $(B)/xporttest-prev $(B)/replaytest-prev
-	@cat $(B)/prev/.copied
-	@for c in $(PREV_XPORT); do if $(B)/xporttest-prev $(B) $$c >$(B)/prev/$$c.txt 2>&1; then \
-	  echo "test-xport-red: $$c PASSED on $(PREV): NOT AS EXPECTED"; exit 1; else echo "test-xport-red: $$c is RED on $(PREV)"; fi; done
-	@for c in $(PREV_REPLAY); do if $(B)/replaytest-prev $$c >$(B)/prev/r-$$c.txt 2>&1; then \
-	  echo "test-xport-red: replay $$c PASSED on $(PREV): NOT AS EXPECTED"; exit 1; else echo "test-xport-red: replay $$c is RED on $(PREV)"; fi; done
+# The cases added in each review round, run on libicuda as it was before that round's fix (libicuda/test/red_prev.sh):
+# each must fail there on its own. The revisions are this branch's commits since its rebase onto main db00449.
+RED1 ?= f4c7b51
+RED1_XPORT := sig_writer_other sig_writer_blocked threads null_threads waits_behind
+RED1_REPLAY := dma_small num_space threads
+RED2 ?= 3ac45b5
+RED2_XPORT := fork_locks_replay fork_locks_null
+RED2_REPLAY :=
+test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
+	CC="$(CC)" CFLAGS="$(CFLAGS)" bash libicuda/test/red_prev.sh $(B) $(RED1) "$(RED1_XPORT)" "$(RED1_REPLAY)"
+	CC="$(CC)" CFLAGS="$(CFLAGS)" bash libicuda/test/red_prev.sh $(B) $(RED2) "$(RED2_XPORT)" "$(RED2_REPLAY)"
 	@cat $(MOLD)/.copied
 	$(B)/xporttest-old $(B) --old
 	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=0 $(B)/replaytest-old --old
