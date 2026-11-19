@@ -9,7 +9,50 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient \
+     libicuda drv-tests
+
+# ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
+# One block per module, so the module agents each edit their own lines: glue (src/drv), module C bring-up
+# (src/bringup), module D execution (src/exec). The transport (ICD, above) is not in these directories, so its suites
+# and the `libicuda/src/*.c` globs (xporttest, replaytest, red_prev.sh) see none of the driver.
+DRV_INC := -Ilibicuda/include -Ilibicuda/src/drv -Ilibicuda/src/bringup -Ilibicuda/src/exec
+DRV_H := $(wildcard libicuda/include/*.h libicuda/src/*.h libicuda/src/drv/*.h libicuda/src/bringup/*.h libicuda/src/exec/*.h)
+# glue: tinynv.c (the API), err.c, build_id.c, gpu_lost.c
+DRV_G := $(wildcard libicuda/src/drv/*.c)
+# module C: dev, vbios, flcn, gsp, fw, mmu, pt, image, sha256
+DRV_C := $(wildcard libicuda/src/bringup/*.c)
+# module D: exec (one file until module D splits it), submit, qmd, arena, tlsf, cubin, gpu
+DRV_D := $(wildcard libicuda/src/exec/*.c)
+# libicuda.a: the transport, its common/ engine and the driver
+LIB_SRC := $(ICD) $(CONN) $(COMMON) $(DRV_G) $(DRV_C) $(DRV_D)
+LIB_OBJ := $(patsubst %.c,$(B)/obj/%.o,$(LIB_SRC))
+$(B)/obj/%.o: %.c $(DRV_H) $(CONN_H) $(COMMON_H)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DRV_INC) -c $< -o $@
+# built into a temporary name and moved over, so an archive never keeps a member whose source was removed
+$(B)/libicuda.a: $(LIB_OBJ)
+	ar rcs $@.tmp $^ && mv $@.tmp $@
+libicuda: $(B)/libicuda.a
+
+# The driver's offline tests (libicuda/test/drv; libicuda/test/drv/run.sh says which run, which are expected to fail
+# and why, and which skip for a fixture that is not in this tree).
+DRV_T := libicuda/test/drv
+DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost test_cubin test_api test_submit test_reloc \
+             test_tlsf_used test_events test_kernel_attrs test_elf_abi test_module_unload test_upload_order test_ce_route \
+             test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
+             test_global test_thread_limit test_mm test_open_null
+drv-tests: $(addprefix $(B)/drv/,$(DRV_TESTS))
+# the check floors some tests compare against, grepped from the test itself at build time (as macuda's Makefile did)
+DRV_FLOOR = $$(grep -c 'CHECK[(]' $<)
+DRV_TFLAGS = $(if $(filter test_submit,$*),-DTINYNV_SUBMIT_CHECKS=$(DRV_FLOOR)) \
+             $(if $(filter test_exec_mode,$*),-DTINYNV_MODE_CHECKS=$(DRV_FLOOR)) \
+             $(if $(filter test_delta,$*),-DTINYNV_DELTA_CHECKS=$(DRV_FLOOR)) \
+             $(if $(filter test_ce_route,$*),-DFAKE_EXEC_CE_ROUTE $(DRV_T)/fake_exec_unreachable.c) \
+             $(if $(filter test_upload_order,$*),$(DRV_T)/fake_exec_unreachable.c)
+$(B)/drv/%: $(DRV_T)/%.c $(DRV_T)/fake_exec_unreachable.c $(B)/libicuda.a
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DRV_INC) $(DRV_TFLAGS) -o $@ $< $(B)/libicuda.a -lpthread
 
 $(B):
 	mkdir -p $(B)
@@ -108,6 +151,7 @@ test: all
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
+	bash $(DRV_T)/run.sh $(B)
 	$(MAKE) --no-print-directory test-toolchain
 
 # the CUDA toolchain's own checks (docs/build.md): make clean's guard on a decoy tree, verify-cubins.sh's manifest and
@@ -144,7 +188,7 @@ test-asan:
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
 	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
-	$(BA)/xporttest $(BA) && $(BA)/replaytest && \
+	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
 
@@ -166,9 +210,12 @@ test-tsan:
 	echo "test-tsan: no ThreadSanitizer report from icudad"
 
 # clang's static analyzer over common/, icudad/ and libicuda/src/. It exits 0 on findings, so the target fails on any output instead.
+# Then the driver (libicuda/src/{drv,bringup,exec}): the findings macuda's own files already had are listed in
+# libicuda/test/drv/analyze-baseline-{C,D}.txt, and analyze.sh fails on any other, or on a listed one that is gone.
 analyze:
 	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
 	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
+	@bash $(DRV_T)/analyze.sh -std=c11 -D_DARWIN_C_SOURCE $(DRV_INC) -- $(DRV_G) $(DRV_C) $(DRV_D)
 
 # Removes the output directory, which is pure output (the CUDA toolchain's sources are in toolchain/, its outputs go
 # to build/cuda). Refuses a B that is empty, absolute, "." or "..", climbs out of the tree, starts with "-", or holds
@@ -179,4 +226,4 @@ clean:
 	if [ -n "$$(git ls-files -- "$$b" 2>/dev/null)" ]; then echo "clean: refusing B='$$b': git tracks files under it" >&2; exit 1; fi; \
 	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
-.PHONY: all test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
+.PHONY: all libicuda drv-tests test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
