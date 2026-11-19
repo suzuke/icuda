@@ -47,3 +47,20 @@ Deeper reviews of C-E continue after the first model, before anything is publish
 - File descriptors: CLOEXEC, kept at 3 or above where it matters, never leaked across spawn.
 - No undefined behaviour (alignment, aliasing, shifts, signed overflow).
 - A wedged or lost card cannot hang a process forever: every wait has a bound and a message.
+
+## Audit status (2026-11-20)
+
+| Module | Report | Critical / high / medium / low |
+|---|---|---|
+| A, B | docs/audit/A-B-transport-teardown.md | 1 / 5 / 8 / 17 |
+| C | docs/audit/C-bringup.md (tensor_unlock.c excluded: the reviewing agent was stopped by a model safeguard; not imported until reviewed or rewritten) | 0 / 4 / 9 / 16 |
+| D | docs/audit/D-execution.md | 0 / 9 / 7 / 18 |
+| E, F | docs/audit/E-F-shim-build.md | 0 / 6 / 18 / 23 |
+
+## Must be settled before any public release
+
+1. Whether application GPU code can reach host memory: kernels share the GPU address space with the driver's rings, arena and semaphores (audit D), and a stray GPU address from the shim (audit E/F H3-H5, M7) would then be critical. Until settled, application kernels are treated as untrusted and the question stays open.
+2. Supply chain: CUDA build image pinned by digest; hash and Team ID check of TinyGPU.app; cubin provenance with recorded hashes; no trust-on-first-use fallback (audit E/F H6, M18).
+3. tensor_unlock.c: reviewed by a human or rewritten.
+4. Default behaviour with no GPU present must fail, not report success (audit E/F M11).
+5. A fresh-context check of each audit report before its module's import lands.
