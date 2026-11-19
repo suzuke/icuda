@@ -173,6 +173,38 @@ int tg_conn_drain(tg_conn_t *c, const void *payload, uint64_t plen, uint64_t dea
 // as any call does.
 int tg_rescue_call(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, uint64_t deadline);
 
+// ---- pipelining, for a forwarder (icudad): added in phase 1a step 2a; nothing above changed ----
+// Several whole requests in ONE send() of at most TG_BATCH_MAX bytes. That is the send low-water mark tg_conn_init
+// pins, so the kernel takes the send whole or refuses it (EAGAIN): server.c never sees part of a header (server.c:201).
+// Each q[i] must pass tg_req_check (TG_FORWARD); payload[i] is its payload (MMIO_WRITE's arg1 bytes; NULL for none).
+// Answered requests are queued as owed, in order, before anything is sent; their replies are taken, in the same
+// order, by tg_take_reply. Takes the send half (with the exception under "Exclusion" above).
+//   *sent (may be NULL)  requests that went out whole. On failure a request may be cut (progress.send_partial): it is
+//                        q[*sent], and tg_conn_drain needs payload[*sent] again. Those after it never went out.
+// 0 all sent whole; TG_E_INVAL (nothing sent: a request that does not pass, n 0 or over TG_BATCH_N, more than
+// TG_BATCH_MAX bytes), TG_E_FULL (nothing sent: the owed queue cannot take them), TG_E_BUSY, or TG_E_DEAD.
+#define TG_BATCH_MAX 2048
+#define TG_BATCH_N 64
+int tg_send_batch(tg_conn_t *c, const tg_req_t *q, const void *const *payload, unsigned n, unsigned *sent, uint64_t deadline);
+// The reply at the head of the owed queue, which must be for a request tg_send_batch sent (TG_E_INVAL otherwise, or
+// when nothing is owed): its request in *q, the reply in *r, its tail (MMIO_READ data, or an error's message, as in
+// tg_call: cap must be >= arg1 for an MMIO_READ) and, for MAP_SYSMEM_FD, its descriptor in *fd_out (close-on-exec;
+// -1 on anything else; fd_out must not be NULL then). Takes the receive half: a sender on another thread may go on
+// sending. 0 / 1 / TG_E_* as tg_call; server.c's refusal of the session returns 1 with the state CLOSED. It has no
+// O_NONBLOCK check: it only receives, and MSG_DONTWAIT bounds every receive (macOS ignores it only on send).
+int tg_take_reply(tg_conn_t *c, tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tail_len, int *fd_out, uint64_t deadline);
+
+// Every reply that is already whole in the socket, for the requests at the head of the owed queue, in ONE receive:
+// one MSG_PEEK shows what is there, each reply is checked by tg_resp_check against its request, and then exactly
+// those bytes are read, so the read never goes past the last of them. It stops before a reply it cannot hand out
+// this way, which tg_take_reply then takes: a MAP_SYSMEM_FD (its descriptor is attributed by its own read), one not
+// yet whole, one out of contract, and the session's first reply (server.c's refusal). out[i] gets each request, its
+// reply and its tail (pointing into buf, cap bytes, which the peek and the read use). A descriptor on any of them,
+// which none may carry, latches PEER after they are read whole (the stream is on a boundary); it is closed, and
+// TG_E_DEAD returned. Takes the receive half. The number of replies taken (0: none yet; nothing touched), or TG_E_*.
+typedef struct { tg_req_t q; tg_resp_t r; const uint8_t *tail; size_t tail_len; } tg_reply_t;
+int tg_take_ready(tg_conn_t *c, tg_reply_t *out, unsigned max, uint8_t *buf, size_t cap);
+
 // ---- the struct: fields are the engine's ----
 struct tg_owed { tg_req_t q; uint64_t seq; uint8_t kind, first; _Atomic int dead; };
 struct tg_slot { _Atomic int st; uint64_t seq; uint32_t len; uint8_t status; uint8_t val[8]; };
