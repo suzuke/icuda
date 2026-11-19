@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient
 
 $(B):
 	mkdir -p $(B)
@@ -31,6 +31,10 @@ $(B)/tgtest: test/tgtest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 
 $(B)/owntest: test/owntest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/owntest.c common/tgc.c $(COMMON)
+
+# the card fault test's stand-in for macuda's client (test/card/fakeclient.c), for the mock rehearsal only
+$(B)/card_fakeclient: test/card/fakeclient.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ test/card/fakeclient.c common/tgc.c $(COMMON)
 
 $(B)/conntest: test/conntest.c common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/conntest.c common/tgc.c $(CONN) $(COMMON) -lpthread
@@ -113,7 +117,13 @@ bench: all
 test-readonly: all
 	bash test/readonly-script-test.sh $(B)
 
-# Every test above (tgtest, conntest, owntest, test-readonly, xporttest, replaytest), built with AddressSanitizer and UndefinedBehaviorSanitizer
+# test/card/kill-client.sh (the card fault test, roadmap 1a step 3) end to end on mocks: mock_tg at a fake
+# ${TMPDIR}tinygpu.sock, card_fakeclient in place of macuda's client, stubs for macuda's preflight and the process
+# checks. Nothing here touches the real server's socket, TinyGPU.app or a macuda GPU tool.
+test-card-mock: all
+	bash test/card/kill-client-test.sh $(B)
+
+# Every test above (tgtest, conntest, owntest, test-readonly, test-card-mock, xporttest, replaytest), built with AddressSanitizer and UndefinedBehaviorSanitizer
 # into build-asan/. mock_tg and icudad are built the same way, so the processes the tests spawn are instrumented too.
 # Each run gets a fresh build-asan/san.XXXXXX. Every process writes any report there, and the target fails if one
 # exists. UBSan does not recover. LeakSanitizer is not supported on this platform ("detect_leaks is not supported"),
@@ -125,6 +135,7 @@ test-asan:
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
 	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
+	bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
@@ -154,4 +165,4 @@ analyze:
 clean:
 	rm -rf $(B)
 
-.PHONY: all test test-red test-xport-red test-tsan test-asan analyze test-readonly bench clean
+.PHONY: all test test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean

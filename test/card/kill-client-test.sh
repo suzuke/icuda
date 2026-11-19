@@ -1,0 +1,202 @@
+#!/bin/bash
+# make test-card-mock: test/card/kill-client.sh end to end on mocks. Each case gets a mock_tg listening at a fake
+# ${TMPDIR}tinygpu.sock (the script runs with TMPDIR set to the case's fresh directory), so the script, icudad --card
+# and robench all take the real-socket path and its opt-ins, while the real server's socket is never named. The client
+# is build/card_fakeclient (test/card/fakeclient.c) in place of macuda's llama-simple-null; macuda's preflight, the
+# server pgrep and the GPU-process pgrep are stubs; there is no kernel log. Nothing here touches TinyGPU.app.
+#   usage: test/card/kill-client-test.sh BUILD_DIR
+# Prints "N checks run, F failed"; fails unless F is 0 and N is not.
+set -u
+B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+SCRIPT="$HERE/test/card/kill-client.sh"
+D=$(mktemp -d /tmp/icuda-cardtest.XXXXXX)
+checks=0 fails=0
+check() { checks=$((checks + 1)); if eval "$1"; then :; else fails=$((fails + 1)); echo "FAIL: $2"; fi; }
+PIDS=()
+cleanup() {
+  # this run's own processes only: its mocks and decoys, and an icudad left WEDGED on purpose (case 3), by its socket
+  for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+  pkill -KILL -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/" 2>/dev/null
+}
+trap cleanup EXIT
+echo "test-card-mock: working in $D"
+for x in mock_tg icudad robench card_fakeclient; do [ -x "$B/$x" ] || { echo "test-card-mock: $B/$x missing"; exit 1; }; done
+
+# a preflight stand-in: records the TINYNV_/ICUDAD_ environment it was given, and says OK or ABORT per call
+# (PLAN: "ok", "abort", or "ok-then-abort")
+make_preflight() {
+  local name=$1 plan=$2 f="$D/$1/preflight.sh"
+  mkdir -p "$D/$name"
+  cat > "$f" <<EOF
+#!/bin/sh
+n=\$(cat "$D/$name/pf.count" 2>/dev/null || echo 0); n=\$((n + 1)); echo \$n > "$D/$name/pf.count"
+{ echo "call \$n"; env | grep -E '^(TINYNV_|ICUDAD_)'; } >> "$D/$name/pf-env.txt"
+echo "== fake preflight (call \$n) =="
+case "$plan:\$n" in
+  ok:*|ok-then-abort:1) echo "   DART error data absent, no snapshot: clean"; echo "VERDICT: OK to proceed (one GPU step at a time)" ;;
+  *) echo "   DART ERROR DATA PRESENT"; echo "VERDICT: ABORT - do not touch the GPU [new DART error data]"; exit 1 ;;
+esac
+EOF
+}
+# start_mock NAME [ENV=VAL ...]: a tracing mock at $D/NAME/tinygpu.sock, started under the normal TMPDIR (the mock
+# refuses its own ${TMPDIR}tinygpu.sock)
+start_mock() {
+  local name=$1; shift
+  mkdir -p "$D/$name"
+  env MOCK_TG_TRACE=1 "$@" "$B/mock_tg" --listen "$D/$name/tinygpu.sock" 2>"$D/$name.mock.log" &
+  PIDS+=($!)
+  for _ in $(seq 1 300); do [ -S "$D/$name/tinygpu.sock" ] && break; sleep 0.01; done
+}
+# run_script NAME [ENV=VAL ...] -- ARGS...: the script with the case's fake TMPDIR and the test-only stubs
+run_script() {
+  local name=$1; shift
+  local envs=()
+  while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
+  [ -f "$D/$name/preflight.sh" ] || make_preflight "$name" ok
+  env TMPDIR="$D/$name/" ICUDA_BUILD="$B" KC_LOGROOT="$D/$name/logs" KC_PREFLIGHT="$D/$name/preflight.sh" \
+    KC_SERVER_PGREP="mock_tg --listen $D/$name/tinygpu.sock" KC_GPU_PGREP="kc-fake-gpu-$name-$$" KC_FAKE_CLIENT="$B/card_fakeclient" \
+    KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=200 KC_KILL_MAX_MS=500 \
+    ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ${envs[@]+"${envs[@]}"} \
+    bash "$SCRIPT" "$@" >"$D/$name.out" 2>&1
+}
+logdir() { ls -d "$D/$1"/logs/card-fault-* 2>/dev/null | head -1; }
+conns() { grep -c "mock: client connected" "$D/$1.mock.log"; }
+icudads() { pgrep -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/$1/tinygpu.sock" | wc -l | tr -d ' '; }
+has() { grep -q -- "$2" "$1" 2>/dev/null; }
+
+echo "1: the whole run against a mock at a fake real path: bus master on, DMA mapped, SIGKILL mid-writes: PASS"
+start_mock ok
+run_script ok KC_FAKE_MODE=dma -- --owner-present
+rc=$?
+L=$(logdir ok)
+check '[ $rc = 0 ] && has "$D/ok.out" "VERDICT: PASS"' "exit 0 and PASS (got $rc); output in $D/ok.out"
+check 'has "$D/ok.out" "kill reached a live client:              yes"' "the kill reached a live client"
+check 'has "$D/ok.out" "bus master on at the kill (icudad read): yes (0x0006 -> 0x0002); a bus-master-on write was seen before it: yes"' \
+  "bus master was on at the kill, from the client's own write, and cleared"
+check '[ -n "$L" ] && has "$L/icudad.log" "card: upstream $D/ok/tinygpu.sock is the real server.s socket; allowed by --card and ICUDAD_REAL_CARD_OK=1"' \
+  "icudad took the fake real upstream under --card and said so"
+check 'has "$L/icudad.log" "CFG_WRITE PCI_COMMAND <- 0x6 (size 2, bus master on)" && has "$D/ok.mock.log" "mock: PCI_COMMAND=0x0006 after CFG_WRITE"' \
+  "the client turned bus mastering on through icudad, on the mock"
+check 'has "$L/icudad.log" "client 2 gone" && has "$L/icudad.log" "clear: PCI_COMMAND read 0x0006" && has "$L/icudad.log" "teardown of client 2 done"' \
+  "icudad's teardown of the killed client: cleared from 0x0006 and done"
+check 'has "$L/icudad.log" "recycling the upstream session 1" && has "$L/icudad.log" "upstream session 2: connect() returned"' \
+  "the session with DMA mapped was recycled after the clear (the stop's clear then runs on session 2)"
+check 'has "$L/icudad.log" "SIGTERM: bus master off and read back; closing the upstream and exiting 0" && has "$D/ok.out" "exited 0; clear on the stop verified: yes"' \
+  "SIGTERM: icudad cleared again and exited 0"
+check '! has "$D/ok.mock.log" "BUS MASTER ON"' "no mock session ended with bus mastering on (the panic stand-in)"
+check '[ "$(conns ok)" = 3 ]' "the mock saw three sessions: icudad's first (probe and client), icudad's recycled one, robench's direct read ($(conns ok))"
+check 'has "$L/after-read.txt" "real=1" && has "$L/after-read.txt" "pci_command_before=0x0002" && has "$D/ok.out" "bit 2 clear: yes"' \
+  "the independent read took the real-socket path and shows bit 2 clear"
+check 'has "$L/probe.txt" "pci_command_before=0x0002" && grep -q "teardown of client 1 done" "$L/icudad.log"' "the probe through icudad (client 1) read the baseline, and icudad tore it down"
+check 'has "$L/client.err" "libtinynv: TINYNV_WATCHDOG=0: no watchdog" && has "$D/ok.out" "client exit status 137 (SIGKILL)"' \
+  "the client saw the safety switches off, and died of the SIGKILL"
+check '[ -f "$D/ok/pf-env.txt" ] && [ "$(grep -c "^call" "$D/ok/pf-env.txt")" = 2 ] && ! grep -q "^TINYNV_\|^ICUDAD_REAL" "$D/ok/pf-env.txt"' \
+  "preflight ran before and after, and saw neither the client's TINYNV_ switches nor the opt-ins (nothing exported globally)"
+check 'has "$D/ok.out" "timings:" && grep -q "^  clear: PCI_COMMAND read 0x0006 (.* ms), wrote 0x0002 (.* ms), read back 0x0002 (.* ms): bus master off" "$D/ok.out" && grep -q "^  teardown of client 2 done in .* ms" "$D/ok.out"' \
+  "the timings are printed"
+check 'has "$D/ok.out" "TinyGPU server pid before: " && has "$D/ok.out" "TinyGPU server pid after: " && has "$D/ok.out" "unchanged: yes"' "the server pid is recorded before and after"
+check '[ -f "$L/run.log" ] && has "$L/run.log" "VERDICT: PASS"' "run.log in the timestamped directory"
+LDIR=$(sed -n 's/.*icudad socket \(\/tmp\/icuda-card\.[A-Za-z0-9]*\)\/icudad.sock.*/\1/p' "$L/run.log" | head -1)
+check '[ "$(icudads ok)" = 0 ] && [ -n "$LDIR" ] && [ ! -e "$LDIR" ]' "no icudad left running, its private socket directory removed ($LDIR)"
+
+echo "2: the client killed before it turns bus mastering on (reads only, nothing mapped): still PASS, bit 2 clear"
+start_mock early
+run_script early KC_FAKE_MODE=early -- --owner-present
+rc=$?
+L=$(logdir early)
+check '[ $rc = 0 ] && has "$D/early.out" "VERDICT: PASS"' "exit 0 and PASS (got $rc)"
+check 'has "$D/early.out" "bus master on at the kill (icudad read): no (0x0002 -> 0x0002); a bus-master-on write was seen before it: no"' \
+  "says bus mastering was off at the kill and never written on"
+check 'has "$L/icudad.log" "clear: PCI_COMMAND read 0x0002 (.*), wrote 0x0002" && ! has "$L/icudad.log" "recycling"' "icudad still cleared (unconditionally); nothing mapped, no recycle"
+check 'has "$L/after-read.txt" "pci_command_before=0x0002" && ! has "$D/early.mock.log" "BUS MASTER ON" && [ "$(icudads early)" = 0 ]' "bit 2 clear afterwards; no icudad left"
+
+echo "3: a card that will not stop mastering (mock bmstuck): FAIL, icudad left WEDGED, operator steps, nothing more sent"
+start_mock stuck MOCK_TG_FAULT=bmstuck
+run_script stuck KC_FAKE_MODE=dma -- --owner-present
+rc=$?
+L=$(logdir stuck)
+check '[ $rc = 1 ] && has "$D/stuck.out" "VERDICT: FAIL" && has "$D/stuck.out" "icudad is WEDGED"' "exit 1, FAIL, because icudad is WEDGED (got $rc)"
+check 'has "$D/stuck.mock.log" "mock: PCI_COMMAND=0x0006 after CFG_WRITE" && has "$D/stuck.mock.log" "FAULT bmstuck"' "the client's write turned bus mastering on; the clear was ignored"
+check 'has "$D/stuck.out" "==== OPERATOR STEPS" && has "$D/stuck.out" "Leave icudad running" && has "$D/stuck.out" "--no-start --timeout 8"' "the operator steps are printed"
+check '[ "$(icudads stuck)" = 1 ]' "icudad is left running"
+check '! has "$L/icudad.log" "SIGTERM" && [ ! -e "$L/after-read.txt" ] && [ ! -e "$L/preflight-after.txt" ]' "no SIGTERM was sent; no direct read and no second preflight"
+check '! has "$D/stuck.mock.log" "BUS MASTER ON" && [ "$(conns stuck)" = 1 ]' "the upstream was never closed: no session ended with bus mastering on, no other session"
+check 'has "$L/icudad.log" "WEDGED: clear: \|WEDGED: PCI_COMMAND read\|bit 2 still set"' "icudad says why it is WEDGED"
+pkill -KILL -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/stuck/tinygpu.sock"
+
+echo "4: the client ends by itself before the trigger: no kill sent, INCONCLUSIVE, icudad still clears and stops"
+start_mock exit
+run_script exit KC_FAKE_MODE=exit-early -- --owner-present
+rc=$?
+L=$(logdir exit)
+check '[ $rc = 2 ] && has "$D/exit.out" "VERDICT: INCONCLUSIVE"' "exit 2, INCONCLUSIVE (got $rc)"
+check 'has "$D/exit.out" "kill reached a live client:              no" && ! has "$D/exit.out" "SIGKILL sent"' "no kill was sent"
+check 'has "$L/icudad.log" "teardown of client 2 done" && has "$L/icudad.log" "SIGTERM: bus master off and read back" && [ "$(icudads exit)" = 0 ]' "icudad cleared, stopped and exited"
+
+echo "5: refusals: nothing connects to the server"
+start_mock ref
+run_script ref ICUDAD_REAL_CARD_OK= -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/ref.out" "refusing: ICUDAD_REAL_CARD_OK=1"' "no ICUDAD_REAL_CARD_OK: refused (rc $rc)"
+run_script ref ICUDAD_REAL_CARD_OK=yes -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/ref.out" "refusing: ICUDAD_REAL_CARD_OK=1"' "ICUDAD_REAL_CARD_OK=yes: refused (rc $rc)"
+run_script ref ICUDAD_REAL_READONLY_OK= -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/ref.out" "refusing: ICUDAD_REAL_READONLY_OK=1"' "no ICUDAD_REAL_READONLY_OK: refused (rc $rc)"
+run_script ref -- ; rc=$?
+check '[ $rc = 1 ] && has "$D/ref.out" "only with the owner present"' "no --owner-present: refused (rc $rc)"
+check '[ "$(conns ref)" = 0 ] && [ ! -e "$D/ref/pf.count" ]' "none of them ran preflight or connected"
+make_preflight pfabort abort
+start_mock pfabort
+run_script pfabort -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/pfabort.out" "preflight did not say VERDICT: OK" && [ "$(conns pfabort)" = 0 ] && [ "$(icudads pfabort)" = 0 ]' \
+  "preflight ABORT: stopped before icudad, nothing connected (rc $rc)"
+start_mock busy
+perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die; sleep 30' "$D/busy/tinygpu.sock" &
+PIDS+=($!); HOLDER=$!
+for _ in $(seq 1 200); do [ "$(conns busy)" = 1 ] && break; sleep 0.01; done
+run_script busy -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/busy.out" "a client is being served" && [ "$(conns busy)" = 1 ] && [ "$(icudads busy)" = 0 ]' \
+  "another client on the server (lsof: two descriptors): stopped, no icudad (rc $rc)"
+kill -KILL $HOLDER 2>/dev/null
+start_mock gpu
+perl -e 'sleep 30' -- "kc-fake-gpu-gpu-$$" &
+PIDS+=($!); GPUP=$!
+sleep 0.1
+run_script gpu -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/gpu.out" "a GPU process is running" && [ "$(conns gpu)" = 0 ]' "a GPU process running: stopped, nothing connected (rc $rc)"
+kill -KILL $GPUP 2>/dev/null
+REALTMP=$(getconf DARWIN_USER_TEMP_DIR)
+env TMPDIR="$REALTMP" KC_FAKE_CLIENT="$B/card_fakeclient" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realknob.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) KC_FAKE_CLIENT=" && [ ! -e "$D/realknob" ]' \
+  "a test-only knob with the real server's socket: refused before anything (rc $rc)"
+
+echo "6: a DART fault in the preflight afterwards: FAIL"
+make_preflight dart ok-then-abort
+start_mock dart
+run_script dart KC_FAKE_MODE=dma -- --owner-present; rc=$?
+check '[ $rc = 1 ] && has "$D/dart.out" "VERDICT: FAIL (preflight afterwards did not say VERDICT: OK)" && has "$D/dart.out" "DART ERROR DATA PRESENT"' "FAIL on the DART line (rc $rc)"
+check '[ "$(icudads dart)" = 0 ] && has "$(logdir dart)/icudad.log" "SIGTERM: bus master off"' "icudad was still stopped cleanly first"
+
+echo "7: the server's pid set changes during the run: FAIL"
+start_mock pid
+( run_script pid KC_FAKE_MODE=dma KC_KILL_MIN_MS=1500 KC_KILL_MAX_MS=1500 -- --owner-present; echo $? > "$D/pid.rc" ) &
+SUB=$!
+for _ in $(seq 1 1000); do grep -q "client pid" "$D/pid.out" 2>/dev/null && break; sleep 0.01; done
+perl -e 'sleep 30' -- "mock_tg --listen $D/pid/tinygpu.sock" &
+PIDS+=($!)
+wait $SUB
+rc=$(cat "$D/pid.rc")
+check '[ "$rc" = 1 ] && has "$D/pid.out" "the TinyGPU server.s pid changed" && has "$D/pid.out" "unchanged: no"' "FAIL when another process appears as the server (rc $rc)"
+
+echo "8: --dry-run prints the plan and starts nothing"
+start_mock dry
+run_script dry -- --dry-run; rc=$?
+check '[ $rc = 0 ] && has "$D/dry.out" "kill -KILL <client pid>" && has "$D/dry.out" "--card --listen /tmp/icuda-card.XXXXXX/icudad.sock --upstream $D/dry/tinygpu.sock"' "the plan names every step (rc $rc)"
+check 'has "$D/dry.out" "TINYNV_EMERGENCY_BM=0 TINYNV_WATCHDOG=0 TINYNV_BMCLEAR_HELPER=" && has "$D/dry.out" "TEST OVERRIDES"' "the client's switches and the overrides are shown"
+check '[ "$(conns dry)" = 0 ] && [ ! -e "$D/dry/logs" ] && [ ! -e "$D/dry/pf.count" ] && [ "$(icudads dry)" = 0 ]' "nothing ran: no connection, no preflight, no log directory, no icudad"
+env KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
+check '[ $rc = 0 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ]' \
+  "the real run's plan (the real socket is only printed) (rc $rc)"
+
+echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
+[ "$fails" = 0 ] && [ "$checks" -gt 0 ]

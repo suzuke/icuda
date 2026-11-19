@@ -60,6 +60,9 @@ static unsigned long g_flip_after, g_nreq;
 //   cfgwide    CFG_READ answered with a value wider than its size       unsolicited  an extra status-0 reply after it
 //   cfgignore  a CFG_WRITE that covers PCI_COMMAND is answered status 0 and NOT applied (keeps acting on every request
 //              after the first one); ARG writes are ignored, then they apply again (0: every one is ignored)
+//   bmstuck    a CFG_WRITE that covers PCI_COMMAND and would clear bit 2 while it is set is answered status 0 and NOT
+//              applied (keeps acting on every request after the first one): writes that turn bus mastering on, or
+//              leave it as it is, apply. A card that will not stop mastering (test/card: icudad must go WEDGED)
 //   liarefuse  server.c's refusal of the session (status 1, resp0 = length, the message) answering this request, and
 //              the session goes on: a peer that is not server.c, which refuses only before a session's first reply
 // MOCK_TG_FAULT2=KIND with MOCK_TG_FAULT2_AT: a second fault, acting once per session on that request only (any kind
@@ -70,10 +73,10 @@ static unsigned long g_flip_after, g_nreq;
 // and when a session ends ("mock: PCI_COMMAND=0x...."). A session that ends with bit 2 set is logged as BUS MASTER ON:
 // that is the moment a real card keeps up its DMA into memory the dext no longer maps, and macOS panics.
 enum { F_NONE, F_LONGERR, F_HUGEERR, F_SHORT, F_STALL, F_EOF, F_BADSTATUS, F_SPLIT, F_SLOWTAIL, F_SLOWREAD, F_NOREAD,
-       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE, F_LIAREFUSE };
+       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE, F_LIAREFUSE, F_BMSTUCK };
 static const char *const FAULT_NAMES[] = {"", "longerr", "hugeerr", "short", "stall", "eof", "badstatus", "split", "slowtail",
                                           "slowread", "noread", "nofd", "twofd", "fderr", "fdcfg", "mmiolen", "dmasize", "cfgwide",
-                                          "unsolicited", "cfgignore", "liarefuse"};
+                                          "unsolicited", "cfgignore", "liarefuse", "bmstuck"};
 static int g_fault, g_fault2;
 static unsigned long g_fault_at = 1, g_fault_arg, g_sreq, g_fault2_at;
 static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
@@ -197,7 +200,7 @@ static void serve(int fd) {
     if (g_trace)
       fprintf(stderr, "mock: req cmd=%u bar=%u off=%#llx len=%llu\n", q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
     ++g_sreq;
-    int persistent = g_fault == F_SPLIT || g_fault == F_SLOWTAIL || g_fault == F_SLOWREAD || g_fault == F_CFGIGNORE;
+    int persistent = g_fault == F_SPLIT || g_fault == F_SLOWTAIL || g_fault == F_SLOWREAD || g_fault == F_CFGIGNORE || g_fault == F_BMSTUCK;
     int f = g_fault && (g_sreq == g_fault_at || (persistent && g_sreq > g_fault_at)) ? g_fault : F_NONE;
     if (!f && g_fault2 && g_sreq == g_fault2_at) {
       f = g_fault2;
@@ -247,6 +250,19 @@ static void serve(int fd) {
           g_ignored++;
           fprintf(stderr, "mock: FAULT cfgignore: CFG_WRITE %#llx at %#llx answered and NOT applied (%lu ignored)\n",
                   (unsigned long long)q.arg2, (unsigned long long)q.arg0, g_ignored);
+          log_cmd("(write ignored)");
+          rc = send_resp(fd, 0, 0, 0, -1);
+          break;
+        }
+        uint8_t next[CFG_SIZE];
+        memcpy(next, g_cfg, sizeof(next));
+        memcpy(next + q.arg0, &q.arg2, q.arg1);
+        uint16_t now, want;
+        memcpy(&now, g_cfg + TG_PCI_COMMAND, 2);
+        memcpy(&want, next + TG_PCI_COMMAND, 2);
+        if (f == F_BMSTUCK && (now & TG_PCI_COMMAND_MASTER) && !(want & TG_PCI_COMMAND_MASTER)) {
+          fprintf(stderr, "mock: FAULT bmstuck: CFG_WRITE %#llx at %#llx would clear bus mastering; answered and NOT applied\n",
+                  (unsigned long long)q.arg2, (unsigned long long)q.arg0);
           log_cmd("(write ignored)");
           rc = send_resp(fd, 0, 0, 0, -1);
           break;
