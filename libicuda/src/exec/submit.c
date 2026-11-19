@@ -367,7 +367,9 @@ int tinynv_submit_ring_send(tinynv_gpu_t *g) {
   tinynv_queue_t *last = g->staged[g->nstaged - 1];
   g->ring_want = (uint32_t)(last->put % last->entries);
   // port: a token (icd_rd_issue), not macuda's one pending slot per connection (audit A-B L1)
-  g->ring_tok_rc = icd_rd_issue(&g->dev.vram, base + last->gpput_off, 4, &g->ring_tok);
+  { int pre = nv_pre(&g->dev.vram);
+    g->ring_tok_rc = icd_rd_issue(&g->dev.vram, base + last->gpput_off, 4, &g->ring_tok);
+    if (g->ring_tok_rc != ICD_OK) tinynv_io_fail(&g->dev.vram, g->ring_tok_rc, pre, "split read", base + last->gpput_off, 4); }
   for (int i = 0; i < g->nstaged; i++) g->ring_q[i] = g->staged[i];
   g->ring_n = g->nstaged;
   g->nstaged = 0;
@@ -380,7 +382,10 @@ int tinynv_submit_ring_complete(tinynv_gpu_t *g) {
   // The reply is taken even from a lost gpu: with the transport alive (a lost window) it is still on the socket.
   // port: taken by its token; a token whose issue failed is not taken (that would latch MISUSE) and reads all ones
   uint32_t want = g->ring_want, got = 0xffffffffu;
-  if (g->ring_tok_rc == ICD_OK) (void)icd_rd_take(&g->dev.vram, &g->ring_tok, &got, 4);
+  if (g->ring_tok_rc == ICD_OK) {
+    int pre = nv_pre(&g->dev.vram), rc = icd_rd_take(&g->dev.vram, &g->ring_tok, &got, 4);
+    if (rc != ICD_OK) tinynv_io_fail(&g->dev.vram, rc, pre, "split read's take", 0, 4);
+  }
   // AUDIT D-H3 (submit.c:373-395): left for module work (a mismatch that is not all ones still warns and rings)
   // A write pointer is a ring index, so all ones is not a value it can hold: find out why it read that, before any
   // doorbell rings on top of it (lost.c). A loss latched here or earlier rings nothing - on 2026-11-18 these doorbells
@@ -418,6 +423,8 @@ int tinynv_submit_ring_complete(tinynv_gpu_t *g) {
   }
   g->ring_n = 0;
   g->ring_pending = 0;
+  // port: a doorbell the transport did not deliver latched the session (nv_io.h); the work was not started
+  if (nv_dead(g->dev.pci)) { tinynv_gpu_note_transport(g, "the doorbell"); return tinynv_gpu_lost_fail(g); }
   return 0;
 }
 

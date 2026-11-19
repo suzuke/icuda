@@ -257,6 +257,8 @@ int tinynv_alloc_boot_mem(tinynv_mm_t *mm, size_t size, const void *data, int sy
     // the oracle asks where the window is once per page, building the list in a comprehension; in faithful mode so does
     // this, because a question not asked is still a difference in the stream
     for (size_t i = 0; i < out->naddrs; i++) {
+      // AUDIT C-L17 (mmu.c:250; new, not in the audit: found verifying the port): left for module work (&base is passed
+      // in the size slot, so faithful mode turns every page address after the first into BAR1's size plus the offset)
       if (tinynv_is_faithful() && i && tinynv_bar_info(d->pci, 1, NULL, &base)) return -1;
       out->addrs[i] = base + out->paddr + i * PAGE;
     }

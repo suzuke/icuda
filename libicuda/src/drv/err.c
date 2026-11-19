@@ -40,6 +40,24 @@ int tinynv_fail_xport(icd_dev_t *d, int rc, const char *what) {
   return tinynv_fail("%s: %s%s%s%s", what, s, detail && *detail ? " (" : "", detail ? detail : "", detail && *detail ? ")" : "");
 }
 
+// Written for the port: the single path from a failed register access (nv_io.h) into the driver's state. The transport
+// latches what it must (a lost connection, a misuse); a refusal or a full queue it leaves the session intact for. The
+// driver cannot go on past a register access it could not make, so it latches those itself, with the access named.
+// Only the access that ended the session is reported to tinynv_last_error: later ones would overwrite the cause.
+void tinynv_io_fail(icd_bar_t *m, int rc, int pre, const char *op, uint64_t off, size_t n) {
+  char what[160];
+  snprintf(what, sizeof what, "register %s of %zu bytes at bar %d + 0x%llx", op, n, m->index, (unsigned long long)off);
+  if (!m->dev) { tinynv_fail("a %s on a window that is not open", what); return; }
+  if (rc != ICD_ELOST && rc != ICD_EFORK && icd_state(m->dev, NULL, 0) == ICD_ST_OK)
+    icd_latch(m->dev, ICD_ST_LOST, "the driver's %s was %s: it cannot go on without it", what,
+              rc == ICD_REFUSED ? "refused by the device side" : rc == ICD_EFULL ? "over a transport limit" : "not made");
+  if (pre == ICD_ST_OK) {
+    char a[180];
+    snprintf(a, sizeof a, "a %s", what);
+    tinynv_fail_xport(m->dev, rc, a);
+  }
+}
+
 const char *tinynv_last_error(void) { return g_err[0] ? g_err : "no error"; }
 
 double tinynv_now_s(void) {

@@ -347,7 +347,10 @@ static int mmu_invalidate(tinynv_mm_t *mm, uint64_t root) {
   // while the engine can still write to it, and this is not on the launch path - it happens when a mapping changes.
   double deadline = tinynv_now_s() + 1.0;
   for (;;) {
-    if (!(tinynv_rd32(mm->dev, NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE) & (1u << 31))) return 0;
+    uint32_t v = tinynv_rd32(mm->dev, NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE);
+    // port: a latched session ends the wait at once, as unacknowledged (all ones has bit 31 set, so it never reads done)
+    if (nv_dead(mm->dev->pci)) return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "waiting for the mmu invalidate");
+    if (!(v & (1u << 31))) return 0;
     if (tinynv_now_s() > deadline)
       return tinynv_fail("the mmu did not finish invalidating within a second; a page freed now could still be written "
                          "by the engine");

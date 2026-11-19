@@ -370,7 +370,8 @@ int tinynv_gsp_poll(tinynv_gpu_t *g) {
 // works), the command register says whether bus mastering is still on, and the falcon registers say whether the core
 // is running. Live only, and only once a wait has lasted five seconds, so the recorded boot - where the notice arrives
 // on the first look - issues exactly the operations it always did.
-static void init_wait_report(tinynv_gpu_t *g, double elapsed) {
+// port: int, so a restore that failed is the wait's failure (dev.c tinynv_dev_restore_decode; transport.md)
+static int init_wait_report(tinynv_gpu_t *g, double elapsed) {
   tinynv_gsp_t *gsp = &g->gsp;
   tinynv_dev_t *d = &g->dev;
   icd_dev_t *pci = d->pci;
@@ -415,9 +416,9 @@ static void init_wait_report(tinynv_gpu_t *g, double elapsed) {
     if ((cmd & 0x6) != 0x6)
       fprintf(stderr, "tinynv: the card has lost its windows under a booting gsp-rm and TINYNV_REASSERT_BME=0 leaves it "
                       "that way, so nothing it writes can reach this host\n");
-    return;
+    return 0;
   }
-  tinynv_dev_restore_decode(d);
+  return tinynv_dev_restore_decode(d) < 0 ? -1 : 0;
 }
 
 static int rpc_wait(tinynv_gpu_t *g, uint32_t want, double timeout_s, const char *what, uint8_t **reply, uint32_t *reply_len) {
@@ -446,11 +447,11 @@ static int rpc_wait(tinynv_gpu_t *g, uint32_t want, double timeout_s, const char
       if (cmd != 0xffff && (cmd & 0x6) != 0x6) {
         fprintf(stderr, "tinynv: %.2f s after the start-up wait began, the command register reads %#06x\n",
                 tinynv_now_s() - start, cmd);
-        init_wait_report(g, tinynv_now_s() - start);
+        if (init_wait_report(g, tinynv_now_s() - start)) return -1;
       }
     }
     if (report && tinynv_now_s() >= next_report) {
-      init_wait_report(g, tinynv_now_s() - start);
+      if (init_wait_report(g, tinynv_now_s() - start)) return -1;
       next_report += 5.0;
     }
     // A firmware whose windows went and came back either answers within a few seconds of the restore (it had finished
@@ -1846,7 +1847,7 @@ int tinynv_gsp_init_hw(tinynv_gpu_t *g) {
   if (gsp->err_state) return tinynv_fail("gsp-rm started but reported an error on the way up");
 
   // one more look at the configuration before anything is written through the window again
-  if (nv_live(g->dev.pci)) tinynv_dev_restore_decode(&g->dev);
+  if (nv_live(g->dev.pci) && tinynv_dev_restore_decode(&g->dev) < 0) return -1;   // port: propagated (transport.md)
 
   // with the firmware up, the two windows onto instance memory are retargeted at it
   tinynv_wr32(&g->dev, NV_PBUS_BAR1_BLOCK, 0);

@@ -12,7 +12,11 @@
 static int no_session(tinynv_gpu_t *g) { return !g->lost.dev; }
 
 int tinynv_gpu_lost_fail(tinynv_gpu_t *g) {
-  return tinynv_fail("the gpu is lost (%s): nothing more is submitted to it or waited for", icd_lost_name(tinynv_gpu_lost(g)));
+  // port: with the session's own cause, so the failure that ended it is not overwritten by this line
+  char why[256] = "";
+  if (!no_session(g) && icd_state(g->lost.dev, why, sizeof why) == ICD_ST_OK) why[0] = 0;
+  return tinynv_fail("the gpu is lost (%s%s%s): nothing more is submitted to it or waited for", icd_lost_name(tinynv_gpu_lost(g)),
+                     why[0] ? ": " : "", why);
 }
 
 int tinynv_gpu_note_transport(tinynv_gpu_t *g, const char *found_by) {

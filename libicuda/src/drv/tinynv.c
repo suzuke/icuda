@@ -19,6 +19,7 @@
 #include "exec.h"
 #include "qmd.h"
 #include "tinynv_internal.h"
+#include "tensor_cut.h"
 #include "mmu.h"
 #include "nv_regs.h"
 #include "fw_layout.h"
@@ -59,6 +60,7 @@ struct tinynv_device {
   // cudart shim unregisters its fat binaries from its own atexit handler, and the order two atexit handlers run in is
   // not something either of them chooses. So freeing after teardown does the host-side half and stops.
   int torn_down;
+  int teardown_registered;   // port: icd_atexit_teardown done (once per process)
   // A caller's kernel for serving downloads from the compute engine, and how to size its grid. See
   // tinynv_set_download_kernel.
   tinynv_kernel_t download_kernel;
@@ -277,14 +279,23 @@ static int device_boot(tinynv_device_t d) {
   if (d->booted) return 0;
   if (d->torn_down) return tinynv_fail("the gpu has been put down for good; this process cannot use it again");
   if (!d->has_pci) return tinynv_fail("no gpu: this is the null device");
-  // AUDIT C-H2 (tinynv.c:327-329): left for module work (a failed open returns before anything owns the teardown)
+  // port: refused before anything touches the card (drv/tensor_cut.h)
+  if (tinynv_tensor_unlock_cut()) return -1;
+  // port: the teardown runs from icd_atexit_teardown (opener only, never after a crash), and a signal ends the process
+  // through icd_crash_install's handler, which touches no session (design.zh-TW.md, decided 1 and 3). Both before the
+  // open, and the open refused without them: a card brought up with nothing to put it down is the failure they exist
+  // to prevent. put_the_card_down does nothing until `booted` is set.
+  if (!d->teardown_registered) {
+    if (icd_atexit_teardown(d->pci, put_the_card_down, NULL) != ICD_OK)
+      return tinynv_fail("the exit teardown could not be registered, so the card is not opened: %s", icd_last_error());
+    d->teardown_registered = 1;
+  }
+  if (icd_crash_install() != ICD_OK)
+    return tinynv_fail("the crash handler could not be installed, so the card is not opened: %s", icd_last_error());
+  // AUDIT C-H2 (tinynv.c:327-329): left for module work (a failed open returns with the card half set up, before
+  // `booted` hands it to the teardown)
   if (tinynv_gpu_open(&d->gpu, d->pci)) return -1;
   d->booted = 1; // from here the card is live and must be put down even if a later stage fails
-  // port: the teardown runs from icd_atexit_teardown (opener only, never after a crash), and a signal ends the process
-  // through icd_crash_install's handler, which touches no session (design.zh-TW.md, decided 1 and 3)
-  if (icd_atexit_teardown(d->pci, put_the_card_down, NULL) != ICD_OK)
-    icd_say("the exit teardown could not be registered: %s", icd_last_error());
-  if (icd_crash_install() != ICD_OK) icd_say("the crash handler could not be installed: %s", icd_last_error());
 // Said out loud as well as recorded: tinynv_fail STORES its message and returns -1 without printing, so a failure
 // inside a boot stage used to leave this function with nothing on the terminal at all - and the first symptom was a
 // memcpy to NULL several thousand lines of log later, in a function that was only ever the victim.
@@ -376,6 +387,8 @@ static int device_boot(tinynv_device_t d) {
 }
 
 static int booted(tinynv_device_t d) {
+  // AUDIT D-M6 (tinynv.c:378-383 and every g_lock site): left for module work (g_lock is held across the whole boot and
+  // every wait on the card; the transport serialises its own ops and the driver must not hold a lock while it waits)
   pthread_mutex_lock(&g_lock);
   int rc = device_boot(d);
   pthread_mutex_unlock(&g_lock);

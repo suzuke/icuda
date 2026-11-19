@@ -18,7 +18,6 @@
 #include "tinynv_internal.h"
 #include "nv_regs.h"
 #include "nv_structs.h"
-#include "tensor_cut.h"
 #include "fw_layout.h"
 #include "vbios.h"
 #include <stdio.h>
@@ -399,8 +398,8 @@ static int flcn_vbios_init_hw(tinynv_gpu_t *g) {
     return tinynv_fail("fwsec ran and halted but the write-protected region is still unplaced (frts error code %#x)", sc >> 16);
   }
 
-  // CUT (the fp8 path): macuda called tinynv_tensor_unlock(g) here (flcn.c:396); see tensor_cut.h
-  if (tinynv_tensor_unlock_cut()) return -1;
+  // CUT (the fp8 path): macuda called tinynv_tensor_unlock(g) here (flcn.c:396); the knob is refused at the top of
+  // tinynv_gpu_open instead, before FWSEC or anything else runs (see drv/tensor_cut.h)
 
   // the same falcon again, now selecting its riscv core, and told where gsp-rm's arguments are
   if (tinynv_flcn_reset(g, f->falcon, 1)) return -1;

@@ -126,9 +126,9 @@ static int warm_reset(tinynv_dev_t *d, icd_dev_t *pci, uint32_t wpr2_hi) {
   // a card that came back as something else, which is not a state to continue from
   uint32_t now = 0xffffffff;
   double deadline = tinynv_now_s() + 10.0;
-  // port: a failed read is still "not back yet"; a latched session ends the poll (icd_state)
-  while ((cfg_rd(pci, 0x00, 4, &now), now != vd) && !nv_dead(pci) && tinynv_now_s() < deadline) sleep_ms(10);
-  if (nv_dead(pci)) return cfg_fail(pci, ICD_ELOST, "waiting for the card to come back from its reset");
+  // port: a read the transport did not make (refused or a latched session) ends the poll at once (icd_state)
+  while ((rc = cfg_rd(pci, 0x00, 4, &now)) == ICD_OK && now != vd && tinynv_now_s() < deadline) sleep_ms(10);
+  if (rc != ICD_OK) return cfg_fail(pci, rc, "waiting for the card to come back from its reset");
   if (now != vd) return tinynv_fail("the card did not come back from its reset in 10 s: vendor/device reads %#x, was %#x", now, vd);
   double back = tinynv_now_s() - t0;
 
@@ -349,12 +349,18 @@ int tinynv_dev_early_init(tinynv_dev_t *d, icd_dev_t *pci) {
 int tinynv_dev_restore_decode(tinynv_dev_t *d) {
   icd_dev_t *pci = d->pci;
   if (!d->cfg_saved) return 0;
-  // port: a read that fails is a card that is not answering, as all ones was (dev.c:308-320)
+  // port: a card reading all ones is not answering (nothing to put back into); a read the transport did not make is a
+  // failure of this function, propagated (transport.md), not a card that is fine
   uint32_t vd, cmd, v;
-  if (cfg_rd(pci, 0x00, 4, &vd) != ICD_OK || vd == 0xffffffffu || vd == 0) return 0; // nothing to put back into
-  if (cfg_rd(pci, PCI_COMMAND, 2, &cmd) != ICD_OK) return 0;
+  int rc;
+  if ((rc = cfg_rd(pci, 0x00, 4, &vd)) != ICD_OK) return cfg_fail(pci, rc, "reading vendor/device to check the windows");
+  if (vd == 0xffffffffu || vd == 0) return 0;
+  if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd)) != ICD_OK) return cfg_fail(pci, rc, "reading PCI_COMMAND to check the windows");
   int lost = (cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) != (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
-  for (int i = 0; i < 6; i++) lost |= cfg_rd(pci, 0x10 + 4 * i, 4, &v) != ICD_OK || v != d->cfg_bars[i];
+  for (int i = 0; i < 6; i++) {
+    if ((rc = cfg_rd(pci, 0x10 + 4 * i, 4, &v)) != ICD_OK) return cfg_fail(pci, rc, "reading a BAR to check the windows");
+    lost |= v != d->cfg_bars[i];
+  }
   if (!lost) return 0;
 
   // port: the restore's writes are checked (transport.md, dev.c:315); a refused one is reported as not taken
@@ -372,6 +378,8 @@ int tinynv_dev_restore_decode(tinynv_dev_t *d) {
   fprintf(stderr, "tinynv: the card had lost its windows under a running firmware (command %#06x, first base address "
                   "%#x, link now x%u gen%u); written back from what it reported when it was opened - command %#06x, %s\n",
           cmd, d->cfg_bars[0], lw, lgen, now, back ? "all six base address registers read back correctly" : "THEY DID NOT TAKE");
+  // port: a restore that did not take is a failure of the caller's boot, not a line (transport.md)
+  if (!back) return tinynv_fail("the card's windows were cleared and could not be put back (command %#06x after the restore)", now);
   return 1;
 }
 
@@ -397,8 +405,8 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
   if ((rc = icd_reset(pci)) != ICD_OK) return cfg_fail(pci, rc, "the function level reset");
   uint32_t now = 0xffffffff;
   double deadline = tinynv_now_s() + 10.0;
-  while ((cfg_rd(pci, 0x00, 4, &now), now != vd) && !nv_dead(pci) && tinynv_now_s() < deadline) sleep_ms(10);
-  if (nv_dead(pci)) return cfg_fail(pci, ICD_ELOST, "waiting for the card to come back from its reset");
+  while ((rc = cfg_rd(pci, 0x00, 4, &now)) == ICD_OK && now != vd && tinynv_now_s() < deadline) sleep_ms(10);
+  if (rc != ICD_OK) return cfg_fail(pci, rc, "waiting for the card to come back from its reset");
   if (now != vd) return tinynv_fail("the card did not come back from its reset in 10 s: vendor/device reads %#x, was %#x", now, vd);
   // the snapshot from the open, not from now: a reset clears the base address registers and this is the one copy
   // port: checked (transport.md): a refused restore is a failed reset

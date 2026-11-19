@@ -14,8 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "tensor_cut.h"
 
 int tinynv_gpu_open(tinynv_gpu_t *g, icd_dev_t *pci) {
+  if (tinynv_tensor_unlock_cut()) return -1;   // port: the fp8 cut, before any device op (drv/tensor_cut.h)
   memset(g, 0, sizeof(*g));
   icd_lost_init(&g->lost, pci, &g->dev.mmio);   // port: the latch is libicuda's; BAR0 is the window it asks
   if (tinynv_dev_early_init(&g->dev, pci)) return -1;
@@ -48,6 +50,8 @@ static int unmake_boot(tinynv_gpu_t *g) {
   // up cold today, so it is what a retry is made of.
   if (tinynv_dev_reset_cold(&g->dev)) return -1;
   // CUT (the fp8 path): tinynv_tensor_cleanup(g) (gpu.c:46); see drv/tensor_cut.h
+  // AUDIT D-H4 (gpu.c:49-52): left for module work (the host memory the firmware was handed is freed right after
+  // reset_cold has turned bus mastering back on, with no quiesce between)
   tinynv_gsp_fini(g);
   tinynv_flcn_fini(g);
   memset(&g->gsp, 0, sizeof(g->gsp));
@@ -113,8 +117,10 @@ int tinynv_gpu_unload(tinynv_gpu_t *g) {
     }
     double t0 = tinynv_now_s();
     uint32_t cpuctl;
+    // port: a latched session ends the wait (its all ones would read as HALTED), and is reported as such below
     while (!NV_GET(cpuctl = tinynv_rd32(&g->dev, g->flcn.falcon + NV_PRISCV_RISCV_CPUCTL), NV_PRISCV_RISCV_CPUCTL, HALTED) &&
-           tinynv_now_s() - t0 < 5.0) {}
+           !nv_dead(g->dev.pci) && tinynv_now_s() - t0 < 5.0) {}
+    if (nv_dead(g->dev.pci)) return tinynv_fail_xport(g->dev.pci, ICD_ELOST, "waiting for the risc-v halt after the unload");
     uint32_t wpr2 = tinynv_rd32(&g->dev, NV_PFB_PRI_MMU_WPR2_ADDR_HI);
     fprintf(stderr, "libtinynv: chain-of-trust unload: riscv %s after %.2f s (cpuctl %#x), WPR2 %s\n",
             NV_GET(cpuctl, NV_PRISCV_RISCV_CPUCTL, HALTED) ? "halted" : "NOT halted", tinynv_now_s() - t0, cpuctl,

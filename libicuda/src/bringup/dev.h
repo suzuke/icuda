@@ -40,7 +40,8 @@ int tinynv_dev_quiesce(tinynv_dev_t *d);   // port: ICD_BM_OFF or ICD_BM_UNKNOWN
 uint32_t tinynv_rd32(tinynv_dev_t *d, uint64_t off);
 void tinynv_wr32(tinynv_dev_t *d, uint64_t off, uint32_t v);
 int tinynv_wait_reg(tinynv_dev_t *d, uint64_t off, uint32_t mask, uint32_t want, int timeout_ms, const char *what);
-// Put the address windows and the command register back if they have been cleared under us. Returns 1 if it had to.
+// Put the address windows and the command register back if they have been cleared under us. Returns 1 if it had to,
+// 0 if nothing was cleared, -1 (tinynv_last_error) if a config access failed or the restore did not take.
 int tinynv_dev_restore_decode(tinynv_dev_t *d);
 // Reset the function through the backend and bring it back cold: configuration restored from the snapshot taken at
 // open, boot firmware waited for, write-protected region confirmed down. What a boot that did not finish is undone with.
