@@ -81,7 +81,7 @@ C-L11/D-L16 (pt.c); D-H3 ×2, D-M5 (submit.c), D-H4 ×2 (gpu.c, tinynv.c).
 
 `make test` and `make test-asan` run `libicuda/test/drv/run.sh` (plain build, then ASan/UBSan). Each run is `pass`,
 `xfail <audit id>` (must fail, counted apart, and an unexpected pass fails the run), or a named skip for an input that
-is not in this tree. Currently: **31 runs (29 test programs), 31 passed, 0 expected-fail, 0 failed, under both builds. 5 skipped:** test_global,
+is not in this tree. Currently: **28 test programs built; 24 of them run, in 31 runs: 31 passed, 0 expected-fail, 0 failed, under both builds (ASan/UBSan with -fno-sanitize-recover; no sanitizer output in build-asan/drv-logs). 5 skipped:** test_global,
 test_thread_limit (`ICUDA_NV_FIXTURES`), test_fw firmware half (`ICUDA_FW_DIR`), test_image (`ICUDA_NORM_CUBIN`),
 test_dev (`ICUDA_TRACE`).
 
@@ -90,7 +90,7 @@ means no offline test reaches them.
 
 **Uncovered.** The replay trace for the boot is not in this tree, so test_dev skips. The adapted sites in flcn.c and
 gsp.c, and the post-open parts of dev.c, are compiled and analysed but **not executed** by any test here.
-`test_open_null` (new, written for the port) runs only the open on the null device: identity, reset, bus mastering,
+test_dev itself was ported onto the replay API but has **never been executed**: no `.trace` exists under macuda or icuda, and recording one needs the card. `test_open_null` (new, written for the port) runs only the open on the null device: identity, reset, bus mastering,
 BAR1, MM init, close with quiesce. It also checks a poll ending at once on a latched session, the loss mapping and the
 fp8 cut. Module C's first job should be a recorded trace, so test_dev runs.
 
