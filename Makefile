@@ -141,7 +141,8 @@ test-tsan:
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/icudad $(BT)/owntest
 	@d=$$(mktemp -d $(abspath $(BT))/tsan.XXXXXX) && echo "test-tsan: icudad's reports go to $$d" && \
 	TSAN_OPTIONS=log_path=$$d/tsan:halt_on_error=1 $(BT)/owntest $(BT) pipe_order pipe_eof_next pipe_half_close pipe_drain_clear \
-	  eof_owed kill_mid_message drain_stall sigterm sig_hup hup_wedged term_wedged_backoff dma_recycle recycle_queued && \
+	  pipe_fault_fd pipe_fault_badstatus pipe_fault_mmiolen pipe_fault_stall eof_owed kill_mid_message drain_stall sigterm \
+	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle recycle_queued && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-tsan: ThreadSanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-tsan: no ThreadSanitizer report from icudad"
 

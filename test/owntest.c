@@ -499,6 +499,9 @@ SIGCASE(SIGHUP) SIGCASE(SIGQUIT) SIGCASE(SIGALRM) SIGCASE(SIGUSR1) SIGCASE(SIGUS
 SIGCASE(SIGVTALRM) SIGCASE(SIGPROF) SIGCASE(SIGEMT)
 // the client-turned-on case for SIGTERM and SIGINT too (c_sigterm covers the bus mastering Start_Impl left on)
 SIGCASE(SIGTERM) SIGCASE(SIGINT)
+// SIGTRAP and SIGSYS are crash signals when the kernel raises them (a trap instruction, a bad system call), but a
+// kill() of either from another process is a stop like the others
+SIGCASE(SIGTRAP) SIGCASE(SIGSYS)
 
 // SIGHUP while WEDGED: no exit until a retry reads bit 2 back clear, then exit 0
 static void c_hup_wedged(void) {
@@ -635,6 +638,82 @@ static void c_pipe_drain_clear(void) {
   CHECK(served_now(), "the next client is served");
   stop();
 }
+
+// One 17-byte reply header by recvmsg: 1 read whole with no descriptor, 0 a descriptor came with it (closed), -1
+// end of file or an error. The tail, if any, is read by the caller.
+static int take_hdr_nofd(int fd, tg_resp_t *r) {
+  size_t got = 0;
+  while (got < sizeof(*r)) {
+    union { char b[CMSG_SPACE(4 * sizeof(int))]; struct cmsghdr align; } cb;
+    struct iovec iov = {.iov_base = (char *)r + got, .iov_len = sizeof(*r) - got};
+    struct msghdr m = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb.b, .msg_controllen = sizeof(cb.b)};
+    ssize_t k = recvmsg(fd, &m, 0);
+    if (k <= 0) return -1;
+    if (m.msg_controllen > 0 || (m.msg_flags & MSG_CTRUNC)) {
+      for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c))
+        if (c->cmsg_type == SCM_RIGHTS) for (size_t i = 0; i < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int); i++) close(((int *)CMSG_DATA(c))[i]);
+      return 0;
+    }
+    got += (size_t)k;
+  }
+  return 1;
+}
+// A pipelined client meets a fault on its 8th request, in the middle of 16 sent back to back, which the reply side
+// takes in bursts (tg_take_ready): the client gets only right replies to requests before the fault, never a
+// descriptor and nothing of the faulty reply, then is dropped. A fault the stream can be drained past: drain, clear and
+// read-back run, and the next client gets only its own replies. One that loses the framing (wedges): WEDGED, the
+// upstream kept open, the next client refused.
+static void pipe_fault(const char *const menv[], uint8_t cmd, int wedges) {
+  if (start(menv, (const char *[]){WEDGE_FAST, NULL}, NULL)) return;
+  int fd = client();
+  uint8_t buf[16 * sizeof(tg_req_t)];
+  for (int i = 0; i < 16; i++) {
+    tg_req_t q = {.cmd = cmd, .dev_id = 0, .bar = cmd == CMD_MMIO_READ ? 1 : 0, .arg0 = cmd == CMD_MMIO_READ ? 0x100u * (unsigned)i : 0, .arg1 = 4, .arg2 = 0};
+    memcpy(buf + i * sizeof(q), &q, sizeof(q));
+  }
+  CHECK(fd >= 0 && !tg_send_all(fd, buf, sizeof(buf)), "16 requests sent in one write");
+  int good = 0, bad = 0, fdseen = 0;
+  for (int i = 0; fd >= 0 && i < 16; i++) {
+    tg_resp_t r;
+    int h = take_hdr_nofd(fd, &r);
+    if (h < 0) break;
+    if (h == 0) { fdseen++; break; }
+    uint32_t v = 0;
+    if (cmd == CMD_MMIO_READ && (r.status || tg_recv_all(fd, &v, 4))) { bad++; break; }
+    if (r.status || (cmd == CMD_CFG_READ && r.resp0 != ID)) { bad++; break; }
+    good++;
+  }
+  char x;
+  ssize_t more = fd >= 0 ? recv(fd, &x, 1, 0) : 0;
+  CHECK(!fdseen && !bad && good <= 7 && more <= 0, "only right replies to requests before the fault (%d), no descriptor (%d), nothing wrong (%d), then the end (%zd)",
+        good, fdseen, bad, more);
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "replies taken in bursts", 3000) && !tgc_log_has(g_ilog, " 0 replies taken in bursts"), "the replies before the fault were taken in bursts");
+  if (wedges) {
+    CHECK(wait_log(g_ilog, "WEDGED", 3000) && refused_wedged() && alive(&g_ip) && !mock_session_ended(), "WEDGED: the next client refused, the upstream kept open");
+    stop();
+    return;
+  }
+  CHECK(wait_log(g_ilog, "accepting the next client", 6000) && wait_bm_off(500), "drain, clear and read-back ran (PCI_COMMAND %#x)", mock_cmd());
+  int b = client(), ok = b >= 0;
+  for (uint32_t i = 0; ok && i < 16; i++) { uint32_t v = 0xe0000000u + i; ok = !tgc_post(b, CMD_MMIO_WRITE, 1, 0xa000 + 8 * i, &v, 4); }
+  for (uint32_t i = 0; ok && i < 16; i++) ok = !tgc_send_req(b, CMD_MMIO_READ, 1, 0xa000 + 8 * i, 4, 0);
+  int wrong = 0;
+  for (uint32_t i = 0; ok && i < 16; i++) {
+    tg_resp_t r;
+    uint32_t v = 0;
+    size_t tl = 0;
+    wrong += tgc_take(b, CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0 || tl != 4 || v != 0xe0000000u + i;
+  }
+  CHECK(ok && !wrong, "the next client gets only its own 16 replies (%d wrong)", wrong);
+  if (b >= 0) close(b);
+  CHECK(wait_count(g_ilog, "accepting the next client", 2, 3000), "and it is torn down as usual");
+  stop();
+}
+static void c_pipe_fault_fd(void) { pipe_fault((const char *[]){BM_ON, "MOCK_TG_FAULT=fdcfg", "MOCK_TG_FAULT_AT=8", NULL}, CMD_CFG_READ, 0); }
+static void c_pipe_fault_badstatus(void) { pipe_fault((const char *[]){BM_ON, "MOCK_TG_FAULT=badstatus", "MOCK_TG_FAULT_AT=8", NULL}, CMD_CFG_READ, 1); }
+static void c_pipe_fault_mmiolen(void) { pipe_fault((const char *[]){BM_ON, "MOCK_TG_FAULT=mmiolen", "MOCK_TG_FAULT_AT=8", NULL}, CMD_MMIO_READ, 1); }
+static void c_pipe_fault_stall(void) { pipe_fault((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=8", "MOCK_TG_FAULT_ARG=1200", NULL}, CMD_MMIO_READ, 0); }
 
 // ===================== what a persistent session accumulates =====================
 
@@ -821,12 +900,18 @@ static const tcase_t CASES[] = {
   {"sig_emt", c_sig_SIGEMT, RED, "SIGEMT, likewise"},
   {"sig_term", c_sig_SIGTERM, RED, "SIGTERM, likewise"},
   {"sig_int", c_sig_SIGINT, RED, "SIGINT, likewise"},
+  {"sig_trap", c_sig_SIGTRAP, RED, "SIGTRAP sent by another process, likewise"},
+  {"sig_sys", c_sig_SIGSYS, RED, "SIGSYS sent by another process, likewise"},
   {"hup_wedged", c_hup_wedged, RED, "SIGHUP while WEDGED"},
   {"term_wedged_backoff", c_term_wedged_backoff, RED, "SIGTERM while WEDGED in a long backoff"},
   {"pipe_order", c_pipe_order, GREEN, "phase 0 pipelines in order too"},
   {"pipe_eof_next", c_pipe_eof_next, RED, "a pipelined client leaves; the next gets only its own"},
   {"pipe_half_close", c_pipe_half_close, GREEN, "phase 0 answers after a half-close too"},
   {"pipe_drain_clear", c_pipe_drain_clear, RED, "a lot owed at the end: drained before the clear"},
+  {"pipe_fault_fd", c_pipe_fault_fd, RED, "a descriptor on a CFG_READ reply mid-burst"},
+  {"pipe_fault_badstatus", c_pipe_fault_badstatus, RED, "status 7 mid-burst"},
+  {"pipe_fault_mmiolen", c_pipe_fault_mmiolen, RED, "a too-long MMIO_READ reply mid-burst"},
+  {"pipe_fault_stall", c_pipe_fault_stall, RED, "a stalled reply mid-burst"},
   {"recycle_queued", c_recycle_queued, RED, "another process ahead of icudad after a recycle"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

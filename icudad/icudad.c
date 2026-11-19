@@ -106,11 +106,13 @@
 // 0: a read-only session maps no DMA (MAP_SYSMEM_FD is refused), so its Stop_Impl has nothing to complete.
 //
 // SIGNALS: every catchable signal whose default action ends the process (TERM_SIGS: SIGHUP, SIGINT, SIGQUIT, SIGTERM,
-// SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT) is a stop: the handler only records it and
+// SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT; and SIGTRAP, SIGSYS when another process
+// sends them, see TERM_SIGS) is a stop: the handler only records it and
 // writes the wake pipe (the engine is never called from a handler); the client is dropped, the teardown runs, and
 // icudad exits 0 after a verified clear. SIGPIPE is ignored, and every socket has SO_NOSIGPIPE; stop and job-control
 // signals only pause. The reply thread blocks all signals, so they land on the main thread. NOT covered, on purpose:
-// the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS) keep their default action. They mean
+// the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT; SIGTRAP, SIGSYS raised by the kernel) keep their
+// default action, even when sent with kill(). They mean
 // icudad's own state is broken, and clearing from their handler would mean driving the upstream from inside a signal
 // handler, the shape audit C1 rules out. Those, and SIGKILL, are left to launchd (KeepAlive) plus the one-shot clear
 // run when icudad exits abnormally (design.zh-TW.md, "它自己由 launchd 看管"; phase 1).
@@ -163,12 +165,13 @@ _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "g_term is stored from a signal handle
 static unsigned g_session;             // clients served
 static unsigned g_upsess = 1;          // upstream sessions
 static unsigned long g_sess_dma;       // MAP_SYSMEM_FD forwarded on this upstream session
-static int g_sess_confirmed;           // the server has answered on this session
-static unsigned long g_sess_replies;   // replies read on this upstream session (re-wraps included): server.c's
+static _Atomic int g_sess_confirmed;   // the server has answered on this session (written by the reply side, read by both)
+static _Atomic unsigned long g_sess_replies;   // replies read on this upstream session (re-wraps included): server.c's
                                        // refusal can only be the first (server.c:192-196)
 static int g_wedged;
 // per-client counters, printed when the client goes
 static unsigned long g_n_req, g_n_posted, g_n_cmdreg, g_n_map, g_n_mapfd, g_n_dropped, g_n_cut, g_n_refused, g_n_unknown;
+static unsigned long g_n_burst;   // replies taken in bursts (tg_take_ready); the reply side's, read after it is joined
 // the payload of a request cut mid-send upstream, kept until a drain finishes it (WEDGED retries need it again)
 static uint8_t *g_cut;
 static uint64_t g_cut_len;
@@ -192,10 +195,14 @@ static void say(const char *fmt, ...) {   // one write per line: both sides of a
 static double ms_since(uint64_t t0) { return (double)(tg_now_ns() - t0) / 1e6; }
 // Every catchable signal whose default action ends the process takes the SIGTERM path: the handler only sets the flag
 // and writes the wake pipe, the session is torn down (drain, clear, read back), then icudad exits 0. Left out on
-// purpose: the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS), raised by icudad's own bug.
-// A handler for them would have to talk on the upstream from inside a signal handler, the shape audit C1 forbids, on a
-// process whose state is broken; they keep their default action, and the card is left to launchd plus the one-shot
-// clear (phase 1). SIGKILL and SIGSTOP cannot be caught; SIGPIPE is ignored; stop and job-control signals only pause.
+// purpose: the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT), raised by icudad's own bug. A handler for
+// them would have to talk on the upstream from inside a signal handler, the shape audit C1 forbids, on a process whose
+// state is broken; they keep their default action, and the card is left to launchd plus the one-shot clear (phase 1).
+// SIGTRAP and SIGSYS are both: a crash when the kernel raises them (a trap instruction, a bad system call: si_pid 0),
+// a stop when another process sends them with kill() (si_pid that process; measured on Darwin 24: si_code is 0 for
+// kill(), not SI_USER, so si_pid is the test). on_trap_sys tells the two apart; a crash, or icudad's own raise(),
+// gets the default action back at once. SIGKILL and SIGSTOP cannot be caught; SIGPIPE is ignored; stop and job-control
+// signals only pause.
 static const int TERM_SIGS[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT};
 static const char *signame(int s) {
   switch (s) {
@@ -211,6 +218,8 @@ static const char *signame(int s) {
   case SIGVTALRM: return "SIGVTALRM";
   case SIGPROF: return "SIGPROF";
   case SIGEMT: return "SIGEMT";
+  case SIGTRAP: return "SIGTRAP";
+  case SIGSYS: return "SIGSYS";
   default: return "a signal";
   }
 }
@@ -220,6 +229,12 @@ static void on_signal(int sig) {
   atomic_store_explicit(&g_term, sig, memory_order_relaxed);
   if (g_wake[1] >= 0) (void)!write(g_wake[1], "x", 1);
   errno = e;
+}
+static void on_trap_sys(int sig, siginfo_t *si, void *uc) {
+  (void)uc;
+  if (si && si->si_pid != 0 && si->si_pid != getpid()) { on_signal(sig); return; }   // kill() from another process
+  signal(sig, SIG_DFL);   // a trap or bad system call of icudad's own (or its own raise): the default action, now
+  raise(sig);
 }
 static void wake_clear(void) {
   char b[64];
@@ -534,6 +549,7 @@ static int burst(int cfd) {
   if (!m) return 0;
   int n = tg_take_ready(&g_up, out, m, g_burst, sizeof(g_burst));
   if (n < 0) { up_failed(g_q[h % QMAX].cmd, n); return -R_UPSTREAM; }
+  g_n_burst += (unsigned long)n;
   for (int i = 0; i < n; i++) {
     const struct item *it = &g_q[(h + (unsigned)i) % QMAX];
     uint64_t want = out[i].r.status ? out[i].r.resp0 : out[i].q.cmd == CMD_MMIO_READ ? out[i].q.arg1 : 0;
@@ -1142,6 +1158,11 @@ int main(int argc, char **argv) {
   sa.sa_handler = on_signal;   // no SA_RESTART: a wait wakes and looks at the flag; the engine retries EINTR itself
   sigemptyset(&sa.sa_mask);
   for (size_t k = 0; k < sizeof(TERM_SIGS) / sizeof(TERM_SIGS[0]); k++) sigaction(TERM_SIGS[k], &sa, NULL);
+  sa.sa_handler = NULL;
+  sa.sa_sigaction = on_trap_sys;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGTRAP, &sa, NULL);
+  sigaction(SIGSYS, &sa, NULL);
   if (g_real_ok) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
   if ((g_kq = kqueue()) < 0 || fcntl(g_kq, F_SETFD, FD_CLOEXEC) || kq_watch(g_wake[0], 1)) { say("kqueue: %s", strerror(errno)); return 1; }
   if (up_connect()) return 1;
@@ -1178,15 +1199,15 @@ int main(int argc, char **argv) {
     client_socket(cfd);
     tg_sockbuf(cfd);
     g_session++;
-    g_n_req = g_n_posted = g_n_cmdreg = g_n_map = g_n_mapfd = g_n_dropped = g_n_cut = g_n_refused = g_n_unknown = 0;
+    g_n_req = g_n_posted = g_n_cmdreg = g_n_map = g_n_mapfd = g_n_dropped = g_n_cut = g_n_refused = g_n_unknown = g_n_burst = 0;
     say("client %u connected", g_session);
     uint64_t t0 = tg_now_ns();
     int why = serve_client(cfd);
     close(cfd);   // (a): nothing more of it is forwarded, and nothing more is sent to it
     say("client %u gone (%s) after %.1f ms: %lu requests (%lu posted), %lu PCI_COMMAND writes, %lu MAP_SYSMEM_FD, %lu MAP_SYSMEM, "
-        "%lu reply bytes dropped, %lu cut messages dropped, %lu refused, %lu unknown commands answered",
+        "%lu reply bytes dropped, %lu cut messages dropped, %lu refused, %lu unknown commands answered, %lu replies taken in bursts",
         g_session, reason_name(why), ms_since(t0), g_n_req, g_n_posted, g_n_cmdreg, g_n_mapfd, g_n_map, g_n_dropped, g_n_cut,
-        g_n_refused, g_n_unknown);
+        g_n_refused, g_n_unknown, g_n_burst);
     // a buffer grown for a bulk transfer is not kept for the next client
     if (g_msg_cap > (1u << 20)) { free(g_msg); g_msg = NULL; g_msg_cap = 0; }
     if (g_rbuf_cap > (1u << 20)) { free(g_rbuf); g_rbuf = NULL; g_rbuf_cap = 0; }
