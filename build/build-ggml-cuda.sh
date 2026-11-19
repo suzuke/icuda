@@ -76,7 +76,15 @@ fi
 
 if [ -z "$only" ]; then icb_rm_rf "$OBJ"; icb_rm_rf "$LOGD"; icb_rm_rf "$FAT"; fi
 mkdir -p "$OBJ" "$LOGD" "$FAT"
-printf '%s\n' "${defs[@]}" > "$OUT/defs.txt"
+# --only adds to objects from an earlier run: refuse unless that run had the same pins, toolchain and macros, so an
+# archive never mixes objects built two different ways
+newinfo=$(icb_build_info | grep -v '^icuda '); newdefs=$(printf '%s\n' "${defs[@]}")
+if [ -n "$only" ] && [ -n "$(find "$OBJ" -maxdepth 1 -name '*.o' -print -quit)" ]; then
+  [ -f "$OUT/build-info.txt" ] && [ -f "$OUT/defs.txt" ] || icb_die "--only: $OBJ holds objects with no build record; rebuild without --only"
+  [ "$(grep -v '^icuda ' "$OUT/build-info.txt")" = "$newinfo" ] && [ "$(cat "$OUT/defs.txt")" = "$newdefs" ] || \
+    icb_die "--only: the objects in $OBJ were built with other pins, toolchain or macros ($OUT/build-info.txt, defs.txt); rebuild without --only"
+fi
+printf '%s\n' "$newdefs" > "$OUT/defs.txt"
 
 # the TU list, NUL-separated
 all=$OUT/tus.all; list=$OUT/tus.list
@@ -99,7 +107,7 @@ else
 fi
 want=$(tr -cd '\0' < "$list" | wc -c | tr -d ' ')
 
-icb_build_info > "$OUT/build-info.txt"
+{ icb_build_info | grep '^icuda '; printf '%s\n' "$newinfo"; } > "$OUT/build-info.txt"
 export ICUDA_GGML_DIR=$G ICUDA_TINYCC_ARCH=$ICB_TINYCC_ARCH ICUDA_FATBIN_DIR=$FAT ICUDA_CUDA_HOME=$CUDA_HOME
 export ICUDA_OBJ_DIR=$OBJ ICUDA_LOG_DIR=$LOGD ICUDA_DEFS_FILE=$OUT/defs.txt ICUDA_IMAGE_CHECKED=1 ICUDA_LLVM_PREFIX=$ICB_LLVM
 ICUDA_SYSROOT=${ICUDA_SYSROOT:-$(bash "$ICB_DIR/sdk.sh")}; export ICUDA_SYSROOT ICUDA_COMPAT_H

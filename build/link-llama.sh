@@ -71,8 +71,11 @@ $(printf '%s\n' "$missing" | sed 's/^/  /')"
   icb_log "coverage: all $(printf '%s\n' "$need" | sed '/^$/d' | wc -l | tr -d ' ') cuda*/cublas* symbols libggml-cuda.a needs are defined by the shim"
 fi
 
-[ "$ICB_DRY" = 1 ] || mkdir -p "$(dirname "$out")"
-tmp="$out.tmp.$$"
+if [ "$ICB_DRY" = 1 ]; then tmp='<mktemp beside --out>'; else
+  mkdir -p "$(dirname "$out")"
+  tmp=$(mktemp "$out.tmp.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT   # set before the link, so a failed link leaves nothing behind
+fi
 python3 -I - "$linktxt" "$tmp" "$sysroot" "$ICB_DRY" "${ICUDA_ALLOW_DYLIB:-0}" "$lb/$tdir" "${extra[@]}" <<'PY'
 import os, shlex, subprocess, sys
 linktxt, out, sysroot, dry, allow_dylib, cwd, *extra = sys.argv[1:]
@@ -106,8 +109,7 @@ if dry == "1":
 sys.exit(subprocess.run(argv, cwd=cwd).returncode)
 PY
 [ "$ICB_DRY" = 1 ] && exit 0
-trap 'rm -f -- "$tmp"' EXIT
-[ -f "$tmp" ] || icb_die "the linker wrote no $tmp"
+[ -s "$tmp" ] || icb_die "the linker wrote nothing to $tmp"
 bad=$(otool -L "$tmp" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)
 if [ -n "$bad" ]; then
   [ "${ICUDA_ALLOW_DYLIB:-0}" = 1 ] || icb_die "$target links non-system dylibs (not relocatable):

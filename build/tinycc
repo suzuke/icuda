@@ -5,8 +5,8 @@
 # Changes:
 #   H6   the image is build/pins.env's repo@digest (lib.sh), run with --pull=never; no TINYCC_CUDA_IMAGE tag default
 #   M13  fatbins are written under the per-tree output directory (ICUDA_FATBIN_DIR, inside ICUDA_OUT) through a
-#        mktemp -d staging directory, never /tmp/tinycc_<base>.fatbin; TINYCC_REUSE_FATBIN is gone: every run compiles
-#        the device half, so nothing stale or planted is ever embedded
+#        mktemp -d staging directory, never /tmp/tinycc_<base>.fatbin; TINYCC_REUSE_FATBIN is gone: every tinycc run
+#        compiles the device half it embeds, so no fatbin from another tree or another user is picked up
 #   L21  the ssh backend (TINYCC_HOST) is gone: a remote nvcc cannot be pinned by digest, and its single-quoted remote
 #        command line was the quoting bug
 #   M14  clang from ICUDA_LLVM_PREFIX, major version checked against the pin; M16 -ffile-prefix-map, no /opt/homebrew

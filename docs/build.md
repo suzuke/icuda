@@ -30,7 +30,8 @@ remain and `git status` shows nothing new.
 
 **Arguments.** ARCH is explicit and comes from an exact list: `sm_86`, `sm_89`, `sm_120a` or `multi`. There is no
 `ioreg` detection and no `sm_12[0-9]*` glob (L18). Every script takes `--help`, and every script that runs anything
-takes `--dry-run`. A dry run prints the exact commands and calls no docker, `cc` link test, brew or `ioreg`. That was
+takes `--dry-run`, except `cc-one.sh`. That is an xargs worker; `build-ggml-cuda.sh --dry-run` shows the `tinycc`
+command it runs. A dry run prints the exact commands and calls no docker, `cc` link test, brew or `ioreg`. That was
 checked with logging stand-ins for each tool on PATH: the log stayed empty.
 
 ## What is pinned, and how
@@ -115,7 +116,8 @@ Two of them were rebuilt through this pipeline's `tinycc` and came out byte-iden
 - `acc.cu`
 - `template-instances/mmq-instance-q4_0.cu`
 
-So nvcc's output is deterministic here, and the observed set came from this image. The host half of `acc.cu` also
+nvcc's output is deterministic here, and this two-TU sample is consistent with the observed set having come from
+this image. The other 206 are unconfirmed. The host half of `acc.cu` also
 compiled, with the 35608-byte fatbin embedded and no `/Users` string in the object.
 
 **Rebuilding all 208.** This was not done, to keep CPU load off a shared machine. The plan:
@@ -206,6 +208,9 @@ The output is linked to a temporary name and renamed on success.
 **Targets for the first model:** `llama-simple`, `llama-server`, `llama-bench`, `test-backend-ops`
 (`pipeline.sh link`, into `out/<arch>/bin`).
 
+**`--only` rebuilds.** `build-ggml-cuda.sh --only` adds to objects from an earlier run. It refuses unless that run's
+`build-info.txt` (pins, LLVM, arch) and `defs.txt` (macros) match the current ones.
+
 ## Disposition of every module F row (audit E/F, per-file verdicts)
 
 | macuda file | verdict | here |
@@ -229,10 +234,16 @@ The output is linked to a temporary name and renamed on success.
 
 ## Not run, or untested
 
-- **The link step.** No libicuda, no shim archives.
+- **The link step against iCuda's own libraries.** There is no libicuda and no shim archive yet. The non-dry path
+  of `link-llama.sh` was run once in the scratchpad, with stand-ins. macuda's `libtinycudart.a`, `libtinycublas.a`
+  and `libtinynv.a` (shim-sm_86) were copied in under the planned names, beside macuda's `libggml-cuda.sm_86.a` and
+  registry object, against macuda's `build-null` tree.
+  - `llama-simple` linked: 267848152 bytes, `otool -L` showing only libSystem, Accelerate and libc++.
+  - The coverage check found all 84 `cuda*`/`cublas*` symbols, and it refused a `libicublas.a` with none of them.
+  - A link against an empty `libicuda.a` failed on `_tinynv_init` and left no file behind.
 - **A full ggml-cuda build.** Only 2 of 208 TUs were built, and no archive was written. The "not archiving: 1 objects
   and 2 fatbins for 208 TUs" refusal was observed.
-- **`build-backend-reg.sh`** was not run.
+- **`build-backend-reg.sh`** was not run; its dry run only.
 - **`llama.sh`** has had dry runs only.
 - **Apple's `container` runtime.** Refused by default.
 - **Clang told CUDA 13.0.3.** macuda wrote 12.8. One TU compiled with it; the other 207 were not tried.

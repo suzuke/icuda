@@ -69,6 +69,9 @@ icb_mountable() {
 icb_load_pins() {
   local f=$ICB_DIR/pins.env line key val n=0
   [ -f "$f" ] || icb_die "missing $f"
+  # the pins come from the file alone: a key the file lacks must not be supplied by the caller's environment
+  unset ICUDA_CUDA_IMAGE_REPO ICUDA_CUDA_IMAGE_TAG ICUDA_CUDA_IMAGE_DIGEST ICUDA_CUDA_IMAGE_ID ICUDA_CUDA_IMAGE_PLATFORM \
+    ICUDA_CUDA_VERSION ICUDA_LLAMA_COMMIT ICUDA_LLVM_MAJOR ICUDA_MACUDA_COMMIT
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue;; esac
     key=${line%%=*}; val=${line#*=}
