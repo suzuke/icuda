@@ -38,6 +38,27 @@ main session 只做兩件事：用 `tail -f <run dir>/run.log` 看進度，並�
 然後印出 DONE 和 run.log 的結尾。**不要去 kill 這個 run。** 真的需要停下腳本時，用 `kill -TERM $(cat <run dir>/run.pid)`：
 腳本什麼都不會送出，icudad 和用戶端原地保留，它會印出 OPERATOR STEPS 再退出。
 
+watch 印出 `NO RUN PID` 時，代表脫離後的 run 在 120 秒內沒有寫出 `run.pid`。先 `pgrep -fl kill-client.sh` 和看 run.log，
+確定它沒有在跑之前，不要再啟動一次。
+
+**watch 印出 `THE RUN DIED WITHOUT DONE`**：腳本本身死了（例如被 SIGKILL），沒有人在收尾，icudad 和用戶端可能還在。
+在 worktree 根目錄依序做：
+
+1. 從 run.log 找出 pid：`grep -E "icudad pid|client pid|kernel log reader pid" <run dir>/run.log`。
+   用 `ps -p <pid>` 看各自還在不在。kernel log reader 還在的話，`kill <它的 pid>`。
+2. **icudad 已經不在**：卡可能還在 bus master，立刻跑一次性清除，然後跳到第 5 步：
+   `../macuda/cuda-shim/build/shim-sm_86/nv/tinynv-bmclear --sock "${TMPDIR%/}/tinygpu.sock" --no-start --timeout 8`
+   （`shim-sm_86` 是現在接的卡；run.log 的 OPERATOR STEPS 印的是當次的確切路徑。exit 0 代表 bus master 已關。）
+3. 用戶端還在：讓它跑完（第一階段），或 `kill -KILL <client pid>`（第二階段）。接著在 `<run dir>/icudad.log`
+   等到 `teardown of client 2 done`。
+4. `kill -TERM <icudad pid>`，然後看 `<run dir>/icudad.log`：
+   - 出現 `SIGTERM: bus master off and read back; closing the upstream and exiting 0` 是驗證過的清除，icudad 會退出；
+   - 出現 `WEDGED` 就不要再動它，照「出事時」裡 icudad 還活著的那一段處理。
+5. icudad 退出後（或第 2 步之後），直接向伺服器讀一次：
+   `env -u ICUDAD_REAL_CARD_OK ICUDAD_REAL_READONLY_OK=1 perl -e '$SIG{INT} = $SIG{TERM} = $SIG{HUP} = "IGNORE"; exec { $ARGV[0] } @ARGV' build/robench "${TMPDIR%/}/tinygpu.sock" 1 1`
+   exit 0 而且 `pci_command_before` 的 bit 2 是 0 才算清掉。exit 3 代表 bus master 還開著，立刻跑第 2 步的一次性清除，再讀一次。
+6. 跑 macuda 的 `sh ../macuda/tools/preflight.sh`，保留整個 run 目錄。
+
 ## 會發生什麼，要多久
 
 1. 跑 macuda 的 preflight。確認伺服器的 socket 只有伺服器自己拿著、沒有其他 GPU 程式，並記下 TinyGPU 的 pid。
