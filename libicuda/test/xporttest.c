@@ -245,7 +245,7 @@ static void *peer_main(void *a) {
     atomic_fetch_add(&PEER.nreq, 1);
     uint32_t cmd = atomic_load(&PEER.pcicmd);
     switch (q.cmd) {
-    case CMD_MAP_BAR: q.bar < 2 ? preply(0, 0x100000000ull * (q.bar + 1), q.bar ? 32u << 20 : 16u << 20) : preply(1, 0, 0); break;
+    case CMD_MAP_BAR: q.bar < 2 ? preply(0, 0x100000000ull * (q.bar + 1), q.bar ? 64u << 20 : 16u << 20) : preply(1, 0, 0); break;
     case CMD_CFG_READ: {
       if (PEER.mode == P_HOLD_CFG && !atomic_load(&PEER.marked) && q.arg0 == 0x40) { peer_trigger(); hold = 1; break; }
       if (PEER.mode == P_DELAY_CFG) sleep_ms((int)PEER.arg);
@@ -600,12 +600,14 @@ static void c_sig_rt_term(void) { round_trip(SIGTERM, 0, 0); }
 static void c_sig_rt_segv(void) { round_trip(FAULT_SIG, 0, 0); }
 static void c_sig_rt_thread(void) { round_trip(SIGABRT, 1, 0); }
 static void c_sig_rt_nostdio(void) { round_trip(SIGTERM, 0, 1); }
-// gap 2 signal_mid_payload: the peer reads a large write slowly and signals the client 256 KB in. Every payload byte
-// that arrives is the payload's, and nothing follows it.
+// gap 2 signal_mid_payload: a 48 MB write, six times what the socket buffers hold (kern.ipc.maxsockbuf, 8 MB), so the
+// client is still inside its send when the peer, reading 64 KB every 2 ms, signals it 256 KB in. The payload must
+// arrive cut short, every byte of it the payload's, and nothing besides the two request headers.
+#define MID_PAYLOAD (48u << 20)
 static void cl_mid_payload(void) {
   C->crash_install();
   if (C->open(PEER.path) || C->win(1, 1, 0, 0)) _exit(90);
-  size_t n = 8u << 20;
+  size_t n = MID_PAYLOAD;
   uint8_t *src = malloc(n);
   for (size_t i = 0; i < n; i++) src[i] = pat(i);
   C->wr(1, 0, src, n);
@@ -624,7 +626,11 @@ static void c_sig_mid_payload(void) {
   CHECK(atomic_load(&PEER.marked), "the signal landed mid-payload");
   CHECK(atomic_load(&PEER.pay_bad) == 0, "every payload byte that arrived is the payload's (%llu foreign of %llu)",
         (unsigned long long)atomic_load(&PEER.pay_bad), (unsigned long long)(atomic_load(&PEER.pay_ok) + atomic_load(&PEER.pay_bad)));
-  CHECK(atomic_load(&PEER.nreq) == 2, "and no request followed it (%d requests)", atomic_load(&PEER.nreq));
+  uint64_t pay = atomic_load(&PEER.pay_ok) + atomic_load(&PEER.pay_bad), rx = atomic_load(&PEER.rx);
+  int nreq = atomic_load(&PEER.nreq);
+  CHECK(pay > (256u << 10) && pay < MID_PAYLOAD, "the payload was cut by the signal: %llu of %u bytes arrived", (unsigned long long)pay, MID_PAYLOAD);
+  CHECK(nreq == 2 && rx == 2 * sizeof(tg_req_t) + pay, "nothing reached the session but the two headers and the payload (%d headers, %llu bytes beside the payload)",
+        nreq, (unsigned long long)(rx - pay));
 }
 // gap 3 teardown_vs_thread: atexit runs while another thread waits in a call. The teardown sends nothing.
 static void *cl_waiter(void *a) { (void)a; uint32_t v; C->cfg_rd(0x40, 4, &v); return NULL; }
@@ -990,6 +996,29 @@ static void c_quiesce_ok(void) {
   CHECK(icd_cfg_rd(D, 0, 2, &v) == ICD_ELOST && icd_state(D, NULL, 0) == ICD_ST_LOST, "with the server gone a call latches LOST");
   CHECK(icd_quiesce(D) == ICD_BM_UNKNOWN, "and quiesce says unknown, never off");
 }
+// the fork guard without the atfork handler: the generation agrees, only the pid does not (a child that skipped
+// pthread_atfork). Nothing reaches the session; the opener's session goes on.
+static void c_fork_pid(void) {
+  if (peer_start(P_NORMAL, 0)) return;
+  if (icd_open_tinygpu(PEER.path, &D)) { CHECK(0, "open"); return; }
+  icd_bar_t b0;
+  icd_bar_open(D, 0, 0, 0, &b0);
+  int before = atomic_load(&PEER.nreq);
+  pid_t real = D->owner;
+  D->owner = real + 100000;
+  uint32_t v = 0;
+  icd_tok_t tk;
+  CHECK(icd_cfg_rd(D, 0, 2, &v) == ICD_EFORK && icd_rd32(&b0, 0, &v) == ICD_EFORK && icd_wr32(&b0, 0, 1) == ICD_EFORK &&
+        icd_rd_issue(&b0, 0, 4, &tk) == ICD_EFORK && icd_cfg_wr(D, 4, 2, 0) == ICD_EFORK && icd_fence(D) == ICD_EFORK,
+        "every op of a process that is not the opener is refused");
+  CHECK(icd_quiesce(D) == ICD_BM_UNKNOWN, "a quiesce there says unknown");
+  icd_dma_t m;
+  CHECK(icd_dma_alloc(D, 4096, &m) == ICD_EFORK, "and so does a DMA allocation");
+  sleep_ms(30);
+  CHECK(atomic_load(&PEER.nreq) == before, "nothing reached the session (%d requests, %d before)", atomic_load(&PEER.nreq), before);
+  D->owner = real;
+  CHECK(icd_state(D, NULL, 0) == ICD_ST_OK && icd_cfg_rd(D, 0, 2, &v) == ICD_OK && v == 0x10de, "the opener's session goes on");
+}
 // two threads: one inside a call; the other's call is refused with nothing sent, and latches (EBUSY)
 static void c_busy(void) {
   if (peer_start(P_HOLD_CFG, 0)) return;
@@ -1089,6 +1118,7 @@ static const tcase_t CASES[] = {
   {"null_rpc", N(c_null_rpc), NEWONLY, "the same through ops", 0},
   {"null_rules", N(c_null_rules), NEWONLY, "bounds, alignment, config, tokens, quiesce, fork on the mapped path", 0},
   {"quiesce_ok", N(c_quiesce_ok), NEWONLY, "quiesce, reset, fence; the server gone", 0},
+  {"fork_pid", N(c_fork_pid), NEWONLY, "gap 12: the pid check, without the atfork handler", 0},
   {"busy", N(c_busy), NEWONLY, "a second thread inside the transport", 0},
   {"lost_window", N(c_lost_window), NEWONLY, "lost.c: window, and L4", 0},
   {"lost_card", N(c_lost_card), NEWONLY, "lost.c: card", 0},

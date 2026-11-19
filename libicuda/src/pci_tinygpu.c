@@ -62,7 +62,13 @@ static int rc_of(tgb_t *t, int rc, const char *what) {
   }
 }
 
+// The fork guard's second half. icd_gate compares the generation the atfork child handler bumps (cheap enough for
+// mapped windows); every op that would put bytes on the session also compares the opener's pid, a syscall that costs
+// nothing beside a round trip. So a child that skipped the atfork handlers still sends nothing.
+#define OWN_OR_EFORK(t) do { if (getpid() != (t)->dev.owner) return icd_fail(ICD_EFORK, "tinygpu: this process (pid %d) did not open the session", (int)getpid()); } while (0)
+
 static int call(tgb_t *t, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1, uint64_t a2, tg_resp_t *r, int *fd_out, const char *what) {
+  OWN_OR_EFORK(t);
   tg_req_t q = {.cmd = cmd, .dev_id = 0, .bar = bar, .arg0 = a0, .arg1 = a1, .arg2 = a2};
   char msg[256];   // a status-1 reply's message, if the server sent one (only its refusal of the session does)
   size_t ml = 0;
@@ -94,14 +100,17 @@ static int tgb_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
 
 static int tgb_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
   tgb_t *t = b->dev->ctx;
+  OWN_OR_EFORK(t);
   return rc_of(t, tg_mmio_read(&t->conn, (uint32_t)b->index, b->base + off, dst, n, deadline(t, n)), "MMIO read");
 }
 static int tgb_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   tgb_t *t = b->dev->ctx;
+  OWN_OR_EFORK(t);
   return rc_of(t, tg_mmio_write(&t->conn, (uint32_t)b->index, b->base + off, src, n, NULL, deadline(t, n)), "MMIO write");
 }
 static int tgb_issue(const icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *tok) {
   tgb_t *t = b->dev->ctx;
+  OWN_OR_EFORK(t);
   tg_tok_t k = {0};
   int rc = rc_of(t, tg_read_issue(&t->conn, (uint32_t)b->index, b->base + off, len, &k, deadline(t, 0)), "split read");
   tok->seq = k.seq;
@@ -109,6 +118,7 @@ static int tgb_issue(const icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *
 }
 static int tgb_take(const icd_bar_t *b, icd_tok_t *tok, void *dst, uint32_t len) {
   tgb_t *t = b->dev->ctx;
+  OWN_OR_EFORK(t);
   return rc_of(t, tg_read_take(&t->conn, (tg_tok_t){.seq = tok->seq}, dst, len, deadline(t, 0)), "split read take");
 }
 static const struct icd_bar_ops tgb_bar_ops = {tgb_rd, tgb_wr, tgb_issue, tgb_take};
@@ -127,6 +137,7 @@ static int tgb_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_
 // walked with bounds (at most 32 segments, inside the mapping, page-aligned, no wrap), and every allocation is checked.
 static int tgb_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
   tgb_t *t = d->ctx;
+  OWN_OR_EFORK(t);
   if (t->ndma >= TG_MAX_SYSMEM) return icd_fail(ICD_EFULL, "tinygpu: the server allows %d DMA buffers per session", TG_MAX_SYSMEM);
   tg_resp_t r;
   int fd = -1;

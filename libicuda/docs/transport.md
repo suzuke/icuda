@@ -36,12 +36,18 @@ design decisions it cites are in `docs/design.zh-TW.md`.
      clears bus mastering.
    - The atexit teardown (`icd_atexit_teardown`) runs only in the process that opened the session, and never after a
      crash.
-   - In a forked child every op returns `ICD_EFORK` and nothing is sent. The child's copies of the session descriptors
-     are closed at fork, so a long-lived child cannot keep the parent's session open after the parent closes it.
+   - In a forked child every op returns `ICD_EFORK` and nothing is sent. Two checks enforce this:
+     - `icd_gate` compares a process generation that the `pthread_atfork` child handler bumps. It is cheap enough for
+       mapped windows.
+     - Every TinyGPU op that would send also compares `getpid()` with the opener's pid, as the atexit trampoline does.
+       So a child that skipped the atfork handlers still sends nothing.
+
+     The child's copies of the session descriptors are closed at fork, so a long-lived child cannot keep the parent's
+     session open after the parent closes it.
 
 ## Where macuda's call sites go
 
-Call-site counts are `grep -F -o` over macuda's `src/*.c` outside `pci_*.c`.
+Call-site counts are `grep -F -o` substring hits over macuda's `src/*.c` outside `pci_*.c`. They include wrappers and definitions where a name is also defined there, and the cited lines are the ones that matter.
 
 | macuda | sites | libicuda | what the import must do |
 |---|---|---|---|
@@ -52,9 +58,9 @@ Call-site counts are `grep -F -o` over macuda's `src/*.c` outside `pci_*.c`.
 | `pci->bar_map(p, bar, off, size, &m)` | 4 (dev.c:144, 375, 377; tinynv.c:514) | `icd_bar_open(d, bar, off, size, &w)` | The status was already checked. Still to do: a window past its BAR, which macuda let through because `bar_size - off` wrapped, is now refused, and `off` must be 4-aligned. |
 | window copy: `out->view = d->vram; out->view.off += paddr; out->view.size = sz` (mmu.c:242-244) | 1 | `icd_bar_sub(&d->vram, paddr, sz, &out->view)` | A sub-window is bounds-checked against its parent. An unchecked struct copy can name memory past the BAR. |
 | `pci->dma_alloc` | 2 (mmu.c:229, pt.c:569) | `icd_dma_alloc` | Already checked. The page list is now bounded and verified. A host view (`icd_dma_t.view`, `ICD_WIN_HOST`) takes any alignment. |
-| `pci->transport_dead(p)` | 11 (lost.c:28-90, submit.c:384) | `icd_state(d, why, n) != ICD_ST_OK` | One call, and it carries the first cause. |
-| `pci->rescue(p, wait_s)` and `tinynv_gpu_rescue` | 5 (lost.c:34-57, tinynv.c:125) | **gone** | These sites are deleted. The ported lost.c (`icd_lost_*`) clears bus mastering at the latch for a lost window (audit L4). For a lost transport it only says so, because the owner clears bus mastering as the session ends. |
-| `pci->quiesce(p)`, void | 4 (dev.c:384, ...) | `icd_quiesce(d)` returns `ICD_BM_OFF` or `ICD_BM_UNKNOWN` | **Must check.** `ICD_BM_UNKNOWN` (a lost session, a refused write, a read-back still showing MASTER) means the card may still reach host memory. The caller must not free DMA memory on the assumption that it cannot. gpu.c:162 (`tinynv_dev_quiesce` before `tinynv_gsp_fini` frees the queues) is the site that matters. |
+| `pci->transport_dead(p)` | 11 hits, lost.c's wrapper definition among them (lost.c:28-90, submit.c:384) | `icd_state(d, why, n) != ICD_ST_OK` | One call, and it carries the first cause. |
+| `pci->rescue(p, wait_s)` and `tinynv_gpu_rescue` | 5 hits, the definition among them (lost.c:34-57, tinynv.c:125) | **gone** | These sites are deleted. The ported lost.c (`icd_lost_*`) clears bus mastering at the latch for a lost window (audit L4). For a lost transport it only says so, because the owner clears bus mastering as the session ends. |
+| `pci->quiesce(p)`, void | 1 direct (dev.c:384, inside `tinynv_dev_quiesce`, which gpu.c:162 and tinynv.c's teardown and handler call) | `icd_quiesce(d)` returns `ICD_BM_OFF` or `ICD_BM_UNKNOWN` | **Must check.** `ICD_BM_UNKNOWN` (a lost session, a refused write, a read-back still showing MASTER) means the card may still reach host memory. The caller must not free DMA memory on the assumption that it cannot. gpu.c:162 (`tinynv_dev_quiesce` before `tinynv_gsp_fini` frees the queues) is the site that matters. |
 | `pci->reset(p)` | 2 (dev.c:100, 347) | `icd_reset` | Already checked. |
 | tinynv.c `catch_the_ways_out` / `quiesce_and_continue` (a handler that calls quiesce on the shared session) | 1 | `icd_crash_install()` | The handler touches nothing. A signal inside a round trip sent macuda's handler's PCI_COMMAND write through the same socket, interleaved with the request in flight (audit gaps 1-2). |
 | tinynv.c `put_the_card_down` (atexit, no owner check) | 1 | `icd_atexit_teardown(d, fn, arg)` | It runs only in the opener and not after a crash, and blocks SIGPIPE while it runs. `icd_close` unregisters it. |
