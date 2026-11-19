@@ -12,23 +12,37 @@
 //     early       CFG_READ, MAP_BAR, then "running" and reads only, never a write: killed before it turns bus
 //                 mastering on.
 //     exit-early  one CFG_READ, then exits 3 by itself, before "running": the client the script must not call killed.
+//     finish      as dma, but 200 batches, then bus mastering turned off and read back, and exit 0 (stage 1, --no-kill).
+//     finish-nobm as finish, but bus mastering is never turned on (stage 1 must not PASS: the card was not used).
+//     dma-pair    as dma, holding a socketpair besides (the script's pairing check (a) must refuse the kill).
+//     dma-server  as dma, also connected straight to $CARD_FAKE_SERVER (the server's socket; check (b) must refuse).
+// Every TINYNV_* and TINYGPU_APP variable it has is printed on stderr ("card_fakeclient: env ..."), for the tests.
 // It stops by itself after 120 s, so a run that went wrong leaves nothing behind for long.
-// Exit: 0 never in practice (killed); 1 transport failure; 2 usage; 3 exit-early.
+// Exit: 0 finish; 1 transport failure; 2 usage; 3 exit-early.
 #include "../../common/tgc.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
+
+extern char **environ;
 
 static int env_is(const char *k, const char *v) { const char *e = getenv(k); return e && !strcmp(e, v); }
 
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "dma";
-  if (argc > 2 || (strcmp(mode, "dma") && strcmp(mode, "early") && strcmp(mode, "exit-early"))) {
-    fprintf(stderr, "usage: TINYNV_SOCKET=PATH card_fakeclient [dma|early|exit-early]\n");
+  static const char *modes[] = {"dma", "early", "exit-early", "finish", "finish-nobm", "dma-pair", "dma-server"};
+  int known = 0;
+  for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) known |= !strcmp(mode, modes[m]);
+  if (argc > 2 || !known) {
+    fprintf(stderr, "usage: TINYNV_SOCKET=PATH card_fakeclient [dma|early|exit-early|finish|finish-nobm|dma-pair|dma-server]\n");
     return 2;
   }
+  for (char **e = environ; *e; e++)
+    if (!strncmp(*e, "TINYNV_", 7) || !strncmp(*e, "TINYGPU_APP=", 12)) fprintf(stderr, "card_fakeclient: env %s\n", *e);
   setvbuf(stdout, NULL, _IOLBF, 0);
   signal(SIGPIPE, SIG_IGN);
   alarm(120);
@@ -42,29 +56,43 @@ int main(int argc, char **argv) {
     fprintf(stderr, "card_fakeclient: macuda's safety switches are NOT all off (TINYNV_WATCHDOG, TINYNV_EMERGENCY_BM, TINYNV_BMCLEAR_HELPER)\n");
   int fd = tgc_connect_wait(sock, 3000);
   if (fd < 0) { fprintf(stderr, "card_fakeclient: no server on %s\n", sock); return 1; }
+  if (!strcmp(mode, "dma-pair")) {
+    int sp[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) { perror("card_fakeclient: socketpair"); return 1; }
+    fprintf(stderr, "card_fakeclient: holding a socketpair (fds %d, %d)\n", sp[0], sp[1]);
+  }
+  if (!strcmp(mode, "dma-server")) {
+    const char *srv = getenv("CARD_FAKE_SERVER");
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    int x = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (!srv || strlen(srv) >= sizeof(a.sun_path) || x < 0) { fprintf(stderr, "card_fakeclient: dma-server needs CARD_FAKE_SERVER\n"); return 2; }
+    memcpy(a.sun_path, srv, strlen(srv) + 1);
+    if (connect(x, (struct sockaddr *)&a, sizeof(a))) { perror("card_fakeclient: connect to the server"); return 1; }
+    fprintf(stderr, "card_fakeclient: also connected straight to %s (fd %d)\n", srv, x);
+  }
   tg_resp_t r;
   if (tgc_rpc(fd, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL)) { fprintf(stderr, "card_fakeclient: CFG_READ failed\n"); return 1; }
   uint64_t cmd = r.resp0;
   fprintf(stderr, "card_fakeclient: PCI_COMMAND 0x%04llx at open\n", (unsigned long long)cmd);
   if (!strcmp(mode, "exit-early")) { fprintf(stderr, "card_fakeclient: exit-early: leaving by itself\n"); return 3; }
   if (tgc_rpc(fd, CMD_MAP_BAR, 0, 0, 0, 0, NULL, 0, &r, NULL, 0, NULL, NULL)) { fprintf(stderr, "card_fakeclient: MAP_BAR failed\n"); return 1; }
-  int early = !strcmp(mode, "early");
+  int early = !strcmp(mode, "early"), nobm = !strcmp(mode, "finish-nobm"), fin = nobm || !strcmp(mode, "finish");
   if (!early) {
     int dfd = -1;
     if (tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 20, 0, 0, NULL, 0, &r, NULL, 0, NULL, &dfd) || dfd < 0) {
       fprintf(stderr, "card_fakeclient: MAP_SYSMEM_FD failed\n");
       return 1;
     }
-    if (tgc_rpc(fd, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, cmd | TG_PCI_COMMAND_MASTER, NULL, 0, &r, NULL, 0, NULL, NULL) ||
-        tgc_rpc(fd, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL)) {
+    if (!nobm && (tgc_rpc(fd, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, cmd | TG_PCI_COMMAND_MASTER, NULL, 0, &r, NULL, 0, NULL, NULL) ||
+        tgc_rpc(fd, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL))) {
       fprintf(stderr, "card_fakeclient: turning bus mastering on failed\n");
       return 1;
     }
-    fprintf(stderr, "card_fakeclient: bus master on, PCI_COMMAND 0x%04llx\n", (unsigned long long)r.resp0);
+    if (!nobm) fprintf(stderr, "card_fakeclient: bus master on, PCI_COMMAND 0x%04llx\n", (unsigned long long)r.resp0);
   }
   printf("card_fakeclient: running (%s)\n", early ? "reads only, bus mastering never turned on" : "bus master on, posted writes");
   static uint8_t page[4096];
-  for (unsigned long i = 0;; i++) {
+  for (unsigned long i = 0; !fin || i < 200; i++) {
     uint32_t v = 0;
     if (!early) {
       memset(page, (int)(i & 0xff), sizeof(page));
@@ -78,4 +106,12 @@ int main(int argc, char **argv) {
     printf("batch %06lu: %s, word 0 = 0x%08x\n", i, early ? "one read" : "16 x 4096-byte posted writes and a read fence", v);
     usleep(2000);
   }
+  // finish: a clean teardown, as a client that ends by itself does it - bus mastering off and read back, then exit 0
+  if (!nobm && (tgc_rpc(fd, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, cmd & ~(uint64_t)TG_PCI_COMMAND_MASTER, NULL, 0, &r, NULL, 0, NULL, NULL) ||
+                tgc_rpc(fd, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL))) {
+    fprintf(stderr, "card_fakeclient: turning bus mastering off failed\n");
+    return 1;
+  }
+  fprintf(stderr, "card_fakeclient: finished; PCI_COMMAND 0x%04llx at the end\n", (unsigned long long)r.resp0);
+  return 0;
 }

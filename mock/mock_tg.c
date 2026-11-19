@@ -39,6 +39,8 @@ static int g_trace;
 // flips by itself, as if something else changed the card mid-run. Both are for robench's exit 3 and exit 4.
 static unsigned long g_flip_after, g_nreq;
 // MOCK_TG_BAR1_MB=N: BAR1 is N MB instead of 32 (test/conntest.c writes past 64 MB and reads it back)
+// MOCK_TG_EXTRA_FD_AT=N: from the Nth accept on, the listening socket is held on one more descriptor (the card fault
+//   test's pairing check (c), test/card/kill-client-test.sh: lsof shows the server's socket on 3 descriptors, not 2)
 // MOCK_TG_WRITE_LAG_MS=N: wait N ms before reading each MMIO_WRITE payload, so a client stays inside that send
 // MOCK_TG_NODRIVER=1: every session is server.c's with no driver (server.c:192-196): ONE recv of a request header,
 // send_error's reply (status 1, resp0 = strlen, then the message, :84-88), and the session ends, anything else the
@@ -357,6 +359,9 @@ int main(int argc, char **argv) {
   }
   int lis = tg_listen(path, 1);
   if (lis < 0) return 1;
+  // MOCK_TG_EXTRA_FD_AT=N (the card fault test's pairing check (c)): from the Nth accept on, the listening socket is held
+  // on a second descriptor as well, so lsof shows the server's socket once more than "listen + the client served".
+  unsigned long extra_at = getenv("MOCK_TG_EXTRA_FD_AT") ? strtoul(getenv("MOCK_TG_EXTRA_FD_AT"), NULL, 0) : 0, accepts = 0;
   g_path = path;
   signal(SIGTERM, on_term);
   signal(SIGINT, on_term);
@@ -368,6 +373,7 @@ int main(int argc, char **argv) {
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
     fprintf(stderr, "mock: client connected\n");
+    if (extra_at && ++accepts == extra_at) fprintf(stderr, "mock: MOCK_TG_EXTRA_FD_AT: listening socket also on fd %d\n", dup(lis));
     serve(fd);
     close(fd);
     fprintf(stderr, "mock: client disconnected (%lu short headers so far)\n", g_short_headers);
