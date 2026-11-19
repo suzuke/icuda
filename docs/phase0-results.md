@@ -176,3 +176,21 @@ failure. It prints the median, over R blocks, of each block's p50 and p99 per op
 - **Precondition: no other client on the server.** If another client is connected, robench gets no reply and exits
   5 after 5 s. Its queued request is then answered later, to a closed socket, and server.c has no SIGPIPE handling.
 - If memory decode (bit 1) is off, robench maps no BAR and skips the MMIO rows (`mmio=skipped`).
+
+## Real server, read-only (2026-11-19 22:22)
+
+`bench/real-readonly.sh` against the real TinyGPU server (pid 57296, unchanged), RTX 3060 (GA106, chip id 0xb76000a1,
+vendor/device 0x254410de), PCI_COMMAND 0x0003 (bus master off) before and after every block. Reads only:
+CFG_READ, MAP_BAR 0, MMIO_READ BAR0+0. Three alternating direct / proxied blocks, N=3000, K=16; load average 3.2-4.3
+from other users' jobs. Median over the blocks of each block's p50 / p99, in microseconds:
+
+| op | direct p50 | direct p99 | via icudad p50 | via icudad p99 | added p50 | added p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| CFG_READ (sync) | 26.79 | 50.21 | 30.21 | 50.25 | +3.42 (+13%) | +0.04 |
+| MMIO_READ 4 B (sync) | 8.42 | 13.33 | 12.83 | 20.08 | +4.41 (+52%) | +6.75 |
+| 16 pipelined MMIO_READs | 85.71 | 104.88 | 98.00 | 128.54 | +12.29 (+14%) | +23.66 |
+
+Per decoded token (macuda's counts: about 44 posted writes, 6 async reads, 1-18 sync reads): roughly +15 to +90 us,
+0.1-0.6% at 62 tok/s. **Go** for the proxy as the TinyGPU-era owner. Note the server serialises: 16 pipelined reads
+cost 5.4 us each against 8.4 us synchronous, so the real ceiling is the socket transport itself, which an own
+DriverKit extension with BARs mapped into the driver would remove.
