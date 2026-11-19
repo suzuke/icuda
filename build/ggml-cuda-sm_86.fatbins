@@ -7,6 +7,9 @@
 #   ARCH=sm_86, from llama.cpp at 401563f10 (the checkout's HEAD, clean) and the image then tagged
 #   nvidia/cuda:13.0.3-devel-ubuntu24.04 (the only nvidia/cuda image on the machine; its digest is in pins.env).
 #   The flags it was built with are macuda's defaults; that DEFS_EXTRA was empty is assumed, not recorded.
+# reproduced = rebuilt on 2026-11-20 by build/build-ggml-cuda.sh --only (tinycc, digest-pinned image) with the
+#   command below and byte-identical to the observed hash: acc.cu and template-instances/mmq-instance-q4_0.cu (a
+#   determinism sample; the other 206 were not rebuilt, to keep CPU load off a shared machine).
 # A rebuild by build/build-ggml-cuda.sh --arch sm_86 writes <out>/sm_86/fatbin/<base>.fatbin and fatbins.sha256;
 # build/verify-cubins.sh --fatbins <dir> compares either naming against this list. A full match turns these rows into
 # reproduced (edit the status column in a reviewed commit); a mismatch means nvcc output is not reproducible across the
@@ -19,7 +22,7 @@
 #        F16 Q4_0 Q4_1 Q5_0 Q5_1 Q8_0 BF16 F8_E4M3) -o /out/<base>.fatbin /ggml/src/ggml-cuda/<tu>
 #
 # columns (tab-separated): sha256 bytes tu status      (tu is relative to ggml/src/ggml-cuda)
-d6c3c08c2707d442d3d21036c15589074acbef9ab888dcee2949f87a9daa1ecc	35608	acc.cu	observed-local
+d6c3c08c2707d442d3d21036c15589074acbef9ab888dcee2949f87a9daa1ecc	35608	acc.cu	reproduced
 a1a248c5340ef4c45296262e3061d8e862810e8e88f4fcfe3e1912606089d3fa	32280	add-id.cu	observed-local
 380bd62322c76029c9c37bd0df3102a8d571f3f51ed9339b0b0ecf1c0f1fcd7f	62936	allreduce.cu	observed-local
 eb6f37ffb55562be4e98bd20e2aad2b19690848f3ebad0bce8692bf034a812b5	31256	arange.cu	observed-local
@@ -211,7 +214,7 @@ c94ba4d64649e04bcef484df1693db1caaff01ae00fd9b0f8d957213acbd4e6f	4519680	templat
 36b56213b7a088e717d6935685a0ee3ddcb053bcb3424e7928f96dc59c366391	2076608	template-instances/mmq-instance-q2_0.cu	observed-local
 39e539afdc0fac733b28ae3aa1d23a681b9e31f1490c8794a6d7544157a5c370	3024064	template-instances/mmq-instance-q2_k.cu	observed-local
 5fa1b9cbb0e0184ab9b967c4f4d2ee5c373a23fd2fb2b0c955741613cdc50acc	2542144	template-instances/mmq-instance-q3_k.cu	observed-local
-2b1ee72304ff87742ed9b2ba0cba3047ba61727fb6095237c8bad959a77b2363	2129472	template-instances/mmq-instance-q4_0.cu	observed-local
+2b1ee72304ff87742ed9b2ba0cba3047ba61727fb6095237c8bad959a77b2363	2129472	template-instances/mmq-instance-q4_0.cu	reproduced
 808cc9d53d7f3da0102e6870ca6cfd33cc0867e36ded18236e74524927ed63ba	2288576	template-instances/mmq-instance-q4_1.cu	observed-local
 ece164bbafc9213df061dd5c3d3627d16e96667a108bd01a4e2f284723a23f5a	3930672	template-instances/mmq-instance-q4_k.cu	observed-local
 4e040e64e95e8b479c6a907cdb026de4b237724442610acbf8e1c4078030d23d	2343104	template-instances/mmq-instance-q5_0.cu	observed-local

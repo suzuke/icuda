@@ -60,6 +60,7 @@ icb_rm_rf() {
 # A path that goes into `-v host:container[:ro]`: the runtime splits that on ':' (and some on ','), so refuse rather
 # than mount the wrong directory.
 icb_mountable() {
+  case "$ICB_DRY:$1" in "1:<"*">") return 0;; esac   # a --dry-run placeholder
   case "$1" in *:*|*,*) icb_die "path not usable as a bind mount (contains ':' or ','): $1";; esac
   case "$1" in /*) ;; *) icb_die "bind mount source must be absolute: $1";; esac
 }

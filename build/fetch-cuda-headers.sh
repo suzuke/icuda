@@ -25,7 +25,7 @@ icb_image; icb_runtime; icb_check_image
 icb_out
 DEST=$ICB_OUT/cuda-13
 if [ "$ICB_DRY" != 1 ] && [ -f "$DEST/.image" ] && [ "$(cat "$DEST/.image")" = "$ICB_IMAGE" ] && \
-   [ -d "$DEST/include/crt" ] && [ -f "$DEST/include/cublas_v2.h" ] && [ -d "$DEST/include/cccl" ]; then
+   [ -d "$DEST/bin" ] && [ -d "$DEST/include/crt" ] && [ -f "$DEST/include/cublas_v2.h" ] && [ -d "$DEST/include/cccl" ]; then
   icb_log "have $DEST/include (from $ICB_IMAGE)"; exit 0
 fi
 
@@ -36,19 +36,24 @@ fi
 icb_mountable "$stage"
 # tar -h: /usr/local/cuda/include is a symlink to targets/<arch>-linux/include in these images (macuda's note)
 icb_log "taking the CUDA headers out of $ICB_IMAGE with $ICB_RT (no GPU involved)"
+# shellcheck disable=SC2016  # $CUDA_VERSION is the image's, expanded by the container's shell
 icb_container -v "$stage:/dest" -- /bin/sh -c \
-  'set -e; cd /usr/local/cuda; tar cfh - include | (cd /dest && tar xf -); cp version.json /dest/cuda-version.json'
+  'set -e; cd /usr/local/cuda; tar cfh - include | (cd /dest && tar xf -)
+   printf "%s\n" "$CUDA_VERSION" > /dest/.cuda-version; /usr/local/cuda/bin/nvcc --version > /dest/.nvcc-version'
 [ "$ICB_DRY" = 1 ] && { echo "+ then: write version.txt, .image; rename the staging directory to $DEST"; exit 0; }
 
 [ -d "$stage/include/crt" ] && [ -f "$stage/include/cublas_v2.h" ] && [ -d "$stage/include/cccl" ] || \
   icb_die "the copy out of $ICB_IMAGE is incomplete (no include/crt, cublas_v2.h or cccl)"
-real=$(sed -n 's/.*"cuda" *: *{[^}]*"version" *: *"\([0-9.]*\)".*/\1/p' "$stage/cuda-version.json" | head -1)
-[ -n "$real" ] || icb_die "cannot read the CUDA version from the image's version.json"
+# the image's own CUDA_VERSION (its ENV; these images ship no /usr/local/cuda/version.json)
+real=$(head -1 "$stage/.cuda-version")
+case "$real" in ''|*[!0-9.]*) icb_die "cannot read the image's CUDA_VERSION (got '$real')";; esac
 [ "$real" = "${ICUDA_CUDA_VERSION:-$real}" ] || icb_die "image says CUDA $real, pins.env says ${ICUDA_CUDA_VERSION}"
 clangv=${ICUDA_CLANG_CUDA_VERSION:-$real}
 case "$clangv" in *[!0-9.]*|'') icb_die "ICUDA_CLANG_CUDA_VERSION must be a version number";; esac
 printf 'CUDA Version %s\n' "$clangv" > "$stage/version.txt"
 printf '{"cuda":{"name":"CUDA SDK","version":"%s"}}' "$clangv" > "$stage/version.json"
+# clang's CUDA detection wants <cuda-path>/bin to exist (macuda made it too); nothing is put in it
+mkdir -p "$stage/bin"
 printf '%s\n' "$ICB_IMAGE" > "$stage/.image"
 printf 'cuda %s; clang told %s\n' "$real" "$clangv" > "$stage/.versions"
 if [ -e "$DEST" ]; then icb_rm_rf "$DEST"; fi

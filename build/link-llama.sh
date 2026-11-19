@@ -71,7 +71,7 @@ $(printf '%s\n' "$missing" | sed 's/^/  /')"
   icb_log "coverage: all $(printf '%s\n' "$need" | sed '/^$/d' | wc -l | tr -d ' ') cuda*/cublas* symbols libggml-cuda.a needs are defined by the shim"
 fi
 
-mkdir -p "$(dirname "$out")" 2>/dev/null || [ "$ICB_DRY" = 1 ]
+[ "$ICB_DRY" = 1 ] || mkdir -p "$(dirname "$out")"
 tmp="$out.tmp.$$"
 python3 -I - "$linktxt" "$tmp" "$sysroot" "$ICB_DRY" "${ICUDA_ALLOW_DYLIB:-0}" "$lb/$tdir" "${extra[@]}" <<'PY'
 import os, shlex, subprocess, sys

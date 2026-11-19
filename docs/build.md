@@ -1,0 +1,240 @@
+# Build pipeline (module F)
+
+Status 2026-11-20: preparation and pinning only. Nothing here has linked a binary yet: the link step needs libicuda's
+driver port and the imported shim, neither of which exists in this tree. Module F of docs/import-plan.md; findings
+from docs/audit/E-F-shim-build.md (cited as H6, M17 and so on).
+
+## Pipeline
+
+```
+pins.env ──► lib.sh (pins, digest check, container wrapper, ARCH list, LLVM check, safe rm)
+                │
+ cubins ........ verify-cubins.sh   shim cubins vs cubins.manifest        (build-cubins.sh rebuilds them)
+ headers ....... fetch-cuda-headers.sh   pinned image ──► out/cuda-13/{include,bin,version.txt}
+ llama ......... llama.sh           pinned llama.cpp ──► <llama>/build-null (CPU-only, static, OpenSSL off)
+ ggml .......... build-ggml-cuda.sh ──► cc-one.sh ──► tinycc, once per TU (208 TUs at 401563f10)
+                   device: nvcc in the pinned image ──► out/<arch>/fatbin/<tu>.fatbin
+                   host:   clang++ --cuda-host-only, fatbin embedded ──► out/<arch>/obj/<tu>.o
+                   ──► out/<arch>/libggml-cuda.a + fatbins.sha256 + build-info.txt   (only if every TU compiled)
+ reg ........... build-backend-reg.sh  ──► out/ggml-backend-reg.cuda.o
+ link .......... link-llama.sh      CMake's link.txt as an argv + the CUDA objects ──► out/<arch>/bin/<target>
+```
+
+`build/pipeline.sh --arch sm_86 --llama <llama.cpp> [step ...]` runs the steps in that order. Every step's exit status
+is fatal, which fixes M17: macuda's `setup.sh cuda` returned 0 after a failed TU. All outputs go to `build/out`
+(`ICUDA_OUT`), which git ignores and `make clean` removes.
+
+**Layout.** `build/` is also the Makefile's output directory. `.gitignore` un-ignores the pipeline files one by one,
+and `make clean` now deletes only what git ignores under `$(B)`. Checked: after `make clean`, the 17 tracked files
+remain and `git status` shows nothing new.
+
+**Arguments.** ARCH is explicit and comes from an exact list: `sm_86`, `sm_89`, `sm_120a` or `multi`. There is no
+`ioreg` detection and no `sm_12[0-9]*` glob (L18). Every script takes `--help`, and every script that runs anything
+takes `--dry-run`. A dry run prints the exact commands and calls no docker, `cc` link test, brew or `ioreg`. That was
+checked with logging stand-ins for each tool on PATH: the log stayed empty.
+
+## What is pinned, and how
+
+| input | pin | where | enforced by |
+|---|---|---|---|
+| CUDA image (nvcc and headers) | `nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266`; local Id `sha256:eeb4252fbb86de4ecf06e3a8624ea75d2060f5f476e9cd05656dc1de359ae953`; linux/arm64; CUDA 13.0.3 (nvcc V13.0.88) | `build/pins.env` | `lib.sh`: `repo@digest` only, `--pull=never`, `--network=none`, `--user uid:gid`; the image must already be local and its Id must match; unpinned is refused |
+| llama.cpp | `401563f10ec60754e688cd3165c1343cf4be9642`, no local edits | `pins.env` | `icb_check_llama` (L19); `ICUDA_ALLOW_DIRTY=1` builds it, marked `-dirty` |
+| host LLVM | major 23 (23.1.5 measured) | `pins.env` | `icb_llvm` (M14) |
+| shim cubins | sha256 of each blob at macuda 4dfe821, with source sha256 and nvcc arguments | `build/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
+| ggml-cuda sm_86 fatbins | 208 sha256s | `build/ggml-cuda-sm_86.fatbins` | `verify-cubins.sh --fatbins`; 2 rows reproduced, 206 observed only |
+| macOS SDK | not pinned; chosen by a link test | `sdk.sh` | `SDKROOT` is honoured or refused |
+
+**Where the digest came from.** Local state only. On this Mac:
+
+```
+docker image inspect nvidia/cuda:13.0.3-devel-ubuntu24.04 --format '{{json .RepoDigests}} {{.Id}}'
+```
+
+It printed the RepoDigest the image was pulled by, plus the classic-store Id. Whether that digest names the multi-arch
+index or the arm64 manifest cannot be told offline. Either way `repo@digest` is content-addressed.
+
+`lib.sh` accepts either the pinned Id or the digest itself as the local Id. Docker's containerd store reports the
+latter.
+
+**Fetching the image on another machine.** This needs the network, and the pipeline never does it:
+
+```
+docker pull --platform linux/arm64 nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266
+```
+
+With no image present, every script stops and prints that command.
+
+**Escape hatches.** Each is off by default and loud when used.
+
+- `ICUDA_ALLOW_UNPINNED=1` builds from the tag, or from `ICUDA_CUDA_IMAGE`. It prints a warning and records
+  `pinned=0` in build-info.
+- `ICUDA_ALLOW_UNTESTED_RUNTIME=1` allows Apple's `container` runtime. None of the flags above has been run with it,
+  `--pull=never` included, so it is refused by default.
+- `ICUDA_ALLOW_LLVM_MISMATCH=1` allows a different LLVM major version.
+- `ICUDA_ALLOW_DYLIB=1` allows non-system dylibs. The binary is then not relocatable.
+
+**Removed routes around the pin.**
+- The ssh / remote-nvcc backend (`TINYCC_HOST`).
+- `CUDA_INCLUDE_SRC` and the ssh header copy.
+- `TINYCC_REUSE_FATBIN`, along with the fixed-name fatbins in `/tmp` (M13). Every ggml build now compiles its device
+  half.
+
+## Cubin provenance
+
+The shim's kernels, from `build/cubins.manifest`:
+
+| cubin (macuda path) | sha256 | bytes | first model | nvcc (in the pinned image) |
+|---|---|---|---|---|
+| libtinycudart/copy1d.sm_86.cubin | c16f5785e70d53be92df58900e216fb60ea3f8bc2344d065570d104322594174 | 6312 | yes | `-cubin -O3 -arch=sm_86` |
+| libtinycudart/copy2d.sm_86.cubin | f8baee6dcf668c444d80371311a1f8432fcc852c66266cf864e93d7771dfdce3 | 10600 | yes | `-cubin -O3 -arch=sm_86` |
+| libtinycudart/keepalive.sm_86.cubin | bd01c9f97cdf1ffaf835c16e9041ee5dc5aba6b7d2a18060d777c3cadf19b72f | 3496 | yes | `-cubin -O3 -gencode arch=compute_86,code=sm_86` |
+| libtinycublas/gemm.sm_86.cubin | e5c3226769450586c4bc542d3d0eaa9f595b03ba34376ddfdda5e35f46d3e03a | 1804448 | yes | `-cubin -O3 -arch=sm_86` |
+| libtinycudart/copy1d.sm_120.cubin | 03a644f4a55d702f0aa2bf969fa0e716fcf89e2d948f42f0bbcddc7e0ede4c58 | 8056 | no | `-cubin -O3 -arch=sm_120` |
+| libtinycudart/copy2d.sm_120.cubin | 5a7bc3c6cd2b3475e0e9e605d8e06a0a7156b769b949224e0798a4d2b10bde50 | 17976 | no | `-cubin -O3 -arch=sm_120` |
+| libtinycudart/keepalive.sm_120.cubin | 4136f2092f12c11766e6cd7ecb4cbbe4019d4ec8d685375d2d0fb90f919ed961 | 5600 | no | `-cubin -O3 -gencode arch=compute_120a,code=sm_120a` |
+| libtinycublas/gemm.sm_120.cubin | f63671d0242711a298f2b472f379843d79c711e21a8d3e9dad76b2e6e1cd977d | 2214704 | no | `-cubin -O3 -arch=sm_120` |
+
+The sources are `libtinycudart/{copy1d,copy2d,keepalive}.cu` and `libtinycublas/gemm.cu` at macuda 4dfe821. Their
+sha256s are in the manifest.
+
+**All 8 are reproduced.** On 2026-11-20, `build/build-cubins.sh --twice` rebuilt each row from its source in the
+pinned image (`--network=none`, `--user`, source mounted read-only). Both builds of each row were identical to each
+other and to the committed blob.
+
+The image Id was `sha256:eeb4252f…` before and after, and no container was left behind.
+
+The plain names (`copy1d.cubin` and the rest) are symlinks to sm_120 and are not listed. Verify refuses a symlink.
+`keepalive.sm_86` is listed because macuda's `cuda-shim/Makefile:54` embeds it unconditionally.
+
+**ggml-cuda, sm_86.** There are 208 TUs, one fatbin each, and each holds exactly one sm_86 ELF. Their hashes are those
+of macuda's local, uncommitted build output (`cuda-shim/build/fatbin-sm_86`, 2026-11-18). Status `observed-local`
+means a hash and nothing more: it is not provenance, and verify says so.
+
+Two of them were rebuilt through this pipeline's `tinycc` and came out byte-identical:
+
+- `acc.cu`
+- `template-instances/mmq-instance-q4_0.cu`
+
+So nvcc's output is deterministic here, and the observed set came from this image. The host half of `acc.cu` also
+compiled, with the 35608-byte fatbin embedded and no `/Users` string in the object.
+
+**Rebuilding all 208.** This was not done, to keep CPU load off a shared machine. The plan:
+
+```
+ICUDA_COMPAT_H=<compat header> build/build-ggml-cuda.sh --arch sm_86 --llama <llama.cpp at 401563f10> --jobs 8
+build/verify-cubins.sh --fatbins build/out/sm_86/fatbin
+```
+
+On a full match, flip the status column to `reproduced` in a reviewed commit. On a mismatch, the inputs differed: the
+two candidates are `DEFS_EXTRA` (assumed empty in macuda's build) and the tree.
+
+## How to verify
+
+```
+build/verify-cubins.sh                                   # files under ../macuda (or ICUDA_MACUDA_DIR): 8 of 8
+build/verify-cubins.sh --git ../macuda                   # blobs at pins.env ICUDA_MACUDA_COMMIT: 8 of 8
+build/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # 208 of 208, status observed-local + reproduced
+build/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
+shellcheck -x -P SCRIPTDIR build/lib.sh build/tinycc build/*.sh
+```
+
+`verify-cubins.sh` fails, and exits 1, on each of these (each was checked on a scratch copy):
+
+- a flipped byte;
+- a missing file;
+- a symlink at a listed path;
+- a fatbin count that differs from the manifest;
+- a manifest with no matching rows.
+
+The pin was also checked to refuse each of these:
+
+- an empty or malformed digest;
+- an `ICUDA_CUDA_IMAGE` override;
+- a wrong local Id;
+- an absent image (the docker image count is unchanged, so nothing was pulled);
+- a `pins.env` value carrying `$(...)`;
+- Apple `container`;
+- an ARCH of `sm_120/..`.
+
+## Link plan for llama.cpp
+
+`link-llama.sh` replays CMake's `link.txt` for one target of the CPU-only static tree. It runs the line as an argv and
+makes three edits:
+- `-isysroot <sdk>` after argv[0];
+- the `-o` operand replaced;
+- before the single `libggml.a`, in this order:
+
+```
+out/ggml-backend-reg.cuda.o      ggml's registry with GGML_USE_CUDA (build-backend-reg.sh)
+out/<arch>/libggml-cuda.a        needs ggml core (after it) and the CUDA API (the shim)
+$ICUDA_LIB_DIR/libicudart.a      cudart shim     } PLANNED names: ICUDA_CUDART_LIB / ICUDA_CUBLAS_LIB override
+$ICUDA_LIB_DIR/libicublas.a      cublas shim     }
+$ICUDA_LIB_DIR/libicuda.a        the driver (libtinynv's successor): ICUDA_DRIVER_LIB overrides
+$LLVM/lib/libLLVMDemangle.a      demangle.cpp's itaniumDemangle
+```
+
+Then CMake's own `libggml.a libggml-cpu.a libggml-base.a -lm -framework Accelerate`.
+
+**What the link expects from the libraries that do not exist yet:**
+
+- **The shim archives** define every `cuda*` / `cublas*` / `__cuda*` symbol that `libggml-cuda.a` leaves undefined.
+  `link-llama.sh` checks this before linking (`llvm-nm`; the port of macuda's `make coverage`). macuda's shim defined
+  88 such symbols.
+- **`libicuda.a`** defines whatever the shim calls. In macuda that is 37 `tinynv_*` functions (`nm -u` on
+  `libtinycudart.a` and `libtinycublas.a`), among them `tinynv_init`, `tinynv_malloc`, `tinynv_launch`,
+  `tinynv_module_load`, `tinynv_stream_*`, `tinynv_event_*`, `tinynv_graph_*`, `tinynv_memcpy_*` and
+  `tinynv_set_download_kernel`. If the port renames them, the shim rewrite and the driver must agree; the linker
+  reports any gap.
+- **The cubins.** The shim archive embeds `copy1d`, `copy2d`, `keepalive` (cudart) and `gemm` (cublas) for the card's
+  family. Its build (module E's Makefile) must take them from files that pass
+  `verify-cubins.sh --arch <sm_86|sm_120>`, or from `build-cubins.sh` output.
+- **`ICUDA_COMPAT_H`.** The header `tinycc` force-includes into every host compile, to declare the classic launch
+  ABI. It is macuda's `cuda-shim/spike/tinycudart_compat.h`, which was not audited and arrives with the cudart rewrite
+  (audit E/F, "Out of scope but a dependency"). Until then, point it at macuda's file. The two sample TUs above were
+  compiled that way.
+
+**Relocatability (M16).**
+- `llama.sh` configures with `LLAMA_OPENSSL=OFF` and `-ffile-prefix-map`.
+- `tinycc` maps the ggml tree and this repository.
+- `link-llama.sh` refuses any non-system dylib in the link line. It then refuses the output too, unless `otool -L`
+  lists only `/usr/lib` and `/System`.
+- The dry run against macuda's existing `build-null` tree refused its `/opt/homebrew/Cellar/openssl@4` dylibs, as
+  intended.
+
+The output is linked to a temporary name and renamed on success.
+
+**Targets for the first model:** `llama-simple`, `llama-server`, `llama-bench`, `test-backend-ops`
+(`pipeline.sh link`, into `out/<arch>/bin`).
+
+## Disposition of every module F row (audit E/F, per-file verdicts)
+
+| macuda file | verdict | here |
+|---|---|---|
+| build/tinycc | fix | ported: H6, M13, L21 (ssh backend removed), M14, M16 |
+| build/sdk.sh | fix | ported: L16 (mktemp); the 26.2/26.5 candidate list dropped |
+| build/container-runtime.sh | keep | ported unchanged; acceptance moved to lib.sh (Docker only, by default) |
+| build/cc-one.sh | keep, fold into M16 | ported: L22 (no unquoted lists; macros from a file) |
+| build/fetch-cuda-headers.sh | fix | ported: H6, L17 (--user, atomic, real version); the local and ssh sources removed |
+| build/build-ggml-cuda.sh | fix | ported: M17, L20 |
+| build/build-backend-reg.sh | keep | ported; Python runs the argv itself instead of `eval` |
+| build/link-null.sh | rewrite | rewritten as link-llama.sh (M16) |
+| build/link-null-metal.sh, mc-defaults.c | keep | **deferred**: Metal + CUDA split, not on the first model's path |
+| build/link-llama-bench.sh | do not import | not imported (L23) |
+| build/spike-cubin.sh | keep, minor fix | ported: H6, L21; needed when libtinynv's tests are imported |
+| libtinycublas/bf16-20260921/build-gemm-cubin.sh | basis for M15 | generalised into build-cubins.sh, in the pinned image |
+| cuda-shim/Makefile | fix | **deferred to module E's import**: it builds the shim; its `coverage` check is in link-llama.sh and its cubin hash check is verify-cubins.sh |
+| setup.sh | fix | build and link parts ported as llama.sh and pipeline.sh (M17, L18, L19). **Not ported**: `deps`' NVIDIA headers and GSP firmware (libicuda's import), `sd`, `split`, `stage` |
+| install.sh | fix | **not ported**: an installer, not the build. Its M18 fix (TinyGPU.app sha256, codesign and Team ID, staging, trap) and H6's `image pull` belong to phase 3's `icuda install`; the pull line becomes the digest command above |
+| tools/pick-bin.sh | keep | **obsolete**: design.zh-TW.md ships one multi-arch binary set, with no `bin`/`bin-<arch>` split to choose between |
+
+## Not run, or untested
+
+- **The link step.** No libicuda, no shim archives.
+- **A full ggml-cuda build.** Only 2 of 208 TUs were built, and no archive was written. The "not archiving: 1 objects
+  and 2 fatbins for 208 TUs" refusal was observed.
+- **`build-backend-reg.sh`** was not run.
+- **`llama.sh`** has had dry runs only.
+- **Apple's `container` runtime.** Refused by default.
+- **Clang told CUDA 13.0.3.** macuda wrote 12.8. One TU compiled with it; the other 207 were not tried.
+  `ICUDA_CLANG_CUDA_VERSION=12.8.0` restores macuda's value if a TU fails on it.
+- **`multi`, `sm_89` and `sm_120a`** ggml builds.
