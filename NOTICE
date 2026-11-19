@@ -1,0 +1,18 @@
+iCuda is MIT-licensed (see LICENSE). It builds on the following:
+
+macuda — https://github.com/Davinchy/macuda (fork: https://github.com/suzuke/macuda) — MIT License
+  Copyright (c) 2026 Antonio Torres
+  Code ported from macuda carries a header naming the macuda commit it came from; macuda's copyright notice and
+  permission notice apply to those portions.
+
+tinygrad — https://github.com/tinygrad/tinygrad — MIT License
+  Copyright (c) 2024, the tiny corp
+  The userspace NVIDIA driver (from macuda's libtinynv) is a C port of tinygrad/runtime/ops_nv.py, and the TinyGPU
+  app and DriverKit extension it runs on are tinygrad's signed release. tinygrad's copyright notice and permission
+  notice apply to those portions.
+
+Not distributed here, fetched at build time into gitignored paths, each under its own licence:
+  NVIDIA open-gpu-kernel-modules headers (MIT/GPL dual-licensed; used under MIT)
+  NVIDIA GSP firmware from linux-firmware (NVIDIA's firmware licence, redistributable unmodified)
+  CUDA Toolkit headers (NVIDIA CUDA Toolkit EULA)
+  llama.cpp / ggml (MIT) and stable-diffusion.cpp (MIT), cloned at pinned commits

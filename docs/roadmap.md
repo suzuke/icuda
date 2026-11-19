@@ -1,0 +1,10 @@
+# Roadmap
+
+| # | Phase | Card? | Done when |
+|---|---|---|---|
+| 0 | **icudad proxy prototype and its cost.** A pass-through proxy for the TinyGPU protocol, run against macuda's mock TinyGPU server. Measure the added round-trip per MMIO_WRITE / MMIO_READ / CFG op, then run one macuda step through it on the card. | mock first, then one card run | p50/p99 added latency per op on record; a go / no-go for the proxy design against the doorbell path's budget |
+| 1 | **Ownership.** icudad tracks bus mastering and DMA maps from the traffic it forwards; client disconnect → bus master off and quiesce; it spawns and supervises the TinyGPU server; launchd keeps it and runs a bus-master-clear one-shot if it dies. | mock, then fault test with the owner present | fault-injection suite green; on the card, SIGKILL of the client and of the server both end with PCI_COMMAND bus master off and no panic |
+| 2 | **Driver import.** libtinynv → libicuda, shim, with ported files headed by their macuda commit; recovery ops (quiesce, regs) in C. | mock / null device | macuda's offline test suite passes in this tree |
+| 3 | **CLI and state.** `icuda doctor/run/serve/quiesce/smi/install`; the persisted card state machine; re-enumeration count guard. | read-only, then card | from-zero install on a clean Mac walked once |
+| 4 | **Multi-arch release.** One binary set for sm_86 + sm_120a, relocatable, staged and packaged. | null device, then card | a moved release runs a model on the 3060 |
+| — | **Upstream.** The TinyGPU dext fix (bus master off before `CompleteDMA` in `Stop_Impl`), with tinygpu_releases#2 referenced. Draft: macuda `logs/upstream/`. | — | owner sends it |
