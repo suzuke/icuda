@@ -300,7 +300,7 @@ static void part_g(tgc_proc_t *proxy) {
     CHECK(c >= 0 && !tg_send_all(c, m, sizeof(m)), "%s: sent", cases[i].what);
     char x;
     ssize_t got = c >= 0 ? recv(c, &x, 1, 0) : -1;
-    if (cases[i].cmd == CMD_MMIO_WRITE && cases[i].a1 == 0)   // k=33 wraps to a zero-length write: valid (nothing to send upstream), and the CFG_READ behind it answered
+    if (cases[i].cmd == CMD_MMIO_WRITE && cases[i].a1 == 0)   // k=33 wraps to a zero-length write: valid, forwarded, and the CFG_READ behind it answered
       CHECK(got == 1, "%s: a valid zero-length write, and the request behind it answered", cases[i].what);
     else
       CHECK(got == 0, "%s: icudad dropped the client without a reply (recv %zd)", cases[i].what, got);
@@ -328,9 +328,9 @@ static void part_g(tgc_proc_t *proxy) {
     }
     fclose(f);
   }
-  // a zero-length MMIO_WRITE is not sent upstream at all (tg_mmio_write sends no chunk; server.c would write nothing)
-  CHECK(others == 0 && danger == 0 && zero == 0 && cfgs == ncase + 1 && clears >= 3 * (2 * ncase - 1),
-        "the mock saw nothing of the %d refused cases, only the CFG_READs and icudad's clears (other requests %d, danger %d, zero-length %d, CFG_READs %d, clear requests %d)",
+  // the valid zero-length MMIO_WRITE is forwarded as it came (icudad never rewrites content)
+  CHECK(others == 0 && danger == 0 && zero == 1 && cfgs == ncase + 1 && clears >= 3 * (2 * ncase - 1),
+        "the mock saw nothing of the %d refused cases, only the valid zero-length write, the CFG_READs and icudad's clears (other requests %d, danger %d, zero-length %d, CFG_READs %d, clear requests %d)",
         ncase - 1, others, danger, zero, cfgs, clears);
   CHECK(count_lines(log_p, "refusing a request") >= ncase - 1, "icudad logged each refusal");
   long c0 = cpu_ms(proxy->pid);

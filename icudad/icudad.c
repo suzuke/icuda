@@ -8,11 +8,27 @@
 // (TinyGPUDriverUserClient.cpp:78-97), and a card still mastering then DMAs into unmapped memory: the panic.
 //
 // THE UPSTREAM is common/tg_conn (the stream engine): every wait has a deadline, a reply is checked by tg_resp_check,
-// a descriptor is attributed to the reply it came with, and the first fault latches the connection. icudad forwards
-// on one thread, one request at a time: an answered request is a tg_call (its reply forwarded to the client before
-// the next request is read), a posted write a tg_mmio_write. server.c answers strictly in order, so the client sees
-// the same stream it would see from server.c; only the server-side overlap of a split read with the writes behind
-// it is lost (those writes go one upstream round trip later).
+// a descriptor is attributed to the reply it came with, and the first fault latches the connection.
+//
+// THE PIPELINE (as phase 0 pipelined, so a client's back-to-back requests do not each wait a round trip). Two threads
+// per client, each owning one half of the engine:
+//   the request side (main thread) waits on a kqueue {client, wake pipe}, takes every whole request in what one read
+//   brought, checks it (tg_req_check), and forwards it: posted writes and answered requests of up to TG_BATCH_MAX bytes
+//   together are gathered and sent in one tg_send_batch at the end of the read (or when the batch is full); a larger
+//   MMIO_WRITE is a tg_mmio_write. An answered request gets an entry in a FIFO (QMAX) BEFORE it is sent, so the reply
+//   side never sees a reply it has no entry for. It stops reading the client while OWED_LIMIT replies are owed or
+//   REPLY_BUDGET bytes of replies are on their way (a client that does not read cannot grow icudad).
+//   the reply side (one thread, all signals blocked) waits on its own kqueue {upstream, ctl pipe}, takes the replies
+//   already whole in the socket in one receive (tg_take_ready), or one at a time (tg_take_reply: a MAP_SYSMEM_FD, a
+//   reply still arriving, the session's first reply), matches each to the FIFO's head in order, and hands it to the
+//   client, gathered into one send per burst (a descriptor goes alone, as one 17-byte sendmsg, as server.c sends it).
+//   Commands server.c does not handle are answered by the reply side in their place in the stream (status 1).
+// server.c answers strictly in order, so the client sees the same stream it would see from server.c. Every reply
+// reaches only the client whose request it answers: a client's session ends only after the reply side has joined,
+// and teardown drains (reads and drops) every reply still owed upstream before the clear and before the next client.
+// When the client's end comes by end of file, a receive error or a violation, the batch in hand is sent and every
+// reply owed is still handed to it (a half-closed client gets them all); after SIGTERM, a client gone, or an upstream
+// fault, nothing more is handed on and teardown drains the rest.
 //
 // THE CLIENT SIDE is as in phase 0: a request goes upstream only once it has arrived whole and passed tg_req_check
 // (common/tg.h: server.c's commands only, lengths and indexes in range, nothing that wraps), so a client that dies
@@ -20,13 +36,13 @@
 // server.c's `default` answers them. A reply that carries a descriptor goes to the client as one 17-byte sendmsg with
 // the descriptor attached, as server.c sends it. Replies to the client have a deadline too (ICUDAD_CLIENT_MS): a
 // client that stops reading is dropped, so it cannot hold the card, or SIGTERM, hostage. A zero-length MMIO_WRITE is
-// not sent upstream (tg_mmio_write sends no chunk for it; server.c would write nothing for it either).
+// forwarded as it came (a bare header, in the batch).
 //
 // THE STATE MACHINE
 //   SERVING   one client. Its requests are forwarded, its replies returned. It ends on the client's end of file,
 //             a receive error, a reply the client cannot take, a protocol violation icudad detects (a request
 //             tg_req_check refuses; in --readonly, any non-read), an upstream fault (a reply out of contract, such
-//             as a descriptor on a reply that carries none, is one: nothing of it is forwarded), or SIGTERM/SIGINT.
+//             as a descriptor on a reply that carries none, is one: nothing of it is forwarded), or a stop signal.
 //   TEARDOWN  (a) the client is closed: nothing more of it is forwarded, and replies still owed to it are dropped.
 //             (b) tg_conn_progress decides, not the state label: a request partly sent upstream is finished (its
 //             payload is kept for that) and every owed reply is read and dropped, within ICUDAD_DRAIN_MS.
@@ -41,8 +57,10 @@
 //             message) and are closed. The log says WEDGED loudly. While the stream allows it, (b) and (c) are
 //             retried with backoff (ICUDAD_RETRY_MS doubling to ICUDAD_RETRY_MAX_MS); the first retry that reads
 //             bit 2 back clear returns to serving. A stream whose framing is lost (BROKEN) allows nothing: icudad
-//             stays WEDGED, holding the connection, until an operator acts. SIGTERM/SIGINT do not make it exit
-//             (exiting closes the upstream); it exits on its own once a retry verifies, if a signal asked it to.
+//             stays WEDGED, holding the connection, until an operator acts. A stop signal does not make it exit
+//             (exiting closes the upstream); it ends the backoff: the next attempt runs at once, later ones every
+//             TERM_RETRY_MS with each drain capped at TERM_DRAIN_MS and each clear call at TERM_CLEAR_MS, and icudad
+//             exits 0 as soon as one reads bit 2 back clear. (--readonly exits at once: see below.)
 //   GONE      the server ended the session itself (end of file, the peer reset or gone, or server.c's refusal of
 //             the session before its first reply, server.c:192-196). Nothing icudad holds can be closed later, so it
 //             says so and exits 1. Any other socket failure (the engine latches those CLOSED too) is WEDGED, for good.
@@ -69,8 +87,11 @@
 //   PCI_COMMAND (:55-76; only TinyGPUDriver::Start_Impl, at device start, sets bus mastering), so the next session
 //   starts with it off. Each client that maps DMA thus gets a fresh session, as under macuda (one server session per
 //   run). A session with no DMA mapped is kept, so icudad stays the only client most of the time; while it
-//   reconnects another client could take the server (the window the design's "always connected" rule avoids). If
-//   the reconnect fails within ICUDAD_RECONNECT_MS, icudad holds nothing and exits 1. A byte cap was not chosen:
+//   reconnects another client could take the server (the window the design's "always connected" rule avoids; not
+//   closed in this step, see docs/roadmap notes). connect() succeeding shows nothing: server.c serves one client at a
+//   time (server.c:274) and queues the rest, so the new session is logged "queued, unconfirmed" and "confirmed" at the
+//   server's first reply; a client timed out on an unconfirmed session is told that the server is probably serving
+//   another process. If the reconnect fails within ICUDAD_RECONNECT_MS, icudad holds nothing and exits 1. A byte cap was not chosen:
 //   server.c's count limit, not bytes, is what ends a persistent session's DMA.
 //   A latched connection that drained, cleared and read back with no DMA mapped is re-wrapped on the same socket
 //   (tg_conn_init): the drain brought the stream back to a message boundary and the three rescue round trips show it
@@ -80,25 +101,40 @@
 // server.c and dext lines showing that none of the three writes to the device). Any other command drops the client
 // as soon as its header is whole: nothing of it is forwarded, and nothing after it. Only in this mode, and only with
 // ICUDAD_REAL_READONLY_OK=1 as well, may the upstream be the real server's socket; the listen path never may. This
-// mode never writes, the clear included: its teardown is the drain alone, and a WEDGED retry can only read PCI_COMMAND
-// back (bit 2 clear recovers; set, it stays WEDGED). Its SIGTERM exits after the drain without a clear, as in phase 0:
-// a read-only session maps no DMA (MAP_SYSMEM_FD is refused), so its Stop_Impl has nothing to complete.
+// mode never writes, the clear included: its teardown is the drain alone, latched or not (a drained, latched stream is
+// re-wrapped; a WEDGED retry is the drain again), and a stop signal exits without a clear, WEDGED or not, as in phase
+// 0: a read-only session maps no DMA (MAP_SYSMEM_FD is refused), so its Stop_Impl has nothing to complete.
 //
-// SIGNALS: SIGTERM and SIGINT only set a flag (the engine must never be called from a handler); the client is
-// dropped at the next request boundary, the teardown runs, and icudad exits 0 after a verified clear. SIGPIPE is
-// ignored, and every socket has SO_NOSIGPIPE. icudad's own crash or SIGKILL is not covered here: the hook for that is
-// launchd (KeepAlive) plus the one-shot clear run when icudad exits abnormally (design.zh-TW.md, "它自己由 launchd
-// 看管"); out of scope for this step.
+// SIGNALS: every catchable signal whose default action ends the process (TERM_SIGS: SIGHUP, SIGINT, SIGQUIT, SIGTERM,
+// SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT) is a stop: the handler only records it and
+// writes the wake pipe (the engine is never called from a handler); the client is dropped, the teardown runs, and
+// icudad exits 0 after a verified clear. SIGPIPE is ignored, and every socket has SO_NOSIGPIPE; stop and job-control
+// signals only pause. The reply thread blocks all signals, so they land on the main thread. NOT covered, on purpose:
+// the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS) keep their default action. They mean
+// icudad's own state is broken, and clearing from their handler would mean driving the upstream from inside a signal
+// handler, the shape audit C1 rules out. Those, and SIGKILL, are left to launchd (KeepAlive) plus the one-shot clear
+// run when icudad exits abnormally (design.zh-TW.md, "它自己由 launchd 看管"; phase 1).
+// launchd's ExitTimeOut: launchd sends SIGTERM, then SIGKILL after ExitTimeOut (default 20 s). The worst case for a
+// stop while serving, with the default deadlines, is one forwarded call (ICUDAD_UP_TIMEOUT_MS 30 s), the drain
+// (ICUDAD_DRAIN_MS 30 s) and the clear (3 x ICUDAD_CLEAR_MS 5 s): 75 s. The phase 1 plist should set ExitTimeOut to
+// at least 90 (or lower these deadlines to fit). In WEDGED the stop is bounded only by the server answering again;
+// a SIGKILL after ExitTimeOut there is the documented operator choice (above), so launchd must run the one-shot clear.
 #include "../common/tg_conn.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -115,6 +151,8 @@ static uint64_t g_retry_max_ms = 60000; // ICUDAD_RETRY_MAX_MS: ...up to this
 static uint64_t g_reconnect_ms = 10000; // ICUDAD_RECONNECT_MS: connecting again after a recycle
 
 static tg_conn_t g_up;   // the upstream (static: the struct is large)
+static int g_kq = -1;    // the serving wait (see THE WAIT)
+static int kq_watch(int fd, int on);
 static int g_up_fd = -1, g_lis = -1, g_wake[2] = {-1, -1};
 static const char *g_listen_path, *g_upath;
 static int g_readonly, g_real_ok;
@@ -122,6 +160,7 @@ static volatile sig_atomic_t g_term;   // the signal that asked icudad to exit, 
 static unsigned g_session;             // clients served
 static unsigned g_upsess = 1;          // upstream sessions
 static unsigned long g_sess_dma;       // MAP_SYSMEM_FD forwarded on this upstream session
+static int g_sess_confirmed;           // the server has answered on this session
 static unsigned long g_sess_replies;   // replies read on this upstream session (re-wraps included): server.c's
                                        // refusal can only be the first (server.c:192-196)
 static int g_wedged;
@@ -136,16 +175,42 @@ static uint8_t *g_msg, *g_rbuf;   // a request's payload being received; a reply
 static size_t g_msg_cap, g_rbuf_cap;
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void say(const char *fmt, ...) {
+static void say(const char *fmt, ...) {   // one write per line: both sides of a session log
+  char line[2048];
   va_list ap;
   va_start(ap, fmt);
-  fprintf(stderr, "icudad: ");
-  vfprintf(stderr, fmt, ap);
-  fputc('\n', stderr);
+  int n = vsnprintf(line + 8, sizeof(line) - 9, fmt, ap);
   va_end(ap);
+  memcpy(line, "icudad: ", 8);
+  size_t len = 8 + (n < 0 ? 0 : (size_t)n < sizeof(line) - 9 ? (size_t)n : sizeof(line) - 10);
+  line[len++] = '\n';
+  (void)!write(2, line, len);
 }
 static double ms_since(uint64_t t0) { return (double)(tg_now_ns() - t0) / 1e6; }
-static const char *signame(int s) { return s == SIGINT ? "SIGINT" : "SIGTERM"; }
+// Every catchable signal whose default action ends the process takes the SIGTERM path: the handler only sets the flag
+// and writes the wake pipe, the session is torn down (drain, clear, read back), then icudad exits 0. Left out on
+// purpose: the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS), raised by icudad's own bug.
+// A handler for them would have to talk on the upstream from inside a signal handler, the shape audit C1 forbids, on a
+// process whose state is broken; they keep their default action, and the card is left to launchd plus the one-shot
+// clear (phase 1). SIGKILL and SIGSTOP cannot be caught; SIGPIPE is ignored; stop and job-control signals only pause.
+static const int TERM_SIGS[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT};
+static const char *signame(int s) {
+  switch (s) {
+  case SIGHUP: return "SIGHUP";
+  case SIGINT: return "SIGINT";
+  case SIGQUIT: return "SIGQUIT";
+  case SIGTERM: return "SIGTERM";
+  case SIGALRM: return "SIGALRM";
+  case SIGUSR1: return "SIGUSR1";
+  case SIGUSR2: return "SIGUSR2";
+  case SIGXCPU: return "SIGXCPU";
+  case SIGXFSZ: return "SIGXFSZ";
+  case SIGVTALRM: return "SIGVTALRM";
+  case SIGPROF: return "SIGPROF";
+  case SIGEMT: return "SIGEMT";
+  default: return "a signal";
+  }
+}
 
 static void on_signal(int sig) {
   int e = errno;
@@ -197,6 +262,7 @@ static int up_connect(void) {
   g_up_fd = fd;
   g_sess_dma = 0;
   g_sess_replies = 0;
+  g_sess_confirmed = 0;
   return 0;
 }
 
@@ -301,21 +367,26 @@ static void note_request(const tg_req_t *q) {
     say("%s size %llu", q->cmd == CMD_MAP_SYSMEM_FD ? "MAP_SYSMEM_FD" : "MAP_SYSMEM", (unsigned long long)q->arg0);
   }
 }
-static void up_failed(const tg_req_t *q, int rc) {
+static void up_failed(unsigned cmd, int rc) {
   char why[256];
   int st = tg_conn_state(&g_up, why, sizeof(why));
   if (st == TG_CONN_PEER)
-    say("upstream reply to command %u is out of contract (%s): a protocol violation; nothing of it forwarded, the client is dropped", q->cmd, why);
+    say("upstream reply to command %u is out of contract (%s): a protocol violation; nothing of it forwarded, the client is dropped", cmd, why);
   else
-    say("upstream call failed (command %u, rc %d): %s%s%s; the client is dropped", q->cmd, rc, tg_conn_state_name(st), *why ? ": " : "", why);
+    say("upstream call failed (command %u, rc %d): %s%s%s; the client is dropped%s", cmd, rc, tg_conn_state_name(st), *why ? ": " : "", why,
+        st == TG_CONN_LATE && !g_sess_confirmed
+            ? ". This upstream session has had no reply yet: the server is probably serving another process (server.c takes "
+              "one client at a time, server.c:274), and icudad's connection waits in its queue"
+            : "");
 }
-// a request was cut mid-send upstream: keep its payload, which the drain must send again
-static void keep_cut(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
-  tg_progress_t p;
-  if (tg_conn_progress(&g_up, &p) || !p.send_partial || !p.send_payload_left) return;
+// A send was cut, or failed, upstream: keep its payload, which a drain must send again if it is cut (settle checks
+// that against tg_conn_progress; the reply side may hold the receive half now, so progress is not asked here).
+static void keep_cut(const tg_req_t *q, const void *payload, uint64_t pay) {
   free(g_cut);
+  g_cut = NULL;
   g_cut_len = 0;
-  g_cut = malloc(pay ? (size_t)pay : 1);
+  if (!pay) return;
+  g_cut = malloc((size_t)pay);
   if (!g_cut) { say("out of memory keeping a cut request's %llu-byte payload: the drain cannot finish it", (unsigned long long)pay); return; }
   memcpy(g_cut, payload, (size_t)pay);
   g_cut_len = pay;
@@ -329,56 +400,321 @@ static int grow(uint8_t **b, size_t *cap, size_t need) {
   return *b ? 0 : -1;
 }
 
-// One whole, validated request: upstream, and its reply (if any) back to the client. 0, or why the client ends.
-static int forward(int cfd, const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
-  note_request(q);
-  uint64_t dl = tg_deadline_ms(g_up_ms);
-  if (q->cmd == CMD_MMIO_WRITE) {
-    if (!pay) { say("MMIO_WRITE of 0 bytes at %#llx: nothing to send (server.c writes nothing for it)", (unsigned long long)q->arg0); return 0; }
-    uint64_t sent = 0;
-    int rc = tg_mmio_write(&g_up, q->bar, q->arg0, payload, pay, &sent, dl);
-    if (rc == 0) return 0;
-    keep_cut(q, payload, pay);
-    up_failed(q, rc);
-    return R_UPSTREAM;
+// THE PIPELINE, two sides on two threads, as the engine's halves allow (tg_conn.h, "Exclusion"):
+//   the request side (the main thread) reads the client, checks every request, and sends it upstream as soon as it
+//   is whole, without waiting for the replies before it: small ones several to a send (tg_send_batch, at most
+//   TG_BATCH_MAX bytes, all or nothing), a bulk write on its own (tg_mmio_write). It only sends upstream.
+//   the reply side (one thread per client) takes the replies in order (tg_take_reply) and hands them to the client,
+//   with icudad's own answers to commands server.c does not handle in their places. It alone writes to the client.
+// Between them, one FIFO in request order (single producer, single consumer), pushed BEFORE the request is sent, so
+// a reply never comes for an entry the reply side cannot see yet. Bounds, so that neither side can block the other:
+// at most OWED_LIMIT replies, and REPLY_BUDGET bytes of them, in flight upstream (well under the socket buffers, so
+// server.c never blocks writing a reply while icudad is still sending to it); past either, the request side waits
+// for the reply side. Each side waits on a kqueue registered once: on this machine poll() over three descriptors
+// costs about 2 us more per wake-up than one blocking receive, and a kqueue none.
+#define QMAX 1024
+#define OWED_LIMIT 192
+#define REPLY_BUDGET (4u << 20)
+#define OUTBUF (64u << 10)
+#define TICK_MS 20   // the reply side looks at the FIFO at least this often while it is empty
+_Static_assert(OWED_LIMIT + TG_BATCH_N <= TG_OWED_MAX, "the engine's owed queue holds a full pipeline");
+enum { I_UP = 1, I_LOCAL };
+static struct item { uint8_t kind, cmd; uint64_t rlen, cap, budget, deadline; } g_q[QMAX];   // rlen: MMIO_READ's data
+static _Atomic unsigned g_qh, g_qt;                      // the FIFO, [g_qh, g_qt): the reply side moves g_qh
+static _Atomic uint64_t g_up_in, g_up_out, g_bytes_in, g_bytes_out;   // upstream replies pushed / taken, and their budget
+static _Atomic int g_c_end, g_r_end;                     // why each side ended (0: still going; g_r_end -1: done, no fault)
+static int g_ctl[2] = {-1, -1};                          // wakes the reply side
+static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER; // the request side's wait for room
+static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
+// the request side's
+static tg_req_t g_bq[TG_BATCH_N];    // the batch being built: its requests,
+static const void *g_bp[TG_BATCH_N]; // their payloads (in g_bbuf)
+static uint8_t g_bbuf[TG_BATCH_MAX];
+static unsigned g_bn;
+static size_t g_bwire, g_bpay;       // bytes on the wire, bytes of g_bbuf used
+// the reply side's
+static uint8_t g_out[OUTBUF];        // replies for the client, not yet sent
+static size_t g_outn;
+
+static int kq_watch(int fd, int on) {
+  struct kevent ch;
+  EV_SET(&ch, fd, EVFILT_READ, on ? EV_ADD : EV_DELETE, 0, 0, NULL);
+  return kevent(g_kq, &ch, 1, NULL, 0, NULL);
+}
+static void ctl_wake(void) { (void)!write(g_ctl[1], "x", 1); }
+
+// ---- the reply side ----
+static int out_flush(int cfd) {
+  if (!g_outn) return 0;
+  int rc = cl_send(cfd, g_out, g_outn, -1, tg_deadline_ms(g_client_ms));
+  if (rc) g_n_dropped += g_outn;
+  g_outn = 0;
+  return rc ? R_CLIENT_GONE : 0;
+}
+// one reply, header and tail, for the client: into the buffer, or out at once (a descriptor rides on its first byte)
+static int out_reply(int cfd, const tg_resp_t *r, const void *tail, size_t tl, int pass) {
+  if (pass < 0 && sizeof(*r) + tl <= OUTBUF - g_outn) {
+    memcpy(g_out + g_outn, r, sizeof(*r));
+    if (tl) memcpy(g_out + g_outn + sizeof(*r), tail, tl);
+    g_outn += sizeof(*r) + tl;
+    return 0;
   }
-  if (q->cmd == CMD_MAP_SYSMEM_FD) g_sess_dma++;   // counted before the reply: a mapping may exist whatever comes back
-  size_t cap = q->cmd == CMD_MMIO_READ && q->arg1 > TG_MAX_ERRMSG ? (size_t)q->arg1 : TG_MAX_ERRMSG;
-  if (grow(&g_rbuf, &g_rbuf_cap, cap)) { say("out of memory for a %zu-byte reply; nothing sent upstream", cap); return R_INTERNAL; }
+  int rc = out_flush(cfd);
+  if (!rc && pass < 0 && sizeof(*r) + tl <= OUTBUF) return out_reply(cfd, r, tail, tl, -1);
+  uint64_t dl = tg_deadline_ms(g_client_ms);
+  if (rc || cl_send(cfd, r, sizeof(*r), pass, dl) || cl_send(cfd, tail, tl, -1, dl)) { g_n_dropped += sizeof(*r) + tl; return R_CLIENT_GONE; }
+  return 0;
+}
+static void room_made(void) {
+  pthread_mutex_lock(&g_mx);
+  pthread_cond_signal(&g_cv);
+  pthread_mutex_unlock(&g_mx);
+}
+static void consumed(const struct item *it, int signal) {
+  if (it->kind == I_UP) {
+    atomic_fetch_add(&g_up_out, 1);
+    atomic_fetch_add(&g_bytes_out, it->budget);
+  }
+  atomic_store_explicit(&g_qh, atomic_load_explicit(&g_qh, memory_order_relaxed) + 1, memory_order_release);
+  if (signal) room_made();
+}
+// a reply in hand from the upstream, for the client: the session's bookkeeping, then the client's buffer
+static void replied(void) {
+  if (!g_sess_replies++ && g_upsess > 1) say("upstream session %u confirmed: the server answered its first request", g_upsess);
+  g_sess_confirmed = 1;
+}
+// The item at the head of the FIFO, to the client: icudad's own answer, or the next upstream reply, waited for up to
+// its deadline. *took: the bytes the reply took off the upstream socket. 0, or why the client ends.
+static int deliver_one(int cfd, size_t *took) {
+  struct item it = g_q[atomic_load_explicit(&g_qh, memory_order_relaxed) % QMAX];
+  *took = 0;
+  if (it.kind == I_LOCAL) {   // what server.c's `default` sends (server.c:249-252)
+    consumed(&it, 1);
+    tg_resp_t r = {.status = 1, .resp0 = 0, .resp1 = 0};
+    return out_reply(cfd, &r, NULL, 0, -1);
+  }
+  if (grow(&g_rbuf, &g_rbuf_cap, (size_t)it.cap)) { say("out of memory for a %llu-byte reply", (unsigned long long)it.cap); return R_INTERNAL; }
+  tg_req_t q;
   tg_resp_t r;
   size_t tl = 0;
   int pass = -1;
-  int rc = tg_call(&g_up, q, &r, g_rbuf, cap, &tl, q->cmd == CMD_MAP_SYSMEM_FD ? &pass : NULL, dl);
-  if (rc != 0 && rc != 1) { up_failed(q, rc); return R_UPSTREAM; }
-  if (q->cmd == CMD_MAP_SYSMEM_FD)
+  int rc = tg_take_reply(&g_up, &q, &r, g_rbuf, g_rbuf_cap, &tl, &pass, it.deadline);
+  if (rc != 0 && rc != 1) { up_failed(it.cmd, rc); return R_UPSTREAM; }
+  consumed(&it, 1);
+  *took = sizeof(r) + tl;
+  if (q.cmd == CMD_MAP_SYSMEM_FD)
     say("MAP_SYSMEM_FD -> status %u, %llu bytes, index %llu", r.status, (unsigned long long)r.resp0, (unsigned long long)r.resp1);
   int refused = tg_conn_state(&g_up, NULL, 0) == TG_CONN_CLOSED;   // server.c refused the session with this reply
-  if (!refused) g_sess_replies++;
+  if (!refused) replied();
   // the bytes server.c's framing implies; the engine read exactly those (tg_resp_check) into a buffer that holds them
-  uint64_t want = r.status ? r.resp0 : q->cmd == CMD_MMIO_READ ? q->arg1 : 0;
-  if (tl != want) {
+  uint64_t want = r.status ? r.resp0 : q.cmd == CMD_MMIO_READ ? q.arg1 : 0;
+  if (tl != want || q.cmd != it.cmd) {
     if (pass >= 0) close(pass);
-    say("internal: a reply tail of %zu bytes where the framing says %llu; the client is dropped", tl, (unsigned long long)want);
+    say("internal: a reply to cmd %u with a %zu-byte tail where cmd %u and %llu bytes were expected; the client is dropped", q.cmd, tl,
+        it.cmd, (unsigned long long)want);
     return R_INTERNAL;
   }
-  uint64_t cdl = tg_deadline_ms(g_client_ms);
-  int ok = cl_send(cfd, &r, sizeof(r), pass, cdl) == 0 && cl_send(cfd, g_rbuf, tl, -1, cdl) == 0;
+  rc = out_reply(cfd, &r, g_rbuf, tl, pass);
   if (pass >= 0) close(pass);   // the client has its own copy now, or never will
-  if (refused) return R_UPSTREAM;
-  if (!ok) { g_n_dropped += sizeof(r) + tl; return R_CLIENT_GONE; }
+  return refused ? R_UPSTREAM : rc;
+}
+// whether the reply side goes on delivering after the request side ended for reason c
+static int delivers_after(int c) { return c == R_EOF || c == R_CLIENT_ERR || c == R_VIOLATION; }
+
+// The replies already whole in the socket, for the upstream entries at the head of the FIFO, in one receive
+// (tg_take_ready), to the client's buffer. >0 taken, 0 none (the single take handles what is next), or why it ends.
+static uint8_t g_burst[32 << 10];
+static int burst(int cfd) {
+  tg_reply_t out[TG_BATCH_N];
+  unsigned h = atomic_load_explicit(&g_qh, memory_order_relaxed), t = atomic_load_explicit(&g_qt, memory_order_acquire), m = 0;
+  while (h + m != t && m < TG_BATCH_N && g_q[(h + m) % QMAX].kind == I_UP) m++;
+  if (!m) return 0;
+  int n = tg_take_ready(&g_up, out, m, g_burst, sizeof(g_burst));
+  if (n < 0) { up_failed(g_q[h % QMAX].cmd, n); return -R_UPSTREAM; }
+  for (int i = 0; i < n; i++) {
+    const struct item *it = &g_q[(h + (unsigned)i) % QMAX];
+    uint64_t want = out[i].r.status ? out[i].r.resp0 : out[i].q.cmd == CMD_MMIO_READ ? out[i].q.arg1 : 0;
+    if (out[i].q.cmd != it->cmd || out[i].tail_len != want) {
+      say("internal: a reply to cmd %u with a %zu-byte tail where cmd %u and %llu bytes were expected; the client is dropped",
+          out[i].q.cmd, out[i].tail_len, it->cmd, (unsigned long long)want);
+      return -R_INTERNAL;
+    }
+    consumed(it, 0);
+    replied();
+    int rc = out_reply(cfd, &out[i].r, out[i].tail, out[i].tail_len, -1);
+    if (rc) { room_made(); return -rc; }
+  }
+  if (n) room_made();
+  return n;
+}
+
+struct rside { int cfd, kq; };
+// The reply side's loop. Replies already in the socket are taken in a burst (one FIONREAD covers as many as its bytes
+// hold: the next one's header and the data its request asks for; an error's message, which only its header
+// announces, may still be on its way, and the take waits for it, to the deadline) and go to the client in one send.
+static void *reply_side(void *arg) {
+  struct rside *rs = arg;
+  int cfd = rs->cfd, rc = 0;
+  int ready = 0;    // the last wait said the upstream is readable
+  for (;;) {
+    unsigned h = atomic_load_explicit(&g_qh, memory_order_relaxed), t = atomic_load_explicit(&g_qt, memory_order_acquire);
+    int c = atomic_load(&g_c_end);
+    if (g_term && !c) c = R_TERM;
+    if (h == t || (c && !delivers_after(c))) {
+      if ((rc = out_flush(cfd))) break;
+      if (c && (h == t || !delivers_after(c))) break;   // nothing more will come, or nothing more is to be handed on
+      // nothing owed: wait for a new entry (ctl, or the tick) or the upstream stirring, which with nothing owed is a fault
+      struct kevent ev[2];
+      struct timespec ts = {.tv_sec = 0, .tv_nsec = TICK_MS * 1000000L};
+      int n = kevent(rs->kq, NULL, 0, ev, 2, &ts);
+      int up = 0;
+      for (int i = 0; i < n; i++) {
+        if ((int)ev[i].ident == g_ctl[0]) { char b[64]; while (read(g_ctl[0], b, sizeof(b)) > 0) {} }
+        else if ((int)ev[i].ident == g_up_fd) up = 1;
+      }
+      if (up && atomic_load_explicit(&g_qt, memory_order_acquire) == h) {   // an entry is pushed before its request goes
+        say("the upstream %s while nothing was owed; the client is dropped", n > 0 && (ev[0].flags & EV_EOF) ? "ended" : "sent bytes nobody asked for");
+        rc = R_UPSTREAM;
+        break;
+      }
+      ready = up;
+      continue;
+    }
+    const struct item *it = &g_q[h % QMAX];
+    if (it->kind == I_UP) {
+      // readable with one reply owed (a synchronous call): the single take reads it with no peek before it
+      int n = ready && h + 1 == t ? 0 : burst(cfd);
+      if (n < 0) { rc = -n; break; }
+      if (n > 0) { ready = 0; continue; }
+      if (!ready) {
+        // nothing whole in yet: what is in hand goes to the client first, then wait for the socket, the deadline, or the end
+        if ((rc = out_flush(cfd))) break;
+        uint64_t now = tg_now_ns();
+        if (now < it->deadline) {
+          uint64_t ms = (it->deadline - now + 999999u) / 1000000u;
+          if (ms > 600000) ms = 600000;
+          struct timespec ts = {.tv_sec = (time_t)(ms / 1000), .tv_nsec = (long)(ms % 1000) * 1000000L};
+          struct kevent ev[2];
+          int k = kevent(rs->kq, NULL, 0, ev, 2, &ts), up = 0;
+          for (int i = 0; i < k; i++) {
+            if ((int)ev[i].ident == g_ctl[0]) { char b[64]; while (read(g_ctl[0], b, sizeof(b)) > 0) {} }
+            else if ((int)ev[i].ident == g_up_fd) up = 1;
+          }
+          ready = up;
+          if (up || tg_now_ns() < it->deadline) continue;   // readable: the burst first; woken for the end, or early: look again
+        }
+        // the deadline passed: the take below latches LATE
+      }
+      ready = 0;   // readable, but not a burst: one take, which waits for the rest of it to the deadline
+    }
+    size_t took = 0;
+    if ((rc = deliver_one(cfd, &took))) break;
+  }
+  if (rc != R_CLIENT_GONE) { int f = out_flush(cfd); if (!rc) rc = f; }   // replies in hand still go, if it takes them
+  atomic_store(&g_r_end, rc ? rc : -1);
+  pthread_mutex_lock(&g_mx);
+  pthread_cond_signal(&g_cv);
+  pthread_mutex_unlock(&g_mx);
+  (void)!write(g_wake[1], "r", 1);   // the request side may be waiting on the client
+  return NULL;
+}
+
+// ---- the request side ----
+static int batch_flush(void) {
+  if (!g_bn) return 0;
+  unsigned n = g_bn, sent = 0;
+  g_bn = 0;
+  g_bwire = g_bpay = 0;
+  int rc = tg_send_batch(&g_up, g_bq, g_bp, n, &sent, tg_deadline_ms(g_up_ms));
+  if (rc == 0) return 0;
+  if (rc != TG_E_DEAD) { say("internal: a batch of %u requests refused by the engine (rc %d); nothing of it sent", n, rc); return R_INTERNAL; }
+  const tg_req_t *q = &g_bq[sent < n ? sent : n - 1];
+  if (sent < n) keep_cut(q, g_bp[sent], q->cmd == CMD_MMIO_WRITE ? q->arg1 : 0);
+  up_failed(q->cmd, rc);
+  return R_UPSTREAM;
+}
+// wait until the pipeline has room for one more entry of `budget` reply bytes (0: a local answer); 0, or why not
+static int room(uint64_t budget) {
+  for (;;) {
+    int r = atomic_load(&g_r_end);
+    if (r) return r > 0 ? r : R_INTERNAL;
+    if (g_term) return R_TERM;
+    uint64_t up = atomic_load(&g_up_in) - atomic_load(&g_up_out), bytes = atomic_load(&g_bytes_in) - atomic_load(&g_bytes_out);
+    unsigned used = atomic_load(&g_qt) - atomic_load(&g_qh);
+    if (used < QMAX && (!budget || up == 0 || (up < OWED_LIMIT && bytes + budget <= REPLY_BUDGET))) return 0;
+    int rc = batch_flush();   // what waits in the batch is what the reply side is waiting for
+    if (rc) return rc;
+    struct timespec ts;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    ts.tv_sec = tv.tv_sec;
+    ts.tv_nsec = (long)tv.tv_usec * 1000L + 10000000L;   // 10 ms: a lost wake-up costs no more than that
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&g_mx);
+    pthread_cond_timedwait(&g_cv, &g_mx, &ts);
+    pthread_mutex_unlock(&g_mx);
+  }
+}
+static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint64_t budget) {
+  unsigned t = atomic_load_explicit(&g_qt, memory_order_relaxed);
+  g_q[t % QMAX] = (struct item){.kind = kind, .cmd = cmd, .rlen = rlen, .cap = cap, .budget = budget, .deadline = tg_deadline_ms(g_up_ms)};
+  if (kind == I_UP) {
+    atomic_fetch_add(&g_up_in, 1);
+    atomic_fetch_add(&g_bytes_in, budget);
+  }
+  atomic_store_explicit(&g_qt, t + 1, memory_order_release);
+}
+
+// One whole, validated request: into the batch (or, a bulk write, upstream on its own), and its place in the FIFO.
+static int dispatch(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
+  int rc;
+  note_request(q);
+  uint64_t wire = sizeof(tg_req_t) + pay;
+  if (wire > TG_BATCH_MAX) {   // a bulk write, after everything before it
+    if ((rc = batch_flush())) return rc;
+    uint64_t sent = 0;
+    rc = tg_mmio_write(&g_up, q->bar, q->arg0, payload, pay, &sent, tg_deadline_ms(g_up_ms));
+    if (rc == 0) return 0;
+    keep_cut(q, payload, pay);
+    up_failed(q->cmd, rc);
+    return R_UPSTREAM;
+  }
+  uint64_t cap = 0, budget = 0;
+  if (tg_req_answered(q->cmd)) {
+    cap = q->cmd == CMD_MMIO_READ && q->arg1 > TG_MAX_ERRMSG ? q->arg1 : TG_MAX_ERRMSG;
+    budget = sizeof(tg_resp_t) + cap;
+    if (q->cmd == CMD_MAP_SYSMEM_FD) g_sess_dma++;   // counted before the reply: a mapping may exist whatever comes back
+  }
+  if ((rc = room(budget))) return rc;
+  if (g_bn == TG_BATCH_N || g_bwire + wire > TG_BATCH_MAX) {
+    if ((rc = batch_flush())) return rc;
+  }
+  g_bq[g_bn] = *q;
+  g_bp[g_bn] = NULL;
+  if (pay) {
+    memcpy(g_bbuf + g_bpay, payload, (size_t)pay);
+    g_bp[g_bn] = g_bbuf + g_bpay;
+    g_bpay += (size_t)pay;
+  }
+  g_bn++;
+  g_bwire += (size_t)wire;
+  if (budget) q_push(I_UP, q->cmd, q->cmd == CMD_MMIO_READ ? q->arg1 : 0, cap, budget);   // before the send
   return 0;
 }
 
 // A command server.c does not handle gets what server.c would give it (status 1, resp0 0, server.c:249-252), from
-// icudad. Everything before it was answered already. No payload is consumed: what follows is the next request.
-static int answer_unknown(int cfd, const tg_req_t *q) {
+// icudad, in its place in the reply stream. No payload is consumed: what follows is the next request.
+static int answer_unknown(const tg_req_t *q) {
   g_n_unknown++;
   say("command %u is not one server.c handles; answered status 1 here, nothing forwarded", q->cmd);
-  tg_resp_t r = {.status = 1, .resp0 = 0, .resp1 = 0};
-  return cl_send(cfd, &r, sizeof(r), -1, tg_deadline_ms(g_client_ms)) ? R_CLIENT_GONE : 0;
+  int rc = room(0);
+  if (rc) return rc;
+  q_push(I_LOCAL, q->cmd, 0, 0, 0);
+  ctl_wake();
+  return 0;
 }
 
-// An upstream that is readable while nothing is owed: end of file or bytes nobody asked for. tg_conn_drain with
+// An upstream that is readable while no client is served: end of file or bytes nobody asked for. tg_conn_drain with
 // nothing owed looks (one MSG_PEEK, nothing consumed, nothing sent) and latches. 0 nothing there, 1 latched.
 static int up_probe(void) { return tg_conn_drain(&g_up, NULL, 0, tg_deadline_ms(200)) != 0; }
 
@@ -394,18 +730,52 @@ static int serve_client(int cfd) {
   uint64_t pay = 0;     // its payload length (<= TG_MAX_PAYLOAD)
   uint64_t plen = 0;    // payload bytes held in g_msg
   int rc = 0;
+  atomic_store(&g_qh, 0);
+  atomic_store(&g_qt, 0);
+  atomic_store(&g_up_in, 0);
+  atomic_store(&g_up_out, 0);
+  atomic_store(&g_bytes_in, 0);
+  atomic_store(&g_bytes_out, 0);
+  atomic_store(&g_c_end, 0);
+  atomic_store(&g_r_end, 0);
+  g_bn = 0;
+  g_bwire = g_bpay = g_outn = 0;
+  { char b[64]; while (read(g_ctl[0], b, sizeof(b)) > 0) {} }
+  struct rside rs = {.cfd = cfd, .kq = kqueue()};
+  struct kevent ch[2];
+  EV_SET(&ch[0], g_up_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+  EV_SET(&ch[1], g_ctl[0], EVFILT_READ, EV_ADD, 0, 0, NULL);
+  if (rs.kq < 0 || kevent(rs.kq, ch, 2, NULL, 0, NULL) || kq_watch(cfd, 1)) {
+    say("kqueue: %s; dropping the client", strerror(errno));
+    if (rs.kq >= 0) close(rs.kq);
+    return R_INTERNAL;
+  }
+  // the reply side gets no signal: they all come to this thread (the mask is inherited, then restored here)
+  sigset_t all, old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_BLOCK, &all, &old);
+  pthread_t rt;
+  int made = pthread_create(&rt, NULL, reply_side, &rs);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  if (made) { say("pthread_create: %s; dropping the client", strerror(made)); close(rs.kq); return R_INTERNAL; }
   for (;;) {
     if (g_term) { rc = R_TERM; break; }
-    struct pollfd pf[3] = {{.fd = cfd, .events = POLLIN}, {.fd = g_wake[0], .events = POLLIN}, {.fd = g_up_fd, .events = POLLIN}};
-    int pn = poll(pf, 3, -1);
-    if (pn < 0) { if (errno == EINTR) continue; say("poll: %s", strerror(errno)); rc = R_INTERNAL; break; }
-    if (pf[1].revents) { wake_clear(); continue; }
-    if (pf[2].revents && up_probe()) { rc = R_UPSTREAM; break; }
+    int r = atomic_load(&g_r_end);
+    if (r) { rc = r > 0 ? r : R_INTERNAL; break; }
+    struct pollfd pf[2] = {{.fd = cfd, .events = POLLIN}, {.fd = g_wake[0], .events = POLLIN}};
+    struct kevent ev[2];
+    int n = kevent(g_kq, NULL, 0, ev, 2, NULL);
+    if (n < 0) { if (errno == EINTR) continue; say("kevent: %s", strerror(errno)); rc = R_INTERNAL; break; }
+    for (int i = 0; i < n; i++) {
+      if ((int)ev[i].ident == pf[0].fd) pf[0].revents = POLLIN;
+      if ((int)ev[i].ident == pf[1].fd) pf[1].revents = POLLIN;
+    }
+    if (pf[1].revents) wake_clear();
     if (!pf[0].revents) continue;
-    ssize_t n = recv(cfd, buf, sizeof(buf), 0);
-    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-    if (n <= 0) { rc = n == 0 ? R_EOF : R_CLIENT_ERR; break; }
-    for (uint8_t *p = buf, *end = buf + n; p < end && !rc;) {
+    ssize_t k = recv(cfd, buf, sizeof(buf), 0);
+    if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+    if (k <= 0) { rc = k == 0 ? R_EOF : R_CLIENT_ERR; break; }
+    for (uint8_t *p = buf, *end = buf + k; p < end && !rc;) {
       if (g_term) { rc = R_TERM; break; }
       if (!checked) {
         size_t take = sizeof(hdr) - hlen < (size_t)(end - p) ? sizeof(hdr) - hlen : (size_t)(end - p);
@@ -431,7 +801,7 @@ static int serve_client(int cfd) {
           break;
         }
         hlen = 0;
-        if (v == TG_UNKNOWN) { rc = answer_unknown(cfd, &q); continue; }
+        if (v == TG_UNKNOWN) { rc = answer_unknown(&q); continue; }
         checked = 1;
         plen = 0;
       }
@@ -439,7 +809,7 @@ static int serve_client(int cfd) {
       size_t avail = (size_t)(end - p);
       if (plen == 0 && avail >= pay) {   // whole in this read: straight from it
         checked = 0;
-        rc = forward(cfd, &q, p, pay);
+        rc = dispatch(&q, p, pay);
         p += pay;
         continue;
       }
@@ -448,8 +818,9 @@ static int serve_client(int cfd) {
       memcpy(g_msg + plen, p, take);
       plen += take;
       p += take;
-      if (plen == pay) { checked = 0; rc = forward(cfd, &q, g_msg, pay); }
+      if (plen == pay) { checked = 0; rc = dispatch(&q, g_msg, pay); }
     }
+    if (!rc) rc = batch_flush();   // a batch never outlives the read its payloads came from
     if (rc) break;
   }
   if ((hlen || checked) && (rc == R_EOF || rc == R_CLIENT_ERR || rc == R_TERM)) {
@@ -457,18 +828,39 @@ static int serve_client(int cfd) {
     say("client cut a message after %llu of %llu bytes; dropped, nothing of it was forwarded",
         (unsigned long long)(checked ? sizeof(hdr) + plen : hlen), (unsigned long long)(checked ? sizeof(hdr) + pay : sizeof(hdr)));
   }
+  // the whole requests before a client's end go upstream, as one at a time they would have; the reply side then hands
+  // on what is owed while the client takes it (one that only shut its sending side still reads), and stops
+  if (delivers_after(rc)) {
+    int f = batch_flush();
+    if (f) rc = f;
+  }
+  atomic_store(&g_c_end, rc);
+  ctl_wake();
+  pthread_join(rt, NULL);
+  close(rs.kq);
+  int r = atomic_load(&g_r_end);
+  if (r == R_UPSTREAM || r == R_INTERNAL) rc = r;   // an upstream fault seen after the client's end still decides
+  else if (r == R_CLIENT_GONE && delivers_after(rc) && atomic_load(&g_qt) != atomic_load(&g_qh))
+    say("client %u: the replies owed to it after its %s were not delivered (it is gone); the drain drops them", g_session, reason_name(rc));
   return rc;
 }
 
 // ---- the teardown: drain, clear, verify ----
 
+// After a signal while WEDGED every attempt is short, so that a stop has a real chance to finish inside launchd's
+// ExitTimeOut (default 20 s; see the header): the next attempt at once, then one every TERM_RETRY_MS, each drain and
+// each clear call capped.
+#define TERM_RETRY_MS 250
+#define TERM_DRAIN_MS 2000
+#define TERM_CLEAR_MS 1000
+static uint64_t capped(uint64_t ms, uint64_t cap) { return g_term && g_wedged && ms > cap ? cap : ms; }
 static int rescue(uint8_t cmd, uint64_t val, uint64_t *out, double *ms) {
   tg_req_t q = {.cmd = cmd, .dev_id = 0, .bar = 0, .arg0 = TG_PCI_COMMAND, .arg1 = 2, .arg2 = val};
   tg_resp_t r;
   uint64_t t0 = tg_now_ns();
-  int rc = tg_rescue_call(&g_up, &q, &r, tg_deadline_ms(g_clear_ms));
+  int rc = tg_rescue_call(&g_up, &q, &r, tg_deadline_ms(capped(g_clear_ms, TERM_CLEAR_MS)));
   *ms = ms_since(t0);
-  if ((rc == 0 || rc == 1) && tg_conn_state(&g_up, NULL, 0) != TG_CONN_CLOSED) g_sess_replies++;
+  if ((rc == 0 || rc == 1) && tg_conn_state(&g_up, NULL, 0) != TG_CONN_CLOSED) { g_sess_replies++; g_sess_confirmed = 1; }
   if (out) *out = r.resp0;
   return rc;
 }
@@ -484,8 +876,8 @@ static int rescue_failed(const char *step, int rc, double ms, char *why, size_t 
   say("clear: %s", why);
   return -1;
 }
-// THE CLEAR. 0 when PCI_COMMAND was read back with bit 2 clear. verify_only: read it, write nothing (--readonly).
-static int clear_bm(int verify_only, char *why, size_t n, int *retry) {
+// THE CLEAR. 0 when PCI_COMMAND was read back with bit 2 clear.
+static int clear_bm(char *why, size_t n, int *retry) {
   uint64_t before = 0, after = 0;
   double m1, m2 = 0, m3;
   int rc = rescue(CMD_CFG_READ, 0, &before, &m1);
@@ -495,16 +887,6 @@ static int clear_bm(int verify_only, char *why, size_t n, int *retry) {
     say("clear: %s", why);
     *retry = 1;
     return -1;
-  }
-  if (verify_only) {
-    if (before & TG_PCI_COMMAND_MASTER) {
-      snprintf(why, n, "readonly: PCI_COMMAND reads 0x%04llx, bit 2 set, and this mode never writes", (unsigned long long)before);
-      say("clear: %s", why);
-      *retry = 1;
-      return -1;
-    }
-    say("clear: readonly: PCI_COMMAND read 0x%04llx (%.1f ms): bus master off, nothing written", (unsigned long long)before, m1);
-    return 0;
   }
   uint64_t w = before & ~(uint64_t)TG_PCI_COMMAND_MASTER;   // unconditional: written whatever bit 2 reads
   rc = rescue(CMD_CFG_WRITE, w, NULL, &m2);
@@ -522,8 +904,8 @@ static int clear_bm(int verify_only, char *why, size_t n, int *retry) {
       (unsigned long long)before, m1, (unsigned long long)w, m2, (unsigned long long)after, m3);
   return 0;
 }
-// One attempt at (b) and (c). 0 done: drained, and cleared and read back (unless --readonly with an intact stream,
-// whose teardown is the drain alone). -1: *why says what failed, *retry whether the stream allows another attempt.
+// One attempt at (b) and (c). 0 done: drained, and cleared and read back (--readonly: drained; its teardown is the
+// drain alone, latched or not, WEDGED or not: it never writes, and no DMA can be mapped on its session). -1: *why says what failed, *retry whether the stream allows another attempt.
 static int settle(char *why, size_t n, int *retry) {
   tg_progress_t p;
   *retry = 1;
@@ -556,7 +938,7 @@ static int settle(char *why, size_t n, int *retry) {
           (unsigned long long)p.send_left, (unsigned long long)(sizeof(tg_req_t) + (p.send_req.cmd == CMD_MMIO_WRITE ? p.send_req.arg1 : 0)), p.owed);
     else
       say("drain: %u replies owed%s", p.owed, p.recv_have ? ", one partly read" : "");
-    int rc = tg_conn_drain(&g_up, pl, pln, tg_deadline_ms(g_drain_ms));
+    int rc = tg_conn_drain(&g_up, pl, pln, tg_deadline_ms(capped(g_drain_ms, TERM_DRAIN_MS)));
     if (rc) {
       char cause[256];
       int st = tg_conn_state(&g_up, cause, sizeof(cause));
@@ -583,15 +965,14 @@ static int settle(char *why, size_t n, int *retry) {
     }
     say("drain: nothing owed, nothing partly sent");
   }
-  int latched = tg_conn_state(&g_up, NULL, 0) != TG_CONN_OK;
-  if (g_readonly && !g_wedged && !latched) { say("clear: readonly: none (it would be a write)"); return 0; }
-  return clear_bm(g_readonly, why, n, retry);
+  if (g_readonly) { say("clear: readonly: none (it would be a write; no DMA can be mapped in this mode)"); return 0; }
+  return clear_bm(why, n, retry);
 }
 
 static void finish_term(void) __attribute__((noreturn));
 static void finish_term(void) {
   say("%s: %s; closing the upstream and exiting 0", signame(g_term),
-      g_readonly ? "readonly: nothing was written, no DMA was mapped" : "bus master off and read back");
+      g_readonly ? "readonly: nothing was written, no DMA can be mapped, so closing is safe" : "bus master off and read back");
   if (g_listen_path) unlink(g_listen_path);
   close(g_up_fd);
   exit(0);
@@ -620,7 +1001,8 @@ static void after_clear(void) {
       if (delay < 500) delay *= 2;
     }
     g_upsess++;
-    say("upstream session %u connected in %.1f ms", g_upsess, ms_since(t0));
+    say("upstream session %u: connect() returned in %.1f ms, queued, unconfirmed: server.c serves one client at a time "
+        "(server.c:274) and another process may be ahead of icudad; confirmed at the server's first reply", g_upsess, ms_since(t0));
   } else if (st != TG_CONN_OK) {
     say("upstream was latched %s (%s); drained, cleared and read back in step, no DMA mapped: re-wrapping the same connection",
         tg_conn_state_name(st), why);
@@ -628,15 +1010,19 @@ static void after_clear(void) {
   }
 }
 
-// Wait ms, refusing every client that connects, and noting signals (which do not end the wait: see WEDGED).
+// Wait ms, refusing every client that connects. The first signal ends the wait at once (the next attempt comes now;
+// see TERM_RETRY_MS); it does not end icudad, except in --readonly, which maps no DMA, so closing is safe there.
 static void wedged_wait(uint64_t ms) {
   uint64_t deadline = tg_deadline_ms(ms);
   static int told;
   for (;;) {
     if (g_term && !told) {
       told = 1;
+      if (g_readonly) finish_term();
       say("WEDGED: %s received, not exiting: exiting would close the upstream with bus mastering possibly on (the dext bug). "
-          "icudad exits by itself once a retry reads bit 2 back clear; SIGKILL leaves the card to the one-shot clear", signame(g_term));
+          "Retrying now, then every %d ms, each drain and clear call capped (%d / %d ms); icudad exits by itself once a retry "
+          "reads bit 2 back clear. SIGKILL leaves the card to the one-shot clear", signame(g_term), TERM_RETRY_MS, TERM_DRAIN_MS, TERM_CLEAR_MS);
+      return;
     }
     uint64_t now = tg_now_ns();
     if (now >= deadline) return;
@@ -666,6 +1052,7 @@ static void wedged(const char *why, int retry) {
       delay = delay * 2 > g_retry_max_ms ? g_retry_max_ms : delay * 2;
       continue;
     }
+    if (g_term && delay > TERM_RETRY_MS) delay = TERM_RETRY_MS;
     say("WEDGED: attempt %u in %llu ms", attempt, (unsigned long long)delay);
     wedged_wait(delay);
     char w[512];
@@ -676,7 +1063,7 @@ static void wedged(const char *why, int retry) {
       return;
     }
     say("WEDGED: attempt %u failed: %s", attempt, w);
-    delay = delay * 2 > g_retry_max_ms ? g_retry_max_ms : delay * 2;
+    delay = g_term ? TERM_RETRY_MS : delay * 2 > g_retry_max_ms ? g_retry_max_ms : delay * 2;
   }
 }
 
@@ -740,18 +1127,20 @@ int main(int argc, char **argv) {
   }
   g_upath = upath;
   signal(SIGPIPE, SIG_IGN);   // never die of it; every socket also has SO_NOSIGPIPE
-  if (pipe(g_wake)) { say("pipe: %s", strerror(errno)); return 1; }
+  if (pipe(g_wake) || pipe(g_ctl)) { say("pipe: %s", strerror(errno)); return 1; }
   for (int k = 0; k < 2; k++) {
     fcntl(g_wake[k], F_SETFL, fcntl(g_wake[k], F_GETFL) | O_NONBLOCK);
     fcntl(g_wake[k], F_SETFD, FD_CLOEXEC);
+    fcntl(g_ctl[k], F_SETFL, fcntl(g_ctl[k], F_GETFL) | O_NONBLOCK);
+    fcntl(g_ctl[k], F_SETFD, FD_CLOEXEC);
   }
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
   sa.sa_handler = on_signal;   // no SA_RESTART: a wait wakes and looks at the flag; the engine retries EINTR itself
   sigemptyset(&sa.sa_mask);
-  sigaction(SIGTERM, &sa, NULL);
-  sigaction(SIGINT, &sa, NULL);
+  for (size_t k = 0; k < sizeof(TERM_SIGS) / sizeof(TERM_SIGS[0]); k++) sigaction(TERM_SIGS[k], &sa, NULL);
   if (g_real_ok) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
+  if ((g_kq = kqueue()) < 0 || fcntl(g_kq, F_SETFD, FD_CLOEXEC) || kq_watch(g_wake[0], 1)) { say("kqueue: %s", strerror(errno)); return 1; }
   if (up_connect()) return 1;
   // nothing has been sent on the upstream yet if listening fails: a session that carried no request has nothing to clear
   if ((g_lis = tg_listen(lpath, 16)) < 0) return 1;

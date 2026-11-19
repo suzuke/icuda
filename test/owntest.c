@@ -474,6 +474,168 @@ static void c_sigpipe(void) {   // SIGPIPE never kills it, sent or caused (a cli
   stop();
 }
 
+// Every catchable signal whose default action ends the process takes SIGTERM's path. The client turned bus mastering
+// on itself (CFG_WRITE 0x4/2 = 0x6) and stays connected: the exit must clear it before the upstream closes.
+static void term_with_client(int sig) {
+  if (start(NULL, NULL, NULL)) return;
+  int fd = client();
+  tg_resp_t r;
+  CHECK(fd >= 0 && tgc_rpc(fd, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, 0x6, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 &&
+        wait_log(g_mlog, "PCI_COMMAND=0x0006 after CFG_WRITE", 1000), "the client turned bus mastering on (PCI_COMMAND %#x)", mock_cmd());
+  usleep(50000);
+  kill(g_ip.pid, sig);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 3000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0, "signal %d: icudad exits 0 (status %#x)", sig, st);
+  char x;
+  CHECK(fd >= 0 && recv(fd, &x, 1, 0) == 0, "the client sees end of file");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_mlog, "mock: client disconnected", 2000), "the upstream closed");
+  int cleared = line_of(g_mlog, "PCI_COMMAND=0x0002 after CFG_WRITE", 0), ended = line_of(g_mlog, "mock: client disconnected", 0);
+  CHECK(cleared >= 0 && cleared < ended && !tgc_log_has(g_mlog, "BUS MASTER ON"), "bus master off before the upstream closed (lines %d, %d)", cleared, ended);
+  stop();
+}
+#define SIGCASE(S) static void c_sig_##S(void) { term_with_client(S); }
+SIGCASE(SIGHUP) SIGCASE(SIGQUIT) SIGCASE(SIGALRM) SIGCASE(SIGUSR1) SIGCASE(SIGUSR2) SIGCASE(SIGXCPU) SIGCASE(SIGXFSZ)
+SIGCASE(SIGVTALRM) SIGCASE(SIGPROF) SIGCASE(SIGEMT)
+// the client-turned-on case for SIGTERM and SIGINT too (c_sigterm covers the bus mastering Start_Impl left on)
+SIGCASE(SIGTERM) SIGCASE(SIGINT)
+
+// SIGHUP while WEDGED: no exit until a retry reads bit 2 back clear, then exit 0
+static void c_hup_wedged(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=1500", NULL}, (const char *[]){WEDGE_FAST, NULL}, NULL)) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  tg_resp_t r;
+  CHECK(tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "the stalled request drops the client");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "WEDGED", 1500), "WEDGED while the reply is owed");
+  kill(g_ip.pid, SIGHUP);
+  usleep(100000);
+  CHECK(alive(&g_ip) && !mock_session_ended(), "SIGHUP while WEDGED: icudad stays, the upstream stays open");
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 5000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0, "exits 0 once the clear lands (status %#x)", st);
+  CHECK(wait_log(g_mlog, "mock: client disconnected", 2000) && !tgc_log_has(g_mlog, "BUS MASTER ON") && mock_cmd() == 0x2,
+        "bus master off before the upstream closed (PCI_COMMAND %#x)", mock_cmd());
+  stop();
+}
+// SIGTERM while WEDGED in a long backoff: the next attempt comes at once and the rest are short, so a stop ends
+// within launchd's ExitTimeOut once the server answers again, not at the end of the backoff
+static void c_term_wedged_backoff(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=2000", NULL},
+            (const char *[]){WEDGE_FAST, "ICUDAD_RETRY_MS=60000", "ICUDAD_RETRY_MAX_MS=60000", NULL}, NULL)) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  tg_resp_t r;
+  CHECK(tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "the stalled request drops the client");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "WEDGED: attempt 1 in 60000 ms", 2000), "WEDGED, the first retry a minute away");
+  uint64_t t0 = tgc_now_ns();
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 5000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0, "SIGTERM: exits 0 within seconds, not after the backoff (status %#x, %llu ms)",
+        st, (unsigned long long)ms_since(t0));
+  CHECK(wait_log(g_mlog, "mock: client disconnected", 2000) && !tgc_log_has(g_mlog, "BUS MASTER ON") && mock_cmd() == 0x2,
+        "bus master off before the upstream closed (PCI_COMMAND %#x)", mock_cmd());
+  stop();
+}
+
+// ===================== the pipeline =====================
+
+// requests sent back to back, none waiting for its reply, an unknown command among them: every reply in order, right
+static void c_pipe_order(void) {
+  if (start(NULL, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  enum { ROUNDS = 40 };
+  for (uint32_t i = 0; ok && i < ROUNDS; i++) {
+    uint32_t a = 0xa0000000u + i, b = 0xb0000000u + i;
+    ok = !tgc_post(fd, CMD_MMIO_WRITE, 1, 0x1000 + 8 * i, &a, 4) && !tgc_send_req(fd, CMD_MMIO_READ, 1, 0x1000 + 8 * i, 4, 0) &&
+         !tgc_send_req(fd, 200, 0, 0, 0, 0) && !tgc_send_req(fd, CMD_CFG_READ, 0, 0, 4, 0) &&
+         !tgc_post(fd, CMD_MMIO_WRITE, 1, 0x4000 + 8 * i, &b, 4) && !tgc_send_req(fd, CMD_MMIO_READ, 1, 0x4000 + 8 * i, 4, 0) &&
+         !tgc_send_req(fd, CMD_MMIO_READ, 1, 0x1000 + 8 * i, 4, 0) && !tgc_send_req(fd, 8, 0, 0, 0, 0);
+  }
+  CHECK(ok, "%d rounds of eight requests sent, no reply read", ROUNDS);
+  int bad = 0;
+  for (uint32_t i = 0; ok && i < ROUNDS; i++) {
+    tg_resp_t r;
+    uint32_t v = 0;
+    char m[256];
+    size_t tl = 0;
+    bad += tgc_take(fd, CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0 || v != 0xa0000000u + i;
+    bad += tgc_take(fd, 200, 0, &r, m, sizeof(m), &tl) != 1 || tl || r.resp0;   // server.c: status 1, nothing more
+    bad += tgc_take(fd, CMD_CFG_READ, 4, &r, NULL, 0, &tl) != 0 || r.resp0 != ID;
+    bad += tgc_take(fd, CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0 || v != 0xb0000000u + i;
+    bad += tgc_take(fd, CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0 || v != 0xa0000000u + i;
+    bad += tgc_take(fd, 8, 0, &r, m, sizeof(m), &tl) != 1 || tl || r.resp0;
+  }
+  CHECK(ok && !bad, "every reply in order with its own value (%d wrong)", bad);
+  if (fd >= 0) close(fd);
+  stop();
+}
+// a client that sends many reads and leaves at once: none of its replies may reach the next client
+static void c_pipe_eof_next(void) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
+  int a = client();
+  int ok = a >= 0;
+  for (int i = 0; ok && i < 64; i++) ok = !tgc_send_req(a, CMD_MMIO_READ, 1, (uint64_t)i << 16, 32 << 10, 0);
+  CHECK(ok, "client 1: 64 reads of 32 KB sent");
+  if (a >= 0) close(a);
+  int b = client();
+  ok = b >= 0;
+  for (uint32_t i = 0; ok && i < 16; i++) { uint32_t v = 0xc0000000u + i; ok = !tgc_post(b, CMD_MMIO_WRITE, 1, 0x8000 + 8 * i, &v, 4); }
+  for (uint32_t i = 0; ok && i < 16; i++) ok = !tgc_send_req(b, CMD_MMIO_READ, 1, 0x8000 + 8 * i, 4, 0);
+  int bad = 0;
+  for (uint32_t i = 0; ok && i < 16; i++) {
+    tg_resp_t r;
+    uint32_t v = 0;
+    size_t tl = 0;
+    bad += tgc_take(b, CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0 || tl != 4 || v != 0xc0000000u + i;
+  }
+  struct timeval tv = {.tv_sec = 0, .tv_usec = 300000};
+  if (b >= 0) setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  char x;
+  ssize_t extra = b >= 0 ? recv(b, &x, 1, 0) : 0;
+  CHECK(ok && !bad && extra < 0, "client 2 gets its own 16 replies and nothing more (%d wrong, extra %zd)", bad, extra);
+  if (b >= 0) close(b);
+  CHECK(tgc_log_has(g_ilog, "bus master off"), "the clear between them landed");
+  stop();
+}
+// a half-close with replies owed: every one of them still reaches the client
+static void c_pipe_half_close(void) {
+  if (start(NULL, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (uint32_t i = 0; ok && i < 32; i++) { uint32_t v = 0xd0000000u + i; ok = !tgc_post(fd, CMD_MMIO_WRITE, 1, 0x9000 + 8 * i, &v, 4); }
+  for (uint32_t i = 0; ok && i < 32; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, 0x9000 + 8 * i, 4, 0);
+  if (ok) shutdown(fd, SHUT_WR);
+  int bad = 0;
+  for (uint32_t i = 0; ok && i < 32; i++) {
+    tg_resp_t r;
+    uint32_t v = 0;
+    size_t tl = 0;
+    bad += tgc_take(fd, CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0 || v != 0xd0000000u + i;
+  }
+  char x;
+  CHECK(ok && !bad && recv(fd, &x, 1, 0) == 0, "all 32 replies after the half-close, then end of file (%d wrong)", bad);
+  if (fd >= 0) close(fd);
+  stop();
+}
+// a client leaves with a lot owed: the drain reads all of it before the clear, whose replies are then its own
+static void c_pipe_drain_clear(void) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = cfg_read0(fd);
+  for (int i = 0; ok && i < 96; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 17, 128 << 10, 0);
+  CHECK(ok, "96 reads of 128 KB sent, none taken");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "accepting the next client", 5000), "teardown done");
+  int drained = line_of(g_ilog, "drain: ", 0), clear = line_of(g_ilog, "clear: PCI_COMMAND read", 0);
+  CHECK(drained >= 0 && clear > drained && tgc_log_has(g_ilog, "every owed reply read and dropped"), "the owed replies drained before the clear (lines %d, %d)", drained, clear);
+  CHECK(wait_bm_off(500), "bus master off (PCI_COMMAND %#x)", mock_cmd());
+  CHECK(served_now(), "the next client is served");
+  stop();
+}
+
 // ===================== what a persistent session accumulates =====================
 
 static int map_many(int n) {   // n MAP_SYSMEM_FDs of 16 KB on one client; how many succeeded
@@ -563,6 +725,63 @@ static void c_readonly(void) {   // the read-only mode never writes, not even th
   stop();
 }
 
+// --readonly with a latched stream (a reply stalled past the deadline, then drained): no clear is asked for (it would
+// be a write, and no DMA can be mapped in this mode), so it re-wraps and serves on; a stop still exits 0
+static void c_readonly_latched(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=1500", NULL}, (const char *[]){"ICUDAD_UP_TIMEOUT_MS=500", NULL}, "--readonly")) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  tg_resp_t r;
+  CHECK(tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "the stalled request drops the client");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "re-wrapping the same connection", 5000), "drained and re-wrapped");
+  CHECK(served_now(), "the next client is served");
+  CHECK(!tgc_log_has(g_mlog, "mock: req cmd=4 "), "no CFG_WRITE ever reached the mock");
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 3000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0, "SIGTERM: exits 0 (status %#x)", st);
+  stop();
+}
+// --readonly WEDGED (a reply that never comes): a stop exits 0, as an unwedged --readonly does
+static void c_readonly_wedged_term(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=0", NULL}, (const char *[]){WEDGE_FAST, NULL}, "--readonly")) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  tg_resp_t r;
+  CHECK(tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "the stalled request drops the client");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "WEDGED: attempt", 3000), "WEDGED, retrying the drain");
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 3000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0, "SIGTERM: exits 0 (status %#x)", st);
+  CHECK(!tgc_log_has(g_mlog, "mock: req cmd=4 "), "no CFG_WRITE ever reached the mock");
+  stop();
+}
+
+// After a recycle, another process is ahead of icudad in the server's queue (server.c serves one client at a time):
+// the new session is logged as queued and unconfirmed, a client timed out on it is told why, and once the other
+// process leaves, icudad's session is served and recovers
+static void c_recycle_queued(void) {
+  if (start(NULL, (const char *[]){"ICUDAD_UP_TIMEOUT_MS=500", NULL}, NULL)) return;
+  int fd = client(), sfd = -1;
+  tg_resp_t r;
+  CHECK(fd >= 0 && tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 14, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) == 0 && sfd >= 0, "a DMA buffer mapped");
+  if (sfd >= 0) close(sfd);
+  int other = tgc_connect_wait(g_sock, 2000);   // another process, queued behind icudad's session
+  CHECK(other >= 0, "another process connected to the server");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "queued, unconfirmed", 3000), "the new session is logged as queued and unconfirmed");
+  CHECK(!tgc_log_has(g_ilog, "connected in"), "and not as connected");
+  int c = client();
+  CHECK(c >= 0 && tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "a client on it times out");
+  if (c >= 0) close(c);
+  CHECK(wait_log(g_ilog, "probably serving another process", 1000), "the log says the server is probably serving another process");
+  if (other >= 0) close(other);
+  CHECK(wait_log(g_ilog, "re-wrapping the same connection", 6000), "icudad's session is served once the other leaves, and recovers");
+  CHECK(served_now(), "the next client is served");
+  stop();
+}
+
 // ===================== the run =====================
 
 enum { RED, GREEN };
@@ -588,6 +807,27 @@ static const tcase_t CASES[] = {
   {"refused_after_write", c_refused_after_write, RED, "the `first` logging note"},
   {"refusal_after_rewrap", c_refusal_after_rewrap, RED, "only a dead peer may end icudad"},
   {"readonly", c_readonly, GREEN, "phase 0's --readonly never writes either"},
+  {"readonly_latched", c_readonly_latched, RED, "--readonly with a latched, drained stream"},
+  {"readonly_wedged_term", c_readonly_wedged_term, RED, "SIGTERM of a WEDGED --readonly"},
+  {"sig_hup", c_sig_SIGHUP, RED, "SIGHUP with a client that turned bus mastering on"},
+  {"sig_quit", c_sig_SIGQUIT, RED, "SIGQUIT, likewise"},
+  {"sig_alrm", c_sig_SIGALRM, RED, "SIGALRM, likewise"},
+  {"sig_usr1", c_sig_SIGUSR1, RED, "SIGUSR1, likewise"},
+  {"sig_usr2", c_sig_SIGUSR2, RED, "SIGUSR2, likewise"},
+  {"sig_xcpu", c_sig_SIGXCPU, RED, "SIGXCPU, likewise"},
+  {"sig_xfsz", c_sig_SIGXFSZ, RED, "SIGXFSZ, likewise"},
+  {"sig_vtalrm", c_sig_SIGVTALRM, RED, "SIGVTALRM, likewise"},
+  {"sig_prof", c_sig_SIGPROF, RED, "SIGPROF, likewise"},
+  {"sig_emt", c_sig_SIGEMT, RED, "SIGEMT, likewise"},
+  {"sig_term", c_sig_SIGTERM, RED, "SIGTERM, likewise"},
+  {"sig_int", c_sig_SIGINT, RED, "SIGINT, likewise"},
+  {"hup_wedged", c_hup_wedged, RED, "SIGHUP while WEDGED"},
+  {"term_wedged_backoff", c_term_wedged_backoff, RED, "SIGTERM while WEDGED in a long backoff"},
+  {"pipe_order", c_pipe_order, GREEN, "phase 0 pipelines in order too"},
+  {"pipe_eof_next", c_pipe_eof_next, RED, "a pipelined client leaves; the next gets only its own"},
+  {"pipe_half_close", c_pipe_half_close, GREEN, "phase 0 answers after a half-close too"},
+  {"pipe_drain_clear", c_pipe_drain_clear, RED, "a lot owed at the end: drained before the clear"},
+  {"recycle_queued", c_recycle_queued, RED, "another process ahead of icudad after a recycle"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 #define CASE_TIMEOUT_MS 20000
