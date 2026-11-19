@@ -72,16 +72,27 @@ MISUSE and ended the session.
 **Crash path across threads.**
 - The handler's first act is the store that marks the process crashed.
 - For TinyGPU that store is also tg_conn's stop flag (`tg_conn_set_stop`, read before every `send(2)`). A write
-  running on another thread therefore sends nothing more after its current `send(2)`: no new message header, and no
-  further piece of its payload.
+  running on another thread starts no new `send(2)`, so no new message header leaves after its current `send(2)`.
 - The message being sent may arrive cut. icudad forwards only whole client messages and drops a cut one.
 - The handler then writes its line only if fd 2 can take it at once, and `_exit`s. It no longer polls stderr for
   100 ms. `test/handler_reach.sh` also checks that every `write` in the handler's unit has the constant 2 as its
   descriptor.
-- Residual window: a send that read the flag just before the store still goes out. It is one `send(2)` of the message
-  already started (at most what the socket buffer takes), never a new header.
+- **What can still arrive.** The current `send(2)` finishes, and with a reader that keeps up one `send(2)` can carry
+  the whole rest of the message being sent. Measured: a 448 MB write (seven 64 MB messages) signalled 72 MB in, with no
+  pause in the reader, stopped at exactly 128 MB, the end of the second message, with no third header. This held with
+  stderr a full pipe and with stderr /dev/null. So up to the rest of the current message (at most 64 MB) may still
+  arrive, and icudad drops it if it is cut.
+- **A residual race.** A header send whose flag read came just before the store, a window of a few instructions, still
+  leaves.
+- **A smaller cut** would need each `send(2)` capped in tg_conn's `tx_run`, for example at 1 MB. That changes
+  common/ beyond the hook and is not done.
 
 ## Known limits (documented, not fixed)
+
+- **`exit()` can wait for an op in flight.** The atexit teardown's quiesce takes the session lock like any op. If
+  another thread is inside a call when the process exits, the teardown waits for that call: until it is answered, or
+  until it misses its deadline (`ICD_TIMEOUT_DEFAULT_MS`, 10 s, unless set) and latches LOST, after which the teardown
+  sends nothing.
 
 - **A raw-fork child keeps its copy of the descriptor.** A child made without the atfork handlers (`syscall(SYS_fork)`,
   or a fork from code that bypasses libc) is refused every op by the pid check, but its copy of the session fd is not

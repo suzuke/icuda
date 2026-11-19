@@ -259,7 +259,8 @@ int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg);
 // whose disposition is SIG_DFL (an inherited SIG_IGN and a host's handler are left alone, audit M6), a handler that
 // marks the process crashed, writes one preformatted line to fd 2 only if fd 2 can take it at once (no waiting), and
 // _exits with 128 + the signal. The mark is TinyGPU's stop flag (tg_conn_set_stop): a write running on another thread
-// sends nothing more after its current send(2), so no new message header reaches the session. It never touches a session: the owner outside (icudad) sees the session end and clears bus mastering.
+// starts no new send(2), so no new message header reaches the session (the current send(2) may carry the rest of the
+// message being sent; see docs/transport.md). It never touches a session: the owner outside (icudad) sees the session end and clears bus mastering.
 // All signals are blocked while it runs; it runs on an alternate stack on the installing thread. libicuda/src/
 // crash_handler.c holds the handler alone, and test/handler_reach.sh checks every function it can reach.
 int icd_crash_install(void);

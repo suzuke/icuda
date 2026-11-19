@@ -756,7 +756,9 @@ static void c_threads(void) {
   CHECK(!C->lost(), "and nothing latched");
 }
 
-// gap 3 teardown_vs_thread: atexit runs while another thread waits in a call. The teardown sends nothing.
+// gap 3 teardown_vs_thread: atexit runs while another thread waits in a call. The teardown sends nothing beside it:
+// on NEW its quiesce waits for the session lock until the held call misses its deadline (2 s here) and latches LOST,
+// then finds the session lost and sends nothing. So exit() can wait as long as an op in flight's deadline.
 static void *cl_waiter(void *a) { (void)a; uint32_t v; C->cfg_rd(0x40, 4, &v); return NULL; }
 static void cl_teardown_thread(void) {
   if (C->open(PEER.path)) _exit(90);
