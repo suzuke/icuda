@@ -11,6 +11,9 @@
 //      nothing of it (or after it) reaching the mock;
 //   S  the real-socket bypass, with a fake TMPDIR: refused unless --readonly AND ICUDAD_REAL_READONLY_OK=1, never for
 //      the listen path; robench gated the same way.
+//   K  the card bypass, with a fake TMPDIR: icudad --card takes the real socket as upstream only with
+//      ICUDAD_REAL_CARD_OK=1 (each condition alone, wrong values, either mode with the other mode's variable, the two
+//      modes together, and the listen path are all refused); with both it forwards the full protocol and clears.
 //   usage: tgtest BUILD_DIR
 #include "../common/tgc.h"
 #include <errno.h>
@@ -925,6 +928,108 @@ static void part_s(void) {
   tgc_stop(&pm);
 }
 
+// the card bypass: --card AND ICUDAD_REAL_CARD_OK=1, upstream only, and neither mode's variable stands in for the
+// other's. A fake TMPDIR makes a decoy mock's socket "the real one"; the real server's socket is never named.
+static void part_k(void) {
+  printf("K: the card bypass (fake TMPDIR)\n");
+  char fake[400], fake_env[420], fake_sock[440], dlog[440], log[480], ps[440], ms[440], ml[440];
+  snprintf(fake, sizeof(fake), "%s/faketmp-card", g_dir);
+  mkdir(fake, 0700);
+  snprintf(fake_env, sizeof(fake_env), "%s/", fake);
+  snprintf(fake_sock, sizeof(fake_sock), "%s/tinygpu.sock", fake);
+  snprintf(dlog, sizeof(dlog), "%s/decoy-card.log", g_dir);
+  snprintf(ps, sizeof(ps), "%s/icudad-card.sock", g_dir);
+  snprintf(ms, sizeof(ms), "%s/mock-plain-card.sock", g_dir);
+  snprintf(ml, sizeof(ml), "%s/mock-plain-card.log", g_dir);
+  const char *saved = getenv("TMPDIR");
+  char saved_copy[PATH_MAX];
+  snprintf(saved_copy, sizeof(saved_copy), "%s", saved ? saved : "");
+  unsetenv("ICUDAD_REAL_READONLY_OK");
+  unsetenv("ICUDAD_REAL_CARD_OK");
+  tgc_proc_t d = {0}, pm = {0};
+  setenv("MOCK_TG_TRACE", "1", 1);
+  tgc_spawn(&d, dlog, (char *[]){g_mock, "--listen", fake_sock, NULL});
+  tgc_spawn(&pm, ml, (char *[]){g_mock, "--listen", ms, NULL});
+  unsetenv("MOCK_TG_TRACE");
+  CHECK(!tgc_wait_path(fake_sock, 3000) && !tgc_wait_path(ms, 3000), "decoy at the fake TMPDIR's tinygpu.sock, and a plain mock");
+  setenv("TMPDIR", fake_env, 1);
+  CHECK(tg_is_real_socket(fake_sock), "with TMPDIR=%s the decoy's socket is the protected path", fake_env);
+
+  // mode: 0 none, 1 --card, 2 --readonly, 3 --card --readonly
+  struct { const char *card, *ro; int mode; const char *what; } no[] = {
+    {NULL, NULL, 0, "no flag, no variable"},
+    {NULL, NULL, 1, "--card alone"},
+    {"1", NULL, 0, "ICUDAD_REAL_CARD_OK=1 alone"},
+    {"0", NULL, 1, "--card with ICUDAD_REAL_CARD_OK=0"},
+    {"yes", NULL, 1, "--card with ICUDAD_REAL_CARD_OK=yes"},
+    {"1 ", NULL, 1, "--card with ICUDAD_REAL_CARD_OK='1 '"},
+    {"", NULL, 1, "--card with ICUDAD_REAL_CARD_OK empty"},
+    {NULL, "1", 1, "--card with ICUDAD_REAL_READONLY_OK=1 (the read-only variable)"},
+    {"1", NULL, 2, "--readonly with ICUDAD_REAL_CARD_OK=1 (the card variable)"},
+    {"1", "1", 3, "--card --readonly with both variables"},
+  };
+  for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); i++) {
+    if (no[i].card) setenv("ICUDAD_REAL_CARD_OK", no[i].card, 1); else unsetenv("ICUDAD_REAL_CARD_OK");
+    if (no[i].ro) setenv("ICUDAD_REAL_READONLY_OK", no[i].ro, 1); else unsetenv("ICUDAD_REAL_READONLY_OK");
+    snprintf(log, sizeof(log), "%s/card-no%zu.log", g_dir, i);
+    int rc;
+    switch (no[i].mode) {
+    case 1: rc = spawn_exit(log, (char *[]){g_icudad, "--card", "--listen", ps, "--upstream", fake_sock, NULL}, 3000); break;
+    case 2: rc = spawn_exit(log, (char *[]){g_icudad, "--readonly", "--listen", ps, "--upstream", fake_sock, NULL}, 3000); break;
+    case 3: rc = spawn_exit(log, (char *[]){g_icudad, "--card", "--readonly", "--listen", ps, "--upstream", fake_sock, NULL}, 3000); break;
+    default: rc = spawn_exit(log, (char *[]){g_icudad, "--listen", ps, "--upstream", fake_sock, NULL}, 3000);
+    }
+    CHECK(rc == 2 && tgc_log_has(log, "refusing"), "icudad refuses the fake real upstream with %s (exit %d)", no[i].what, rc);
+  }
+  unsetenv("ICUDAD_REAL_READONLY_OK");
+  setenv("ICUDAD_REAL_CARD_OK", "1", 1);
+  snprintf(log, sizeof(log), "%s/card-listen.log", g_dir);
+  int rc = spawn_exit(log, (char *[]){g_icudad, "--card", "--listen", fake_sock, "--upstream", ms, NULL}, 3000);
+  CHECK(rc == 2 && tgc_log_has(log, "refusing"), "with --card and ICUDAD_REAL_CARD_OK=1, the fake real path as the LISTEN path is still refused (exit %d)", rc);
+  // robench is not opened by the card variable: it is read-only and keeps its own
+  snprintf(log, sizeof(log), "%s/card-robench.log", g_dir);
+  rc = spawn_exit(log, (char *[]){g_robench, fake_sock, "10", "2", NULL}, 3000);
+  CHECK(rc == 2 && tgc_log_has(log, "needs ICUDAD_REAL_READONLY_OK=1"), "robench refuses the fake real socket with only ICUDAD_REAL_CARD_OK=1 (exit %d)", rc);
+  usleep(100000);
+  struct stat sst;
+  CHECK(!tgc_log_has(dlog, "client connected") && stat(fake_sock, &sst) == 0, "the decoy saw no connection, and its socket is still there");
+
+  // both conditions: icudad connects and forwards the full protocol; the client's end is cleared and read back
+  snprintf(log, sizeof(log), "%s/card-yes.log", g_dir);
+  tgc_proc_t p = {0};
+  int up = !tgc_spawn(&p, log, (char *[]){g_icudad, "--card", "--listen", ps, "--upstream", fake_sock, NULL}) && !tgc_wait_path(ps, 3000);
+  CHECK(up && tgc_log_has(log, "card: upstream") && tgc_log_has(log, "allowed by --card and ICUDAD_REAL_CARD_OK=1"),
+        "with --card and ICUDAD_REAL_CARD_OK=1, icudad takes the fake real upstream and says so");
+  int c = up ? tgc_connect_wait(ps, 2000) : -1;
+  tg_resp_t r;
+  CHECK(c >= 0 && tgc_rpc(c, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, 0x6, NULL, 0, &r, NULL, 0, NULL, NULL) == 0,
+        "a CFG_WRITE turning bus mastering on goes through (full protocol, unlike --readonly)");
+  uint32_t data = 1;
+  CHECK(c >= 0 && !tgc_post(c, CMD_MMIO_WRITE, 0, 0x100, &data, 4) &&
+        tgc_rpc(c, CMD_MMIO_READ, 0, 0x100, 4, 0, NULL, 0, &r, &data, 4, NULL, NULL) == 0 && data == 1, "a posted write goes through and reads back");
+  if (c >= 0) close(c);
+  int cleared = 0;
+  for (int i = 0; i < 300 && !cleared; i++) { cleared = tgc_log_has(log, "teardown of client 1 done"); if (!cleared) usleep(10000); }
+  CHECK(cleared && tgc_log_has(log, "clear: PCI_COMMAND read 0x0006") && tgc_log_has(log, "read back 0x0002") &&
+        tgc_log_has(dlog, "mock: PCI_COMMAND=0x0002 after CFG_WRITE"), "the client's end is drained, cleared and read back on the decoy");
+  tgc_stop(&p);
+  CHECK(tgc_log_has(log, "SIGTERM: bus master off and read back; closing the upstream and exiting 0"), "SIGTERM: cleared again, exit");
+  usleep(50000);
+  CHECK(!tgc_log_has(dlog, "BUS MASTER ON"), "no decoy session ended with bus mastering on");
+  setenv("TMPDIR", saved_copy, 1);
+  // --card on a plain mock needs no variable: the flag only opens the real socket, it changes nothing else
+  unsetenv("ICUDAD_REAL_CARD_OK");
+  snprintf(log, sizeof(log), "%s/card-plain.log", g_dir);
+  up = !tgc_spawn(&p, log, (char *[]){g_icudad, "--card", "--listen", ps, "--upstream", ms, NULL}) && !tgc_wait_path(ps, 3000);
+  c = up ? tgc_connect_wait(ps, 2000) : -1;
+  CHECK(c >= 0 && tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x250410de && !tgc_log_has(log, "card: upstream"),
+        "--card with a plain upstream and no variable: serves, and claims no bypass");
+  if (c >= 0) close(c);
+  tgc_stop(&p);
+  tgc_stop(&d);
+  tgc_stop(&pm);
+}
+
 // a hang is a failure, not a stuck make: the whole run gets 300 s
 static void on_alarm(int sig) {
   (void)sig;
@@ -990,6 +1095,7 @@ int main(int argc, char **argv) {
     part_h(200);
     part_r();
     part_s();
+    part_k();
     part_e(&px, &mb);
     CHECK(!tgc_log_has(log_a, "SHORT HEADER") && !tgc_log_has(log_b, "SHORT HEADER"), "no mock ever read a short request header");
   }

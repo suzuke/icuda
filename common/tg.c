@@ -69,6 +69,11 @@ int tg_real_readonly_ok(int readonly) {
   return readonly && e && !strcmp(e, "1");
 }
 
+int tg_real_card_ok(int card) {
+  const char *e = getenv(TG_REAL_CARD_ENV);
+  return card && e && !strcmp(e, "1");
+}
+
 int tg_connect(const char *path) {
   if (tg_is_real_socket(path)) { fprintf(stderr, "refusing %s: that is the real TinyGPU server's socket\n", path); return -1; }
   return tg_connect_unguarded(path);

@@ -86,6 +86,10 @@ static inline int tg_req_check(const tg_req_t *q, uint64_t *payload, const char 
 static inline int tg_cmd_readonly(uint8_t cmd) { return cmd == CMD_CFG_READ || cmd == CMD_MAP_BAR || cmd == CMD_MMIO_READ; }
 // The env var that, together with read-only mode, lets icudad's upstream (and robench) be the real server's socket.
 #define TG_REAL_READONLY_ENV "ICUDAD_REAL_READONLY_OK"
+// The env var that, together with icudad --card, lets icudad's upstream be the real server's socket with the FULL
+// protocol (bus mastering, DMA): the card fault test only (test/card/kill-client.sh, owner present). Separate from
+// the read-only one on purpose: neither opt-in stands in for the other.
+#define TG_REAL_CARD_ENV "ICUDAD_REAL_CARD_OK"
 
 static inline int tg_req_answered(uint8_t cmd) { return cmd != CMD_MMIO_WRITE; }
 // OLD (phase 0's test client, tgc.c, still uses it so the red tests can show the old behaviour): the bytes after a
@@ -192,8 +196,13 @@ int tg_is_real_socket(const char *path);
 int tg_connect(const char *path);
 // 1 only when `readonly` is set AND TG_REAL_READONLY_ENV is exactly "1": the one condition under which the real
 // server's socket may be connected to. Its two callers (icudad --readonly's upstream, robench) then use
-// tg_connect_unguarded; nothing else does, and no listen path is ever let through.
+// tg_connect_unguarded; so does icudad --card's upstream under tg_real_card_ok. Nothing else does, and no listen path
+// is ever let through.
 int tg_real_readonly_ok(int readonly);
+// 1 only when `card` is set AND TG_REAL_CARD_ENV is exactly "1": the one condition under which icudad's upstream may
+// be the real server's socket with every command forwarded. Its one caller is icudad --card (which then uses
+// tg_connect_unguarded for its upstream); the read-only env var does not count here, and no listen path is let through.
+int tg_real_card_ok(int card);
 int tg_connect_unguarded(const char *path);
 // Bind and listen on a fresh unix socket (a stale socket file is unlinked first), refusing the real server's path.
 int tg_listen(const char *path, int backlog);

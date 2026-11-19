@@ -99,11 +99,19 @@
 //
 // --readonly: only CFG_READ, MAP_BAR and MMIO_READ are forwarded (tg_cmd_readonly, common/tg.h, which cites the
 // server.c and dext lines showing that none of the three writes to the device). Any other command drops the client
-// as soon as its header is whole: nothing of it is forwarded, and nothing after it. Only in this mode, and only with
-// ICUDAD_REAL_READONLY_OK=1 as well, may the upstream be the real server's socket; the listen path never may. This
+// as soon as its header is whole: nothing of it is forwarded, and nothing after it. In this mode, only with
+// ICUDAD_REAL_READONLY_OK=1 as well, may the upstream be the real server's socket (the one other way is --card, below);
+// the listen path never may. This
 // mode never writes, the clear included: its teardown is the drain alone, latched or not (a drained, latched stream is
 // re-wrapped; a WEDGED retry is the drain again), and a stop signal exits without a clear, WEDGED or not, as in phase
 // 0: a read-only session maps no DMA (MAP_SYSMEM_FD is refused), so its Stop_Impl has nothing to complete.
+//
+// --card: the full protocol, as without a flag, but the upstream may be the real server's socket: only with --card AND
+// ICUDAD_REAL_CARD_OK=1 (tg_real_card_ok, common/tg.h), a separate opt-in from --readonly's (neither env var stands in
+// for the other, and --card with --readonly is refused). The listen path never may be the real socket. It exists for
+// the card fault test (test/card/kill-client.sh, docs/card-fault-test.zh-TW.md), run with the owner present: a client
+// SIGKILLed mid-run on the real card, icudad left to drain, clear bus mastering and read it back. Nothing else about
+// icudad changes with it: the same teardown, the same WEDGED policy, the same recycle.
 //
 // SIGNALS: every catchable signal whose default action ends the process (TERM_SIGS: SIGHUP, SIGINT, SIGQUIT, SIGTERM,
 // SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT; and SIGTRAP, SIGSYS when another process
@@ -157,7 +165,7 @@ static int g_kq = -1;    // the serving wait (see THE WAIT)
 static int kq_watch(int fd, int on);
 static int g_up_fd = -1, g_lis = -1, g_wake[2] = {-1, -1};
 static const char *g_listen_path, *g_upath;
-static int g_readonly, g_real_ok;
+static int g_readonly, g_card, g_real_ok;
 // the signal that asked icudad to exit, 0 if none. Atomic, not volatile sig_atomic_t: the reply thread reads it too
 // (a lock-free atomic store is async-signal-safe).
 static _Atomic int g_term;
@@ -1111,7 +1119,8 @@ static uint64_t env_ms(const char *name, uint64_t def) {
   return (uint64_t)x;
 }
 static void usage(void) {
-  fprintf(stderr, "usage: icudad [--readonly] --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n"
+  fprintf(stderr, "usage: icudad [--readonly | --card] --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n"
+                  "  the real server's socket as upstream: --readonly with " TG_REAL_READONLY_ENV "=1, or --card with " TG_REAL_CARD_ENV "=1\n"
                   "  deadlines (ms, from the environment): ICUDAD_UP_TIMEOUT_MS ICUDAD_DRAIN_MS ICUDAD_CLEAR_MS ICUDAD_CLIENT_MS\n"
                   "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS\n");
   exit(2);
@@ -1123,9 +1132,11 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--listen") && i + 1 < argc) lpath = argv[++i];
     else if (!strcmp(argv[i], "--upstream") && i + 1 < argc) upath = argv[++i];
     else if (!strcmp(argv[i], "--readonly")) g_readonly = 1;
+    else if (!strcmp(argv[i], "--card")) g_card = 1;
     else usage();
   }
   if (!lpath || !*lpath || !upath || !*upath) usage();
+  if (g_readonly && g_card) { say("refusing: --readonly and --card together (one mode, one opt-in)"); return 2; }
   g_up_ms = env_ms("ICUDAD_UP_TIMEOUT_MS", g_up_ms);
   g_drain_ms = env_ms("ICUDAD_DRAIN_MS", g_drain_ms);
   g_clear_ms = env_ms("ICUDAD_CLEAR_MS", g_clear_ms);
@@ -1135,13 +1146,14 @@ int main(int argc, char **argv) {
   g_reconnect_ms = env_ms("ICUDAD_RECONNECT_MS", g_reconnect_ms);
   if (g_retry_max_ms < g_retry_ms) g_retry_max_ms = g_retry_ms;
   // checked here, before anything touches either path; tg_connect and tg_listen check again. The upstream alone may
-  // be the real socket, and only with --readonly AND ICUDAD_REAL_READONLY_OK=1; the listen path never may.
+  // be the real socket, and only with --readonly AND ICUDAD_REAL_READONLY_OK=1, or --card AND ICUDAD_REAL_CARD_OK=1
+  // (each mode with its own variable); the listen path never may.
   int up_real = tg_is_real_socket(upath);
-  g_real_ok = up_real && tg_real_readonly_ok(g_readonly);
+  g_real_ok = up_real && (tg_real_readonly_ok(g_readonly) || tg_real_card_ok(g_card));
   if ((up_real && !g_real_ok) || tg_is_real_socket(lpath)) {
     say("refusing: %s is the real TinyGPU server's socket; iCuda never touches it%s",
         tg_is_real_socket(lpath) ? lpath : upath,
-        tg_is_real_socket(lpath) ? "" : " (only --readonly with " TG_REAL_READONLY_ENV "=1 may use it as upstream)");
+        tg_is_real_socket(lpath) ? "" : " (only --readonly with " TG_REAL_READONLY_ENV "=1, or --card with " TG_REAL_CARD_ENV "=1, may use it as upstream)");
     return 2;
   }
   g_upath = upath;
@@ -1163,7 +1175,10 @@ int main(int argc, char **argv) {
   sa.sa_flags = SA_SIGINFO;
   sigaction(SIGTRAP, &sa, NULL);
   sigaction(SIGSYS, &sa, NULL);
-  if (g_real_ok) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
+  if (g_real_ok && g_readonly) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
+  if (g_real_ok && g_card)
+    say("card: upstream %s is the real server's socket; allowed by --card and " TG_REAL_CARD_ENV "=1: the full protocol is "
+        "forwarded (bus mastering, DMA), and every client's end is drained, cleared and read back", upath);
   if ((g_kq = kqueue()) < 0 || fcntl(g_kq, F_SETFD, FD_CLOEXEC) || kq_watch(g_wake[0], 1)) { say("kqueue: %s", strerror(errno)); return 1; }
   if (up_connect()) return 1;
   // nothing has been sent on the upstream yet if listening fails: a session that carried no request has nothing to clear
