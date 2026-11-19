@@ -58,12 +58,18 @@ static unsigned long g_flip_after, g_nreq;
 //   mmiolen    MMIO_READ status 0 with resp0 = arg1 + 4, and that many bytes
 //   dmasize    MAP_SYSMEM_FD status 0 with resp0 4 KB short of the size asked for (and of the buffer passed)
 //   cfgwide    CFG_READ answered with a value wider than its size       unsolicited  an extra status-0 reply after it
+//   cfgignore  a CFG_WRITE that covers PCI_COMMAND is answered status 0 and NOT applied (keeps acting on every request
+//              after the first one); ARG writes are ignored, then they apply again (0: every one is ignored)
 // Each served request is also counted on stderr as "mock: served N" when MOCK_TG_TRACE=1.
+//
+// THE PANIC STAND-IN (test/owntest.c reads it): PCI_COMMAND is logged at start, after every CFG_WRITE that covers it,
+// and when a session ends ("mock: PCI_COMMAND=0x...."). A session that ends with bit 2 set is logged as BUS MASTER ON:
+// that is the moment a real card keeps up its DMA into memory the dext no longer maps, and macOS panics.
 enum { F_NONE, F_LONGERR, F_HUGEERR, F_SHORT, F_STALL, F_EOF, F_BADSTATUS, F_SPLIT, F_SLOWTAIL, F_SLOWREAD, F_NOREAD,
-       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED };
+       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE };
 static const char *const FAULT_NAMES[] = {"", "longerr", "hugeerr", "short", "stall", "eof", "badstatus", "split", "slowtail",
                                           "slowread", "noread", "nofd", "twofd", "fderr", "fdcfg", "mmiolen", "dmasize", "cfgwide",
-                                          "unsolicited"};
+                                          "unsolicited", "cfgignore"};
 static int g_fault;
 static unsigned long g_fault_at = 1, g_fault_arg, g_sreq;
 static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
@@ -72,6 +78,14 @@ static int g_nodriver;
 #define NODRIVER_MSG "Driver not available. Check: System Report > PCI for GPU, System Settings > Privacy & Security."
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
+
+static unsigned cmd_now(void) { uint16_t v; memcpy(&v, g_cfg + TG_PCI_COMMAND, 2); return v; }
+static void log_cmd(const char *when) {
+  unsigned v = cmd_now();
+  fprintf(stderr, "mock: PCI_COMMAND=0x%04x %s%s\n", v, when,
+          v & TG_PCI_COMMAND_MASTER ? " (bus master ON)" : " (bus master off)");
+}
+static unsigned long g_ignored;   // cfgignore: PCI_COMMAND writes ignored so far
 
 // a reply header carrying npass descriptors (0-2); split: in 5 + 12 bytes, `gap_us` apart
 static int send_resp_n(int fd, uint8_t status, uint64_t r0, uint64_t r1, const int *pass, int npass, int split, int gap_us) {
@@ -179,7 +193,7 @@ static void serve(int fd) {
     if (g_trace)
       fprintf(stderr, "mock: req cmd=%u bar=%u off=%#llx len=%llu\n", q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
     ++g_sreq;
-    int persistent = g_fault == F_SPLIT || g_fault == F_SLOWTAIL || g_fault == F_SLOWREAD;
+    int persistent = g_fault == F_SPLIT || g_fault == F_SLOWTAIL || g_fault == F_SLOWREAD || g_fault == F_CFGIGNORE;
     int f = g_fault && (g_sreq == g_fault_at || (persistent && g_sreq > g_fault_at)) ? g_fault : F_NONE;
     if (f && g_sreq == g_fault_at) fprintf(stderr, "mock: FAULT %s on request %lu (cmd %u)\n", FAULT_NAMES[f], g_sreq, q.cmd);
     if (f == F_EOF) break;
@@ -215,7 +229,18 @@ static void serve(int fd) {
       break;
     case CMD_CFG_WRITE:
       if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4) || q.arg0 + q.arg1 > CFG_SIZE) { rc = send_resp(fd, 1, 0, 0, -1); break; }
-      memcpy(g_cfg + q.arg0, &q.arg2, q.arg1);
+      if (q.arg0 < TG_PCI_COMMAND + 2 && q.arg0 + q.arg1 > TG_PCI_COMMAND) {   // covers PCI_COMMAND
+        if (f == F_CFGIGNORE && (!g_fault_arg || g_ignored < g_fault_arg)) {
+          g_ignored++;
+          fprintf(stderr, "mock: FAULT cfgignore: CFG_WRITE %#llx at %#llx answered and NOT applied (%lu ignored)\n",
+                  (unsigned long long)q.arg2, (unsigned long long)q.arg0, g_ignored);
+          log_cmd("(write ignored)");
+          rc = send_resp(fd, 0, 0, 0, -1);
+          break;
+        }
+        memcpy(g_cfg + q.arg0, &q.arg2, q.arg1);
+        log_cmd("after CFG_WRITE");
+      } else memcpy(g_cfg + q.arg0, &q.arg2, q.arg1);
       rc = send_resp(fd, 0, 0, 0, -1);
       break;
     case CMD_MMIO_READ: case CMD_MMIO_WRITE:
@@ -256,6 +281,9 @@ static void serve(int fd) {
   }
   for (int i = 0; i < g_nsys; i++) munmap(g_sys[i].va, g_sys[i].size);
   g_nsys = 0;
+  if (cmd_now() & TG_PCI_COMMAND_MASTER)
+    fprintf(stderr, "mock: session end with PCI_COMMAND=0x%04x: BUS MASTER ON; a real card keeps up its DMA into unmapped memory here (panic)\n", cmd_now());
+  log_cmd("at session end");
 }
 
 int main(int argc, char **argv) {
@@ -298,6 +326,7 @@ int main(int argc, char **argv) {
   signal(SIGTERM, on_term);
   signal(SIGINT, on_term);
   fprintf(stderr, "mock: listening on %s\n", path);
+  log_cmd("at start");
   for (;;) {
     int fd = accept(lis, NULL, NULL);
     if (fd < 0) { if (errno == EINTR || errno == ECONNABORTED) continue; perror("mock: accept"); return 1; }

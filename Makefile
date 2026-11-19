@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest
 
 $(B):
 	mkdir -p $(B)
@@ -29,6 +29,9 @@ $(B)/robench: bench/robench.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 $(B)/tgtest: test/tgtest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/tgtest.c common/tgc.c $(COMMON)
 
+$(B)/owntest: test/owntest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ test/owntest.c common/tgc.c $(COMMON)
+
 $(B)/conntest: test/conntest.c common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/conntest.c common/tgc.c $(CONN) $(COMMON) -lpthread
 
@@ -43,8 +46,16 @@ $(B)/replaytest: libicuda/test/replaytest.c $(ICD) $(ICD_H) common/tgc.c $(CONN)
 $(B)/conntest-old: test/conntest.c common/tgc.c common/tg_conn.h $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -DCONNTEST_OLD_ONLY -o $@ test/conntest.c common/tgc.c $(COMMON) -lpthread
 
-test-red: $(B)/mock_tg $(B)/conntest-old
+# icudad as it was at phase 0 (the commit before the owner-side clear), from git, for owntest's red run
+P0 := 2d86c5b
+$(B)/icudad-p0: $(COMMON) $(COMMON_H) | $(B)
+	git show $(P0):icudad/icudad.c > $(B)/icudad-p0.c
+	$(CC) $(CFLAGS) -o $@ $(B)/icudad-p0.c $(COMMON) -lpthread
+
+# owntest --old: passes only when every case marked RED fails on phase 0's icudad and every GREEN one passes
+test-red: $(B)/mock_tg $(B)/conntest-old $(B)/owntest $(B)/icudad-p0
 	$(B)/conntest-old $(B) --old
+	$(B)/owntest $(B) --old $(B)/icudad-p0
 
 # libicuda's tests on macuda's code (523fe40, the files this module ports), from a scratch copy in $(B)/macuda-old:
 # xporttest on cuda-shim/libtinynv/src/pci_tinygpu.c, replaytest on its pci_replay.c (with AddressSanitizer, so a
@@ -89,6 +100,7 @@ test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
 test: all
 	$(B)/tgtest $(B)
 	$(B)/conntest $(B)
+	$(B)/owntest $(B)
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
@@ -101,7 +113,7 @@ bench: all
 test-readonly: all
 	bash test/readonly-script-test.sh $(B)
 
-# Every test above (tgtest, conntest, test-readonly, xporttest, replaytest), built with AddressSanitizer and UndefinedBehaviorSanitizer
+# Every test above (tgtest, conntest, owntest, test-readonly, xporttest, replaytest), built with AddressSanitizer and UndefinedBehaviorSanitizer
 # into build-asan/. mock_tg and icudad are built the same way, so the processes the tests spawn are instrumented too.
 # Each run gets a fresh build-asan/san.XXXXXX. Every process writes any report there, and the target fails if one
 # exists. UBSan does not recover. LeakSanitizer is not supported on this platform ("detect_leaks is not supported"),
@@ -112,7 +124,7 @@ test-asan:
 	$(MAKE) B=$(BA) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" all
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
-	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
+	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
