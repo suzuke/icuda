@@ -487,7 +487,33 @@ static void c_drain_send(void) {
   CHECK(C->read(H, 1, 0x100000, rd, sizeof(rd), 5000) == 0 && !memcmp(w, rd, sizeof(w)), "every byte of the 24 MB write landed");
   stop();
 }
-// the send waits with NOTHING sent (the socket already full): LATE, not DESYNC, and no reply is owed for it
+// The send waits with NOTHING sent. The socket is full but for 20 bytes, less than a header. Expect LATE, not
+// DESYNC, no partial header (a split header ends server.c's session, server.c:201), and no reply owed for it. Then
+// the owner's path over that voided request: a drain, and a rescue read that a peer thread answers. The engine
+// must pass over the dead entry the void left in its owed queue.
+static int g_sn_fd;
+static size_t g_sn_left;
+static volatile int g_sn_extra = -1, g_sn_req_ok;
+static void *sn_peer(void *a) {
+  (void)a;
+  static uint8_t b[1 << 16];
+  size_t left = g_sn_left;
+  int extra = 0;
+  while (left) {
+    ssize_t n = recv(g_sn_fd, b, left < sizeof(b) ? left : sizeof(b), 0);
+    if (n <= 0) break;
+    for (ssize_t i = 0; i < n; i++) extra += b[i] != 0xff;
+    left -= (size_t)n;
+  }
+  tg_req_t q;
+  if (!left && tg_recv_all(g_sn_fd, &q, sizeof(q)) == 0 && q.cmd == CMD_CFG_READ && q.arg0 == TG_PCI_COMMAND && q.arg1 == 2) {
+    g_sn_req_ok = 1;
+    tg_resp_t r = {.status = 0, .resp0 = 0x406, .resp1 = 0};
+    tg_send_all(g_sn_fd, &r, sizeof(r));
+  }
+  g_sn_extra = extra + (int)left;
+  return NULL;
+}
 static void c_send_nothing(void) {
   int sv[2];
   CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
@@ -501,27 +527,30 @@ static void c_send_nothing(void) {
   fcntl(sv[0], F_SETFL, fl | O_NONBLOCK);
   size_t filled = 0;
   for (;;) { ssize_t n = send(sv[0], junk, sizeof(junk), 0); if (n <= 0) break; filled += (size_t)n; }
+  for (;;) { ssize_t n = send(sv[0], junk, 1, 0); if (n <= 0) break; filled += (size_t)n; }   // to the last byte
   fcntl(sv[0], F_SETFL, fl);
+  CHECK(recv(sv[1], junk, 20, MSG_WAITALL) == 20, "the peer frees 20 bytes: less than a header");
   g_fd = sv[0];
   H = C->wrap(sv[0]);
   uint64_t t0 = tgc_now_ns();
-  int rc = cfg_read(0, 4, NULL, 200);
-  CHECK(rc == TG_E_DEAD && ms_since(t0) < 1500 && st() == TG_CONN_LATE, "a full socket: the call returns at its deadline, LATE (rc %d, %s)", rc, sname(st()));
+  int rc = cfg_read(TG_PCI_COMMAND, 2, NULL, 200);
+  CHECK(rc == TG_E_DEAD && ms_since(t0) < 1500 && st() == TG_CONN_LATE, "20 bytes free: the call returns at its deadline, LATE (rc %d, %s)", rc, sname(st()));
   tg_progress_t p;
-  CHECK(prog(&p) == 0 && !p.send_partial && p.owed == 0 && p.drainable, "nothing went out, so nothing is owed for it");
+  CHECK(prog(&p) == 0 && !p.send_partial && p.owed == 0 && p.drainable, "no part of the header went out, and nothing is owed for it");
   CHECK(C->drain && C->drain(H, NULL, 0, 200) == 0, "a drain has nothing to do");
-  // the peer reads everything: the junk, and no request header after it
-  size_t got = 0;
-  int extra = 0;
-  for (;;) {
-    struct pollfd pf = {.fd = sv[1], .events = POLLIN};
-    if (poll(&pf, 1, 100) <= 0) break;
-    ssize_t n = recv(sv[1], junk, sizeof(junk), 0);
-    if (n <= 0) break;
-    for (ssize_t i = 0; i < n; i++) extra += junk[i] != 0xff;
-    got += (size_t)n;
+  if (C->rescue) {
+    g_sn_fd = sv[1];
+    g_sn_left = filled - 20;
+    pthread_t th;
+    pthread_create(&th, NULL, sn_peer, NULL);
+    tg_req_t rd = RQ(CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0);
+    tg_resp_t r;
+    rc = C->rescue(H, &rd, &r, 3000);
+    pthread_join(th, NULL);
+    CHECK(rc == 0 && r.resp0 == 0x406, "the rescue read, past the voided request, gets the peer's answer (rc %d, %#llx)", rc, (unsigned long long)r.resp0);
+    CHECK(g_sn_extra == 0 && g_sn_req_ok, "the peer read only filler, then exactly the rescue's CFG_READ: no part of the voided request");
+    CHECK(st() == TG_CONN_LATE, "the state stays LATE");
   }
-  CHECK(got == filled && !extra, "the peer got the %zu filler bytes and nothing else (%zu, %d other)", filled, got, extra);
   close(sv[1]);
   close(sv[0]);
 }
@@ -530,9 +559,12 @@ static void c_eof(void) {
   CHECK(cfg_read(0, 4, NULL, 1000) == 0, "the first read is answered");
   uint64_t t0 = tgc_now_ns();
   int rc = cfg_read(0, 4, NULL, 1000);
-  CHECK(rc == TG_E_DEAD && ms_since(t0) < 500 && st() == TG_CONN_CLOSED, "the server ends the session: CLOSED at once (rc %d, %s)", rc, sname(st()));
-  tg_progress_t p;
-  CHECK(prog(&p) == 0 && !p.drainable, "not drainable");
+  CHECK(rc == TG_E_DEAD && ms_since(t0) < 500, "the server ends the session: the call fails at once (rc %d)", rc);
+  if (C->progress) {   // the sticky state is the engine's; OLD has none to check
+    CHECK(st() == TG_CONN_CLOSED, "CLOSED (%s)", sname(st()));
+    tg_progress_t p;
+    CHECK(prog(&p) == 0 && !p.drainable, "not drainable");
+  }
   stop();
 }
 // SIGPIPE at its default, a socket without SO_NOSIGPIPE (a socketpair; tg_connect would set it), the peer gone
@@ -811,8 +843,8 @@ static const tcase_t CASES[] = {
   {"send_stall", c_send_stall, RED, "H2, C1 shape 2: OLD blocks in send forever", 0},
   {"drain_rescue", c_drain_rescue, NEWONLY, "the owner's drain and clear: no old API", 0},
   {"drain_send", c_drain_send, NEWONLY, "finishing a cut request: no old API", 0},
-  {"send_nothing", c_send_nothing, RED, "H2: OLD blocks in send forever", 0},
-  {"eof", c_eof, RED, "H1: OLD notices nothing (no state)", 0},
+  {"send_nothing", c_send_nothing, RED, "H2: OLD blocks in send forever (20 bytes free, less than a header)", 0},
+  {"eof", c_eof, GREEN, "OLD fails the call at once too; the sticky CLOSED is checked on NEW only", 0},
   {"sigpipe", c_sigpipe, RED, "SIGPIPE: OLD's send() raises it", 0},
   {"write_64mb", c_write_64mb, RED, "H4, gap 10", 60000},
   {"write_refused", c_write_refused, RED, "H4, M4 (gap 11)", 0},
