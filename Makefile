@@ -24,6 +24,14 @@ $(B)/robench: bench/robench.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 $(B)/tgtest: test/tgtest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/tgtest.c common/tgc.c $(COMMON)
 
+# the red tests on the OLD client layer (tg.c's blocking loops, tgc.c's rpc): passes only when every case marked RED
+# fails there and every case marked GREEN passes (test/conntest.c)
+$(B)/conntest-old: test/conntest.c common/tgc.c common/tg_conn.h $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -DCONNTEST_OLD_ONLY -o $@ test/conntest.c common/tgc.c $(COMMON) -lpthread
+
+test-red: $(B)/mock_tg $(B)/conntest-old
+	$(B)/conntest-old $(B) --old
+
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
 	$(B)/tgtest $(B)
@@ -39,4 +47,4 @@ test-readonly: all
 clean:
 	rm -rf $(B)
 
-.PHONY: all test test-readonly bench clean
+.PHONY: all test test-red test-readonly bench clean

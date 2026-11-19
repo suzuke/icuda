@@ -21,7 +21,6 @@
 #define CFG_SIZE 4096
 #define MAX_SYSMEM 128
 #define BULK_MAX (64u << 20)
-static const uint64_t BAR_SIZE[2] = {16u << 20, 32u << 20};
 
 static uint8_t g_cfg[CFG_SIZE];
 static uint8_t *g_bar[2];
@@ -39,35 +38,78 @@ static int g_trace;
 // CFG_WRITE). MOCK_TG_FLIP_AFTER=N: once N requests have been read, PCI_COMMAND's bit 10 (interrupt disable)
 // flips by itself, as if something else changed the card mid-run. Both are for robench's exit 3 and exit 4.
 static unsigned long g_flip_after, g_nreq;
+// MOCK_TG_BAR1_MB=N: BAR1 is N MB instead of 32 (test/conntest.c writes past 64 MB and reads it back)
+// FAULT INJECTION, for test/conntest.c: MOCK_TG_FAULT=KIND acts on the MOCK_TG_FAULT_AT'th request of each session
+// (1-based, every request counted; default 1), with MOCK_TG_FAULT_ARG as its number. None of these is something
+// server.c does; each is a peer that breaks the contract, or a server that stalls, in one named way:
+//   longerr    status 1 with an ARG-byte message (default 5000)        hugeerr   status 1, resp0 2^40, 64 bytes sent
+//   short      5 bytes of the reply header, then silence                stall     no reply for ARG ms (0: never), then on
+//   eof        the session ends right after the request is read         badstatus status 7
+//   split      the reply header in 5 + 12 bytes and the tail in thirds, 20 ms apart     (split, slowtail and slowread
+//   slowtail   an MMIO_READ tail in ARG-byte pieces (default 4 KB), 1 ms apart         keep acting on every request
+//   slowread   an MMIO_WRITE payload read the same way, and tails sent as slowtail      after the first one, too)
+//   noread     stop reading for ARG ms (0: never), then on (the client's sends fill the socket and stop)
+//   nofd       MAP_SYSMEM_FD status 0 without its descriptor            twofd     ...with two descriptors
+//   fderr      a status-1 reply that carries a descriptor               fdcfg     a CFG_READ reply that carries one
+//   mmiolen    MMIO_READ status 0 with resp0 = arg1 + 4, and that many bytes
+//   dmasize    MAP_SYSMEM_FD status 0 with resp0 4 KB short of the size asked for (and of the buffer passed)
+//   cfgwide    CFG_READ answered with a value wider than its size       unsolicited  an extra status-0 reply after it
+// Each served request is also counted on stderr as "mock: served N" when MOCK_TG_TRACE=1.
+enum { F_NONE, F_LONGERR, F_HUGEERR, F_SHORT, F_STALL, F_EOF, F_BADSTATUS, F_SPLIT, F_SLOWTAIL, F_SLOWREAD, F_NOREAD,
+       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED };
+static const char *const FAULT_NAMES[] = {"", "longerr", "hugeerr", "short", "stall", "eof", "badstatus", "split", "slowtail",
+                                          "slowread", "noread", "nofd", "twofd", "fderr", "fdcfg", "mmiolen", "dmasize", "cfgwide",
+                                          "unsolicited"};
+static int g_fault;
+static unsigned long g_fault_at = 1, g_fault_arg, g_sreq;
+static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
 
-static int send_resp(int fd, uint8_t status, uint64_t r0, uint64_t r1, int pass_fd) {
+// a reply header carrying npass descriptors (0-2); split: in 5 + 12 bytes, `gap_us` apart
+static int send_resp_n(int fd, uint8_t status, uint64_t r0, uint64_t r1, const int *pass, int npass, int split, int gap_us) {
   tg_resp_t r = {.status = status, .resp0 = r0, .resp1 = r1};
-  char cbuf[CMSG_SPACE(sizeof(int))];
+  char cbuf[CMSG_SPACE(2 * sizeof(int))];
   memset(cbuf, 0, sizeof(cbuf));
   struct iovec iov = {.iov_base = &r, .iov_len = sizeof(r)};
   struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1};
-  if (pass_fd >= 0) {
+  if (npass > 0) {
     msg.msg_control = cbuf;
-    msg.msg_controllen = sizeof(cbuf);
+    msg.msg_controllen = (socklen_t)CMSG_SPACE((size_t)npass * sizeof(int));
     struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
     c->cmsg_level = SOL_SOCKET;
     c->cmsg_type = SCM_RIGHTS;
-    c->cmsg_len = CMSG_LEN(sizeof(int));
-    memcpy(CMSG_DATA(c), &pass_fd, sizeof(int));
+    c->cmsg_len = (socklen_t)CMSG_LEN((size_t)npass * sizeof(int));
+    memcpy(CMSG_DATA(c), pass, (size_t)npass * sizeof(int));
   }
-  if (!g_split) return sendmsg(fd, &msg, 0) == (ssize_t)sizeof(r) ? 0 : -1;
+  if (!split) return sendmsg(fd, &msg, 0) == (ssize_t)sizeof(r) ? 0 : -1;
   iov.iov_len = 5;
   if (sendmsg(fd, &msg, 0) != 5) return -1;
-  usleep(2000);
+  usleep((useconds_t)gap_us);
   return tg_send_all(fd, (uint8_t *)&r + 5, sizeof(r) - 5);
+}
+static int send_resp(int fd, uint8_t status, uint64_t r0, uint64_t r1, int pass_fd) {
+  return send_resp_n(fd, status, r0, r1, &pass_fd, pass_fd >= 0, g_split, 2000);
+}
+// a tail in pieces: `pieces` of them (or `piece` bytes each when pieces is 0), gap_us apart
+static int send_slow(int fd, const uint8_t *p, size_t n, size_t piece, int pieces, int gap_us) {
+  if (pieces > 0) piece = n / (size_t)pieces + 1;
+  for (size_t off = 0; off < n; off += piece) {
+    size_t k = n - off < piece ? n - off : piece;
+    if (tg_send_all(fd, p + off, k)) return -1;
+    if (off + k < n) usleep((useconds_t)gap_us);
+  }
+  return 0;
+}
+static void stall_ms(unsigned long ms) {
+  if (!ms) for (;;) pause();
+  usleep((useconds_t)(ms * 1000));
 }
 
 static int bar_ok(uint32_t bar, uint64_t off, uint64_t len) {
-  return bar < 2 && len <= BULK_MAX && off <= BAR_SIZE[bar] && len <= BAR_SIZE[bar] - off;
+  return bar < 2 && len <= BULK_MAX && off <= g_bar_size[bar] && len <= g_bar_size[bar] - off;
 }
-static int map_sysmem_fd(int fd, uint64_t size) {
+static int map_sysmem_fd(int fd, uint64_t size, int fault) {
   if (g_nsys >= MAX_SYSMEM) return send_resp(fd, 1, 0, 0, -1);   // server.c: status 1, no message
   size_t sz = (size + 0xfff) & ~(size_t)0xfff;
   if (sz < 0x4000) sz = 0x4000;
@@ -86,7 +128,12 @@ static int map_sysmem_fd(int fd, uint64_t size) {
   g_sys[g_nsys].va = va;
   g_sys[g_nsys].size = sz;
   int idx = g_nsys++;
-  int rc = send_resp(fd, 0, sz, (uint64_t)idx, sfd);
+  int rc;
+  if (fault == F_NOFD) rc = send_resp(fd, 0, sz, (uint64_t)idx, -1);
+  else if (fault == F_TWOFD) { int two[2] = {sfd, sfd}; rc = send_resp_n(fd, 0, sz, (uint64_t)idx, two, 2, 0, 0); }
+  else if (fault == F_FDERR) rc = send_resp(fd, 1, 0, 0, sfd);
+  else if (fault == F_DMASIZE) rc = send_resp(fd, 0, sz - 0x1000, (uint64_t)idx, sfd);
+  else rc = send_resp(fd, 0, sz, (uint64_t)idx, sfd);
   close(sfd);
   return rc;
 }
@@ -101,6 +148,7 @@ static uint64_t cfg_get(uint64_t off, uint64_t size) {
 static void serve(int fd) {
   tg_sockbuf(fd);
   tg_req_t q;
+  g_sreq = 0;
   for (;;) {
     ssize_t n = recv(fd, &q, sizeof(q), 0);   // ONE recv, as server.c does
     if (n == 0) break;
@@ -116,16 +164,39 @@ static void serve(int fd) {
     }
     if (g_trace)
       fprintf(stderr, "mock: req cmd=%u bar=%u off=%#llx len=%llu\n", q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
+    ++g_sreq;
+    int persistent = g_fault == F_SPLIT || g_fault == F_SLOWTAIL || g_fault == F_SLOWREAD;
+    int f = g_fault && (g_sreq == g_fault_at || (persistent && g_sreq > g_fault_at)) ? g_fault : F_NONE;
+    if (f && g_sreq == g_fault_at) fprintf(stderr, "mock: FAULT %s on request %lu (cmd %u)\n", FAULT_NAMES[f], g_sreq, q.cmd);
+    if (f == F_EOF) break;
+    if (f == F_NOREAD) { stall_ms(g_fault_arg); f = F_NONE; }
+    if (f == F_STALL) { stall_ms(g_fault_arg); f = F_NONE; }
+    if (f == F_SHORT) { tg_resp_t r = {0}; if (send(fd, &r, 5, 0) != 5) break; stall_ms(0); }
+    if (f == F_LONGERR || f == F_HUGEERR || f == F_BADSTATUS) {
+      if (q.cmd == CMD_MMIO_WRITE && tg_recv_all(fd, g_bulk, q.arg1 <= BULK_MAX ? q.arg1 : 0)) break;
+      static uint8_t msg[1 << 16];
+      memset(msg, 'x', sizeof(msg));
+      uint64_t len = f == F_LONGERR ? (g_fault_arg ? g_fault_arg : 5000) : f == F_HUGEERR ? 1ull << 40 : 0;
+      if (send_resp(fd, f == F_BADSTATUS ? 7 : 1, len, 0, -1)) break;
+      if (f != F_BADSTATUS && tg_send_all(fd, msg, f == F_HUGEERR ? 64 : (size_t)(len < sizeof(msg) ? len : sizeof(msg)))) break;
+      continue;
+    }
     int rc = 0;
     // server.c:203-253, case for case; errors are status 1 with resp0 0 and no message, as server.c sends them
     switch (q.cmd) {
     case CMD_RESIZE_BAR: case CMD_RESET: rc = send_resp(fd, 0, 0, 0, -1); break;
     case CMD_MAP_BAR:
-      rc = q.bar < 2 ? send_resp(fd, 0, 0x100000000ull * (q.bar + 1), BAR_SIZE[q.bar], -1) : send_resp(fd, 1, 0, 0, -1);
+      rc = q.bar < 2 ? send_resp(fd, 0, 0x100000000ull * (q.bar + 1), g_bar_size[q.bar], -1) : send_resp(fd, 1, 0, 0, -1);
       break;
-    case CMD_MAP_SYSMEM_FD: rc = map_sysmem_fd(fd, q.arg0); break;
+    case CMD_MAP_SYSMEM_FD: rc = map_sysmem_fd(fd, q.arg0, f); break;
     case CMD_CFG_READ:
       if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4)) rc = send_resp(fd, 1, 0, 0, -1);
+      else if (f == F_FDCFG) {
+        int nul = open("/dev/null", O_RDONLY);
+        rc = send_resp(fd, 0, cfg_get(q.arg0, q.arg1), 0, nul);
+        if (nul >= 0) close(nul);
+      } else if (f == F_CFGWIDE) rc = send_resp(fd, 0, 0x12345ull << (8 * q.arg1), 0, -1);
+      else if (f == F_SPLIT) rc = send_resp_n(fd, 0, cfg_get(q.arg0, q.arg1), 0, NULL, 0, 1, 20000);
       else rc = send_resp(fd, 0, cfg_get(q.arg0, q.arg1), 0, -1);
       break;
     case CMD_CFG_WRITE:
@@ -140,14 +211,32 @@ static void serve(int fd) {
       if (q.arg0 > UINT64_MAX - q.arg1) { fprintf(stderr, "mock: DANGER offset+length wraps: server.c validate_bar would pass it\n"); rc = -1; break; }
       if (q.cmd == CMD_MMIO_READ) {
         if (!bar_ok(q.bar, q.arg0, q.arg1)) { rc = send_resp(fd, 1, 0, 0, -1); break; }
-        rc = send_resp(fd, 0, q.arg1, 0, -1) || tg_send_all(fd, g_bar[q.bar] + q.arg0, q.arg1);
+        const uint8_t *src = g_bar[q.bar] + q.arg0;
+        if (f == F_MMIOLEN && q.arg1 + 4 <= BULK_MAX) {   // claims and sends 4 bytes more than asked for (from a scratch copy: maybe past the BAR)
+          memcpy(g_bulk, src, q.arg1);
+          memset(g_bulk + q.arg1, 0xee, 4);
+          rc = send_resp(fd, 0, q.arg1 + 4, 0, -1) || tg_send_all(fd, g_bulk, q.arg1 + 4);
+        } else if (f == F_SPLIT) rc = send_resp_n(fd, 0, q.arg1, 0, NULL, 0, 1, 20000) || send_slow(fd, src, q.arg1, 0, 3, 20000);
+        else if (f == F_SLOWTAIL || f == F_SLOWREAD) rc = send_resp(fd, 0, q.arg1, 0, -1) || send_slow(fd, src, q.arg1, g_fault_arg ? g_fault_arg : 4096, 0, 1000);
+        else rc = send_resp(fd, 0, q.arg1, 0, -1) || tg_send_all(fd, src, q.arg1);
       } else {
-        if (tg_recv_all(fd, g_bulk, q.arg1)) { rc = -1; break; }
+        if (f == F_SLOWREAD) {
+          for (uint64_t got = 0; got < q.arg1;) {
+            size_t piece = g_fault_arg ? g_fault_arg : 4096;
+            size_t k = q.arg1 - got < piece ? (size_t)(q.arg1 - got) : piece;
+            if (tg_recv_all(fd, g_bulk + got, k)) { rc = -1; break; }
+            got += k;
+            usleep(1000);
+          }
+          if (rc) break;
+        } else if (tg_recv_all(fd, g_bulk, q.arg1)) { rc = -1; break; }
         if (bar_ok(q.bar, q.arg0, q.arg1)) memcpy(g_bar[q.bar] + q.arg0, g_bulk, q.arg1);
       }
       break;
     default: rc = send_resp(fd, 1, 0, 0, -1);   // server.c:249-252: nothing consumed
     }
+    if (!rc && f == F_UNSOLICITED) rc = send_resp(fd, 0, 0, 0, -1);
+    if (g_trace) fprintf(stderr, "mock: served %lu\n", g_sreq);
     if (rc) break;
   }
   for (int i = 0; i < g_nsys; i++) munmap(g_sys[i].va, g_sys[i].size);
@@ -168,14 +257,22 @@ int main(int argc, char **argv) {
   memset(g_cfg, 0, sizeof(g_cfg));
   uint32_t id = 0x250410de, cmd = getenv("MOCK_TG_PCI_COMMAND") ? (uint32_t)strtoul(getenv("MOCK_TG_PCI_COMMAND"), NULL, 0) : 0x0002;
   g_flip_after = getenv("MOCK_TG_FLIP_AFTER") ? strtoul(getenv("MOCK_TG_FLIP_AFTER"), NULL, 0) : 0;
+  if (getenv("MOCK_TG_BAR1_MB")) g_bar_size[1] = (uint64_t)strtoul(getenv("MOCK_TG_BAR1_MB"), NULL, 0) << 20;
+  const char *fk = getenv("MOCK_TG_FAULT");
+  if (fk && *fk) {
+    for (int k = 1; k < (int)(sizeof(FAULT_NAMES) / sizeof(FAULT_NAMES[0])); k++) if (!strcmp(fk, FAULT_NAMES[k])) g_fault = k;
+    if (!g_fault) { fprintf(stderr, "mock: unknown MOCK_TG_FAULT %s\n", fk); return 2; }
+    if (getenv("MOCK_TG_FAULT_AT")) g_fault_at = strtoul(getenv("MOCK_TG_FAULT_AT"), NULL, 0);
+    if (getenv("MOCK_TG_FAULT_ARG")) g_fault_arg = strtoul(getenv("MOCK_TG_FAULT_ARG"), NULL, 0);
+  }
   memcpy(g_cfg, &id, 4);
   memcpy(g_cfg + TG_PCI_COMMAND, &cmd, 2);
   g_bulk = malloc(BULK_MAX);
   for (int b = 0; b < 2; b++) {
-    g_bar[b] = malloc(BAR_SIZE[b]);
+    g_bar[b] = malloc(g_bar_size[b]);
     if (!g_bar[b] || !g_bulk) { fprintf(stderr, "mock: out of memory\n"); return 1; }
     uint32_t x = 0x9e3779b9u * (uint32_t)(b + 1);
-    for (uint64_t i = 0; i < BAR_SIZE[b] / 4; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; memcpy(g_bar[b] + i * 4, &x, 4); }
+    for (uint64_t i = 0; i < g_bar_size[b] / 4; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; memcpy(g_bar[b] + i * 4, &x, 4); }
   }
   int lis = tg_listen(path, 1);
   if (lis < 0) return 1;

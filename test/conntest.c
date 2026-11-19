@@ -1,0 +1,825 @@
+// conntest: the client side of the wire under fault injection (mock_tg's MOCK_TG_FAULT knobs). The tests cover audit
+// C1 (its stream-desync part), H1, H2 and H4 and the test gaps beside them (docs/audit/A-B-transport-teardown.md).
+// Every case is written once, against a client adapter, and runs on either of two clients:
+//   NEW  common/tg_conn.c, the engine (the default);
+//   OLD  phase 0's client layer: tg.c's blocking tg_send_all/tg_recv_all, the unbounded tg_resp_tail and tgc.c's
+//        rpc. It is shaped like macuda's pci_tinygpu.c rpc() and has no deadline, no reply check and no state.
+// `conntest BUILD_DIR --old` runs the OLD client. Each case says what it expects there:
+//   RED    it fails on OLD; it is a real test of the fix;
+//   GREEN  OLD already gets it right; the case guards the property in the new engine, and says where it was red
+//          (macuda);
+//   NEW    no old behaviour exists (an API only the engine has); skipped on OLD.
+// With --old the run passes only when every RED case fails and every GREEN case passes. That proves the tests bite.
+// Each case runs in its own forked child with its own mock, under a watchdog: a hang fails the case instead of the
+// run. Nothing here names the real server's socket: TMPDIR is a fresh fake directory and every socket is in /tmp.
+//   usage: conntest BUILD_DIR [--old] [CASE...]
+#include "../common/tgc.h"
+#ifndef CONNTEST_OLD_ONLY
+#include "../common/tg_conn.h"
+#else
+#include "../common/tg_conn.h"   // the API under test (no implementation linked in this build)
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int checks, fails;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
+
+static char g_dir[256], g_mock[600];
+static int g_old;
+
+// ---- the client adapter ----
+typedef struct {
+  const char *name;
+  void *(*wrap)(int fd);
+  int (*call)(void *h, const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tl, int *fd_out, int ms);
+  int (*write)(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, int ms);
+  int (*read)(void *h, uint32_t bar, uint64_t off, void *dst, uint64_t n, int ms);
+  int (*state)(void *h);
+  // the engine's own API: NULL on OLD
+  int (*progress)(void *h, tg_progress_t *p);
+  int (*issue)(void *h, uint32_t bar, uint64_t off, uint32_t len, tg_tok_t *t, int ms);
+  int (*take)(void *h, tg_tok_t t, void *dst, uint32_t len, int ms);
+  int (*drain)(void *h, const void *pl, uint64_t plen, int ms);
+  int (*rescue)(void *h, const tg_req_t *q, tg_resp_t *r, int ms);
+} client_t;
+
+// OLD: tgc_rpc / tgc_post over tg_send_all / tg_recv_all, as phase 0's test client and macuda use them
+typedef struct { int fd; } old_t;
+static void *old_wrap(int fd) { old_t *o = calloc(1, sizeof(*o)); if (o) o->fd = fd; return o; }
+static int old_call(void *h, const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tl, int *fd_out, int ms) {
+  (void)ms;
+  size_t n = 0;
+  int rc = tgc_rpc(((old_t *)h)->fd, q->cmd, q->bar, q->arg0, q->arg1, q->arg2, NULL, 0, r, tail, cap, &n, fd_out);
+  if (tl) *tl = n < cap ? n : cap;   // tgc reports the whole tail; the engine, the bytes stored
+  return rc < 0 ? TG_E_DEAD : rc;
+}
+static int old_write(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, int ms) {
+  (void)ms;
+  return tgc_post(((old_t *)h)->fd, CMD_MMIO_WRITE, bar, off, src, (size_t)n) ? TG_E_DEAD : 0;
+}
+static int old_read(void *h, uint32_t bar, uint64_t off, void *dst, uint64_t n, int ms) {
+  (void)ms;
+  tg_resp_t r;
+  int rc = tgc_rpc(((old_t *)h)->fd, CMD_MMIO_READ, bar, off, n, 0, NULL, 0, &r, dst, (size_t)n, NULL, NULL);
+  return rc < 0 ? TG_E_DEAD : rc;
+}
+static int old_state(void *h) { (void)h; return TG_CONN_OK; }   // it has none: it never notices anything
+static const client_t OLD = {"OLD", old_wrap, old_call, old_write, old_read, old_state, NULL, NULL, NULL, NULL, NULL};
+
+#ifndef CONNTEST_OLD_ONLY
+static void *new_wrap(int fd) { tg_conn_t *c = malloc(sizeof(*c)); if (c) tg_conn_init(c, fd); return c; }
+static int new_call(void *h, const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tl, int *fd_out, int ms) {
+  return tg_call(h, q, r, tail, cap, tl, fd_out, tg_deadline_ms((uint64_t)ms));
+}
+static int new_write(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, int ms) { return tg_mmio_write(h, bar, off, src, n, tg_deadline_ms((uint64_t)ms)); }
+static int new_read(void *h, uint32_t bar, uint64_t off, void *dst, uint64_t n, int ms) { return tg_mmio_read(h, bar, off, dst, n, tg_deadline_ms((uint64_t)ms)); }
+static int new_state(void *h) { return tg_conn_state(h, NULL, 0); }
+static int new_progress(void *h, tg_progress_t *p) { return tg_conn_progress(h, p); }
+static int new_issue(void *h, uint32_t bar, uint64_t off, uint32_t len, tg_tok_t *t, int ms) { return tg_read_issue(h, bar, off, len, t, tg_deadline_ms((uint64_t)ms)); }
+static int new_take(void *h, tg_tok_t t, void *dst, uint32_t len, int ms) { return tg_read_take(h, t, dst, len, tg_deadline_ms((uint64_t)ms)); }
+static int new_drain(void *h, const void *pl, uint64_t plen, int ms) { return tg_conn_drain(h, pl, plen, tg_deadline_ms((uint64_t)ms)); }
+static int new_rescue(void *h, const tg_req_t *q, tg_resp_t *r, int ms) { return tg_rescue_call(h, q, r, tg_deadline_ms((uint64_t)ms)); }
+static const client_t NEW = {"NEW", new_wrap, new_call, new_write, new_read, new_state, new_progress, new_issue, new_take, new_drain, new_rescue};
+static const char *sname(int s) { return tg_conn_state_name(s); }
+#else
+static const char *sname(int s) { static char b[16]; snprintf(b, sizeof(b), "%d", s); return b; }
+#endif
+
+// ---- per-case harness: one mock, one connection ----
+static const client_t *C;
+static void *H;
+static int g_fd = -1;
+static tgc_proc_t g_mp;
+static char g_sock[400], g_mlog[400];
+
+static uint64_t ms_since(uint64_t t0) { return (tgc_now_ns() - t0) / 1000000ull; }
+static int count_lines(const char *log, const char *needle) {
+  FILE *f = fopen(log, "r");
+  if (!f) return 0;
+  char line[1024];
+  int n = 0;
+  while (fgets(line, sizeof(line), f)) n += strstr(line, needle) != NULL;
+  fclose(f);
+  return n;
+}
+static int mock_reqs(void) { usleep(30000); return count_lines(g_mlog, "mock: req "); }
+static int mock_has(const char *s) { return tgc_log_has(g_mlog, s); }
+static int open_fds(void) { int n = 0; for (int i = 0; i < 4096; i++) n += fcntl(i, F_GETFD) != -1; return n; }
+static int cloexec(int fd) { int fl = fcntl(fd, F_GETFD); return fl != -1 && (fl & FD_CLOEXEC); }
+
+// start a mock with the given environment (NAME=VALUE ..., NULL-terminated), connect, and wrap the connection
+static int start(const char *const env[]) {
+  snprintf(g_sock, sizeof(g_sock), "%s/m%d.sock", g_dir, (int)getpid());
+  snprintf(g_mlog, sizeof(g_mlog), "%s/m%d.log", g_dir, (int)getpid());
+  setenv("MOCK_TG_TRACE", "1", 1);
+  for (int i = 0; env && env[i]; i++) putenv((char *)env[i]);   // this process is the case's own child
+  if (tgc_spawn(&g_mp, g_mlog, (char *[]){g_mock, "--listen", g_sock, NULL}) || tgc_wait_path(g_sock, 5000)) {
+    CHECK(0, "the mock started");
+    return -1;
+  }
+  g_fd = tgc_connect_wait(g_sock, 3000);
+  CHECK(g_fd >= 0, "connected to the mock");
+  if (g_fd < 0) return -1;
+  H = C->wrap(g_fd);
+  return H ? 0 : -1;
+}
+static void stop(void) {
+  tgc_stop(&g_mp);
+  CHECK(!mock_has("SHORT HEADER"), "the mock never read a short request header");
+}
+static tg_req_t RQ(uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1, uint64_t a2) {
+  tg_req_t q = {.cmd = cmd, .dev_id = 0, .bar = bar, .arg0 = a0, .arg1 = a1, .arg2 = a2};
+  return q;
+}
+static int cfg_read(uint64_t off, uint64_t size, uint64_t *v, int ms) {
+  tg_req_t q = RQ(CMD_CFG_READ, 0, off, size, 0);
+  tg_resp_t r = {0};
+  int rc = C->call(H, &q, &r, NULL, 0, NULL, NULL, ms);
+  if (v) *v = r.resp0;
+  return rc;
+}
+static int st(void) { return C->state(H); }
+static int prog(tg_progress_t *p) {
+  memset(p, 0, sizeof(*p));
+  return C->progress ? C->progress(H, p) : -100;   // OLD: no report at all
+}
+static void fill(uint8_t *p, size_t n, uint32_t seed) {
+  for (size_t i = 0; i < n; i++) { seed = seed * 1664525u + 1013904223u; p[i] = (uint8_t)(seed >> 24); }
+}
+#define ID 0x250410deu   // the mock's vendor/device id at config offset 0
+
+// ===================== H1: replies out of contract =====================
+
+// an error message over TG_MAX_ERRMSG: no plausible length, so the stream is broken (red in macuda as well, probe
+// "longmsg": 255 read, the rest parsed as the next header)
+static void c_long_error(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=5000", NULL})) return;
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "the first read is in step");
+  int rc = cfg_read(0, 4, &v, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "a 5000-byte error message (over TG_MAX_ERRMSG) latches BROKEN: rc %d, state %s", rc, sname(st()));
+  CHECK(cfg_read(0, 4, &v, 1000) == TG_E_DEAD, "and the next call is refused");
+  CHECK(mock_reqs() == 2, "nothing after it reached the mock (%d requests)", mock_reqs());
+  stop();
+}
+// the audit probe's 300-byte message: plausible, so it is read whole and the stream stays in step (red only in
+// macuda, pci_tinygpu.c:256-258, which read 255 and left the rest)
+static void c_error_300(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=300", NULL})) return;
+  char msg[255];
+  size_t tl = 0;
+  tg_req_t q = RQ(CMD_CFG_READ, 0, 0, 4, 0);
+  tg_resp_t r;
+  int rc = C->call(H, &q, &r, msg, sizeof(msg), &tl, NULL, 1000);
+  CHECK(rc == 1 && tl == 255 && msg[0] == 'x' && msg[254] == 'x', "a 300-byte error message: status 1, 255 bytes kept (rc %d, %zu)", rc, tl);
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID && st() == TG_CONN_OK, "the rest of it was read: the next reply is in step (%#llx)", (unsigned long long)v);
+  stop();
+}
+// resp0 = 2^40 with 64 bytes behind it: no deadline-free client survives that (gap 6/8)
+static void c_huge_error(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=hugeerr", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  uint64_t t0 = tgc_now_ns();
+  int rc = cfg_read(0, 4, NULL, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_BROKEN && ms_since(t0) < 500, "an error length of 2^40 latches BROKEN at once (rc %d, %s, %llu ms)", rc, sname(st()), (unsigned long long)ms_since(t0));
+  stop();
+}
+static void c_bad_status(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=badstatus", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  int rc = cfg_read(0, 4, NULL, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "status 7, which server.c never sends, latches BROKEN (rc %d, %s)", rc, sname(st()));
+  stop();
+}
+// gap 7: status 0 with resp0 != arg1
+static void c_mmio_len(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=mmiolen", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  uint32_t v = 0;
+  tg_req_t q = RQ(CMD_MMIO_READ, 0, 0x100, 4, 0);
+  tg_resp_t r;
+  size_t tl = 0;
+  int rc = C->call(H, &q, &r, &v, sizeof(v), &tl, NULL, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "an MMIO_READ of 4 answered with resp0 8 latches BROKEN (rc %d, %s)", rc, sname(st()));
+  uint64_t c = 0;
+  rc = cfg_read(0, 4, &c, 1000);
+  CHECK(rc == TG_E_DEAD, "the next call is refused, not read from the 4 bytes left over (rc %d, value %#llx)", rc, (unsigned long long)c);
+  CHECK(mock_reqs() == 1, "nothing after it reached the mock (%d requests)", mock_reqs());
+  stop();
+}
+static void c_cfg_wide(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=cfgwide", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  uint64_t v = 0;
+  int rc = cfg_read(4, 2, &v, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_PEER, "a 2-byte CFG_READ answered %#llx latches PEER (rc %d, %s)", (unsigned long long)v, rc, sname(st()));
+  stop();
+}
+// a reply no request asked for (it would be taken as the next call's)
+static void c_unsolicited(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=unsolicited", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "the first read is in step");
+  usleep(100000);   // the extra reply is on the socket by now
+  int rc = cfg_read(0, 4, &v, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "bytes no request asked for latch BROKEN instead of answering the next call (rc %d, value %#llx, %s)", rc, (unsigned long long)v, sname(st()));
+  CHECK(mock_reqs() == 1, "and the call was not sent (%d requests)", mock_reqs());
+  stop();
+}
+
+// ===================== H1 / gap 5 / gap 9: descriptors =====================
+
+static int map_fd(uint64_t size, tg_resp_t *r, int *fd, int ms) {
+  tg_req_t q = RQ(CMD_MAP_SYSMEM_FD, 0, size, 0, 0);
+  *fd = -1;
+  return C->call(H, &q, r, NULL, 0, NULL, fd, ms);
+}
+static void c_fd_ok(void) {
+  if (start(NULL)) return;
+  CHECK(cloexec(g_fd), "the connection's socket is close-on-exec");
+  tg_resp_t r;
+  int fd;
+  int rc = map_fd(64 << 10, &r, &fd, 1000);
+  CHECK(rc == 0 && fd >= 0 && r.resp0 == 64 << 10, "MAP_SYSMEM_FD 64 KB: one descriptor (rc %d fd %d)", rc, fd);
+  if (fd >= 0) {
+    CHECK(cloexec(fd), "the received descriptor is close-on-exec");
+    uint64_t *m = mmap(NULL, 64 << 10, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(m != MAP_FAILED && m[0] && m[1] == 64 << 10, "it maps the server's buffer");
+    if (m != MAP_FAILED) munmap(m, 64 << 10);
+    close(fd);
+  }
+  stop();
+}
+// gap 5: the fd reply split across reads (server.c sends it in one sendmsg, a non-conforming peer may not)
+static void c_fd_split(void) {
+  if (start((const char *[]){"MOCK_TG_SPLIT=1", NULL})) return;
+  tg_resp_t r;
+  int fd;
+  int rc = map_fd(64 << 10, &r, &fd, 2000);
+  CHECK(rc == 0 && fd >= 0 && r.resp0 == 64 << 10, "an fd reply in 5 + 12 bytes is read whole, with its descriptor (rc %d fd %d)", rc, fd);
+  if (fd >= 0) close(fd);
+  uint64_t v = 0;
+  rc = cfg_read(0, 4, &v, 2000);
+  CHECK(rc == 0 && v == ID, "the next reply is in step (rc %d, %#llx)", rc, (unsigned long long)v);
+  stop();
+}
+static void c_fd_missing(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=nofd", NULL})) return;
+  tg_resp_t r;
+  int fd, before = open_fds();
+  int rc = map_fd(64 << 10, &r, &fd, 1000);
+  CHECK(rc == TG_E_DEAD && fd == -1 && st() == TG_CONN_PEER, "status 0 without its descriptor latches PEER, not success without memory (rc %d fd %d %s)", rc, fd, sname(st()));
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && p.drainable && p.owed == 0, "the stream is still on a boundary: drainable, nothing owed");
+  if (fd >= 0) close(fd);
+  CHECK(open_fds() == before, "no descriptor left open");
+  stop();
+}
+static void c_fd_extra(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=twofd", NULL})) return;
+  tg_resp_t r;
+  int fd, before = open_fds();
+  int rc = map_fd(64 << 10, &r, &fd, 1000);
+  CHECK(rc == TG_E_DEAD && fd == -1 && st() == TG_CONN_PEER, "two descriptors latch PEER (rc %d fd %d %s)", rc, fd, sname(st()));
+  if (fd >= 0) close(fd);
+  CHECK(open_fds() == before, "both were closed: %d open before, %d after", before, open_fds());
+  stop();
+}
+static void c_fd_on_error(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=fderr", NULL})) return;
+  tg_resp_t r;
+  int fd, before = open_fds();
+  int rc = map_fd(64 << 10, &r, &fd, 1000);
+  CHECK(rc == TG_E_DEAD && fd == -1 && st() == TG_CONN_PEER, "a descriptor on an error reply latches PEER (rc %d fd %d %s)", rc, fd, sname(st()));
+  CHECK(open_fds() == before, "and it was closed, not handed out with the error: %d open before, %d after", before, open_fds());
+  stop();
+}
+static void c_fd_on_cfg(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=fdcfg", NULL})) return;
+  int before = open_fds();
+  int rc = cfg_read(0, 4, NULL, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_PEER, "a descriptor on a CFG_READ reply latches PEER (rc %d %s)", rc, sname(st()));
+  CHECK(open_fds() == before, "and it was closed");
+  stop();
+}
+static void c_dma_size(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=dmasize", NULL})) return;
+  tg_resp_t r;
+  int fd, before = open_fds();
+  int rc = map_fd(64 << 10, &r, &fd, 1000);
+  CHECK(rc == TG_E_DEAD && fd == -1 && st() == TG_CONN_PEER, "a DMA buffer 4 KB short of the size asked for latches PEER (rc %d resp0 %#llx %s)", rc, (unsigned long long)r.resp0, sname(st()));
+  if (fd >= 0) close(fd);
+  CHECK(open_fds() == before, "its descriptor was closed");
+  stop();
+}
+
+// ===================== H1: reads split, short, interrupted =====================
+
+static void c_split(void) {
+  if (start((const char *[]){"MOCK_TG_SPLIT=1", "MOCK_TG_FAULT=split", "MOCK_TG_FAULT_AT=2", NULL})) return;
+  static uint8_t a[4096], b[4096];
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 2000) == 0 && v == ID, "a header in 5 + 12 bytes, 2 ms apart");
+  tg_req_t q = RQ(CMD_MMIO_READ, 1, 0x1000, sizeof(a), 0);
+  tg_resp_t r;
+  size_t tl = 0;
+  CHECK(C->call(H, &q, &r, a, sizeof(a), &tl, NULL, 3000) == 0 && tl == sizeof(a), "a 4 KB read: header split 20 ms apart, tail in thirds");
+  CHECK(C->read(H, 1, 0x1000, b, sizeof(b), 3000) == 0 && !memcmp(a, b, sizeof(a)), "read again, the same bytes");
+  CHECK(cfg_read(0, 4, &v, 2000) == 0 && v == ID && st() == TG_CONN_OK, "and in step after");
+  stop();
+}
+// gap 6: the reply stops after 5 header bytes
+static void c_short(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=short", "MOCK_TG_FAULT_AT=1", NULL})) return;
+  uint64_t t0 = tgc_now_ns();
+  int rc = cfg_read(0, 4, NULL, 300);
+  uint64_t el = ms_since(t0);
+  CHECK(rc == TG_E_DEAD && el >= 250 && el < 1500, "a reply cut after 5 bytes: the call returns at its deadline (rc %d, %llu ms)", rc, (unsigned long long)el);
+  CHECK(st() == TG_CONN_DESYNC, "DESYNC: a reply partly received (%s)", sname(st()));
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && p.owed == 1 && p.recv_have == 5 && p.recv_left == TG_TAIL_UNKNOWN && p.drainable && !p.send_partial,
+        "progress: 1 owed, 5 bytes in hand, the rest unknown, still drainable (owed %u have %llu)", p.owed, (unsigned long long)p.recv_have);
+  CHECK(fcntl(g_fd, F_GETFD) != -1, "the engine did not close the fd");
+  stop();
+}
+// gap 4/5: SIGUSR1 without SA_RESTART, every 300 us, while a 16 MB write is read slowly (past the 8 MB the socket
+// buffers hold: kern.ipc.maxsockbuf clamps tg_sockbuf's 64 MB) and an 8 MB read is sent slowly
+static volatile sig_atomic_t g_sigs;
+static void on_usr1(int s) { (void)s; g_sigs++; }
+static pthread_t g_main;
+static volatile int g_stop_sig;
+static void *pester(void *a) {
+  (void)a;
+  while (!g_stop_sig) { pthread_kill(g_main, SIGUSR1); usleep(300); }
+  return NULL;
+}
+static void c_eintr(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=slowread", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=65536", NULL})) return;
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = on_usr1;   // sa_flags 0: no SA_RESTART, so blocking calls return EINTR
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGUSR1, &sa, NULL);
+  static uint8_t w[16 << 20], rd[8 << 20];
+  fill(w, sizeof(w), 7);
+  g_main = pthread_self();
+  pthread_t th;
+  pthread_create(&th, NULL, pester, NULL);
+  sig_atomic_t s0 = g_sigs;
+  int rc = C->write(H, 1, 0x200000, w, sizeof(w), 10000);
+  sig_atomic_t s1 = g_sigs;
+  int rc2 = C->read(H, 1, 0x200000, rd, sizeof(rd), 10000);
+  sig_atomic_t s2 = g_sigs;
+  g_stop_sig = 1;
+  pthread_join(th, NULL);
+  CHECK(rc == 0 && s1 - s0 > 50, "a 16 MB write, read by the mock 64 KB per ms, completes under %d signals", (int)(s1 - s0));
+  CHECK(rc2 == 0 && s2 - s1 > 50 && !memcmp(w, rd, sizeof(rd)), "an 8 MB read, sent 64 KB per ms, completes under %d signals, every byte right", (int)(s2 - s1));
+  CHECK(st() == TG_CONN_OK, "and nothing latched (%s)", sname(st()));
+  tg_progress_t p;
+  if (C->progress) CHECK(prog(&p) == 0 && p.eintr > 0, "the engine saw and retried %llu EINTRs: the signals landed mid-transfer", (unsigned long long)p.eintr);
+  stop();
+}
+
+// ===================== H2: every wait bounded =====================
+
+// gap 8: the server takes a request and never answers
+static void c_stall(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=0", NULL})) return;
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "the first read is answered");
+  uint64_t t0 = tgc_now_ns();
+  int rc = cfg_read(0, 4, &v, 300);
+  uint64_t el = ms_since(t0);
+  CHECK(rc == TG_E_DEAD && el >= 250 && el < 1500, "a reply that never comes: the call returns at its deadline (rc %d, %llu ms)", rc, (unsigned long long)el);
+  CHECK(st() == TG_CONN_LATE, "LATE: the stream intact, the reply merely late (%s)", sname(st()));
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && p.owed == 1 && p.recv_have == 0 && !p.send_partial && p.drainable, "progress: 1 owed, on a boundary, drainable");
+  // sticky: every call fails at once and nothing more is sent
+  t0 = tgc_now_ns();
+  uint32_t w = 1;
+  CHECK(cfg_read(0, 4, &v, 1000) == TG_E_DEAD, "a call after it is refused");
+  CHECK(C->write(H, 0, 0x100, &w, 4, 1000) == TG_E_DEAD, "a posted write is refused");
+  CHECK(C->read(H, 0, 0x100, &w, 4, 1000) == TG_E_DEAD, "a read is refused");
+  tg_tok_t t;
+  if (C->issue) CHECK(C->issue(H, 0, 0x100, 4, &t, 1000) == TG_E_DEAD, "a split read is refused");
+  CHECK(ms_since(t0) < 100, "all at once, not after their deadlines (%llu ms)", (unsigned long long)ms_since(t0));
+  CHECK(st() == TG_CONN_LATE, "the state is still the first cause (%s)", sname(st()));
+  CHECK(mock_reqs() == 2, "nothing after it reached the mock (%d requests)", mock_reqs());
+  CHECK(fcntl(g_fd, F_GETFD) != -1, "the engine did not close the fd");
+  stop();
+}
+// the server stops reading during a 24 MB write (past the 8 MB the socket buffers hold): the request is cut, and
+// the engine knows where (gap 2's stall)
+static void c_send_stall(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=noread", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=0", NULL})) return;
+  static uint8_t w[24 << 20];
+  fill(w, sizeof(w), 3);
+  uint64_t t0 = tgc_now_ns();
+  int rc = C->write(H, 1, 0, w, sizeof(w), 300);
+  uint64_t el = ms_since(t0);
+  CHECK(rc == TG_E_DEAD && el >= 250 && el < 1500, "a write the server stops reading: it returns at its deadline (rc %d, %llu ms)", rc, (unsigned long long)el);
+  CHECK(st() == TG_CONN_DESYNC, "DESYNC: a request partly sent (%s)", sname(st()));
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && p.send_partial && p.send_left > 0 && p.send_payload_left == p.send_left && p.send_req.arg1 == sizeof(w) && p.owed == 0 && p.drainable,
+        "progress: header out whole, %llu payload bytes still to go, nothing owed", (unsigned long long)p.send_left);
+  stop();
+}
+// the owner's path: stall -> LATE -> the server answers late -> drain -> bus-master clear on the drained stream,
+// while ordinary calls stay refused (design.zh-TW.md, decided 1 and 2)
+static void c_drain_rescue(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=700", "MOCK_TG_PCI_COMMAND=0x406", NULL})) return;
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "the first read is answered");
+  CHECK(cfg_read(TG_PCI_COMMAND, 2, &v, 200) == TG_E_DEAD && st() == TG_CONN_LATE, "the PCI_COMMAND read is late: LATE");
+  CHECK(cfg_read(0, 4, &v, 1000) == TG_E_DEAD, "ordinary calls are refused");
+  tg_resp_t r;
+  tg_req_t rd = RQ(CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0), wr = RQ(CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, 0x402);
+  CHECK(C->rescue(H, &rd, &r, 1000) == TG_E_INVAL, "the rescue call is refused while a reply is still owed");
+  CHECK(C->drain(H, NULL, 0, 3000) == 0, "the drain waits for the late reply and drops it");
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && p.owed == 0 && p.recv_have == 0 && !p.send_partial && p.state == TG_CONN_LATE, "drained: nothing owed, on a boundary, still latched LATE");
+  CHECK(C->rescue(H, &rd, &r, 1000) == 0 && r.resp0 == 0x406, "the clear's first read: PCI_COMMAND %#llx, bus master on", (unsigned long long)r.resp0);
+  CHECK(C->rescue(H, &wr, &r, 1000) == 0, "the clear's write: bus master off");
+  CHECK(C->rescue(H, &rd, &r, 1000) == 0 && r.resp0 == 0x402, "the clear's read-back: %#llx", (unsigned long long)r.resp0);
+  tg_req_t mm = RQ(CMD_MMIO_READ, 0, 0, 4, 0);
+  CHECK(C->rescue(H, &mm, &r, 1000) == TG_E_INVAL, "the rescue call takes only CFG_READ and CFG_WRITE");
+  CHECK(cfg_read(0, 4, &v, 1000) == TG_E_DEAD && st() == TG_CONN_LATE, "ordinary calls are still refused, the state still LATE");
+  CHECK(mock_has("mock: req cmd=4 bar=0 off=0x4 len=2"), "the CFG_WRITE reached the mock");
+  stop();
+}
+// a cut write finished by the drain with the same payload; the data then lands whole
+static void c_drain_send(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=noread", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=600", NULL})) return;
+  static uint8_t w[24 << 20], rd[24 << 20];
+  fill(w, sizeof(w), 11);
+  CHECK(C->write(H, 1, 0x100000, w, sizeof(w), 200) == TG_E_DEAD && st() == TG_CONN_DESYNC, "the write is cut: DESYNC");
+  CHECK(C->drain(H, NULL, 0, 3000) == TG_E_INVAL, "the drain refuses to finish it without its payload");
+  CHECK(C->drain(H, w, sizeof(w) - 4, 3000) == TG_E_INVAL, "or with a payload of another length");
+  CHECK(C->drain(H, w, sizeof(w), 5000) == 0, "with the same payload it finishes the message");
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && !p.send_partial && p.owed == 0, "nothing partly sent, nothing owed");
+  tg_resp_t r;
+  tg_req_t rd0 = RQ(CMD_CFG_READ, 0, 0, 4, 0);
+  CHECK(C->rescue(H, &rd0, &r, 2000) == 0 && r.resp0 == ID, "a rescue read after it is in step");
+  // a fresh session (the mock keeps its BARs) reads the data back
+  close(g_fd);
+  g_fd = tgc_connect_wait(g_sock, 3000);
+  H = C->wrap(g_fd);
+  CHECK(C->read(H, 1, 0x100000, rd, sizeof(rd), 5000) == 0 && !memcmp(w, rd, sizeof(w)), "every byte of the 24 MB write landed");
+  stop();
+}
+// the send waits with NOTHING sent (the socket already full): LATE, not DESYNC, and no reply is owed for it
+static void c_send_nothing(void) {
+  int sv[2];
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+  int one = 1, small = 4096;
+  setsockopt(sv[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+  setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+  setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+  static uint8_t junk[1 << 16];
+  memset(junk, 0xff, sizeof(junk));
+  int fl = fcntl(sv[0], F_GETFL);
+  fcntl(sv[0], F_SETFL, fl | O_NONBLOCK);
+  size_t filled = 0;
+  for (;;) { ssize_t n = send(sv[0], junk, sizeof(junk), 0); if (n <= 0) break; filled += (size_t)n; }
+  fcntl(sv[0], F_SETFL, fl);
+  g_fd = sv[0];
+  H = C->wrap(sv[0]);
+  uint64_t t0 = tgc_now_ns();
+  int rc = cfg_read(0, 4, NULL, 200);
+  CHECK(rc == TG_E_DEAD && ms_since(t0) < 1500 && st() == TG_CONN_LATE, "a full socket: the call returns at its deadline, LATE (rc %d, %s)", rc, sname(st()));
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && !p.send_partial && p.owed == 0 && p.drainable, "nothing went out, so nothing is owed for it");
+  CHECK(C->drain && C->drain(H, NULL, 0, 200) == 0, "a drain has nothing to do");
+  // the peer reads everything: the junk, and no request header after it
+  size_t got = 0;
+  int extra = 0;
+  for (;;) {
+    struct pollfd pf = {.fd = sv[1], .events = POLLIN};
+    if (poll(&pf, 1, 100) <= 0) break;
+    ssize_t n = recv(sv[1], junk, sizeof(junk), 0);
+    if (n <= 0) break;
+    for (ssize_t i = 0; i < n; i++) extra += junk[i] != 0xff;
+    got += (size_t)n;
+  }
+  CHECK(got == filled && !extra, "the peer got the %zu filler bytes and nothing else (%zu, %d other)", filled, got, extra);
+  close(sv[1]);
+  close(sv[0]);
+}
+static void c_eof(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=eof", "MOCK_TG_FAULT_AT=2", NULL})) return;
+  CHECK(cfg_read(0, 4, NULL, 1000) == 0, "the first read is answered");
+  uint64_t t0 = tgc_now_ns();
+  int rc = cfg_read(0, 4, NULL, 1000);
+  CHECK(rc == TG_E_DEAD && ms_since(t0) < 500 && st() == TG_CONN_CLOSED, "the server ends the session: CLOSED at once (rc %d, %s)", rc, sname(st()));
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && !p.drainable, "not drainable");
+  stop();
+}
+// SIGPIPE at its default, a socket without SO_NOSIGPIPE (a socketpair; tg_connect would set it), the peer gone
+static void c_sigpipe(void) {
+  signal(SIGPIPE, SIG_DFL);
+  int sv[2];
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+  close(sv[1]);
+  g_fd = sv[0];
+  H = C->wrap(sv[0]);
+  int rc = cfg_read(0, 4, NULL, 500);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_CLOSED, "a call to a closed peer fails, CLOSED, and the process is alive (rc %d)", rc);
+  close(sv[0]);
+}
+
+// ===================== H4: writes over 64 MB =====================
+
+static void c_write_64mb(void) {
+  if (start((const char *[]){"MOCK_TG_BAR1_MB=160", NULL})) return;
+  const uint64_t N = (64ull << 20) + 8192, OFF = 0x100000;
+  uint8_t *w = malloc(N), *rd = malloc(N);
+  if (!w || !rd) { CHECK(0, "memory"); free(w); free(rd); stop(); return; }
+  fill(w, N, 5);
+  int rc = C->write(H, 1, OFF, w, N, 20000);
+  CHECK(rc == 0, "a write of 64 MB + 8 KB is sent (rc %d)", rc);
+  usleep(200000);
+  CHECK(!mock_has("DANGER"), "no request over server.c's 64 MB buffer reached the mock");
+  CHECK(mock_has("mock: req cmd=7 bar=1 off=0x100000 len=67108864") && mock_has("mock: req cmd=7 bar=1 off=0x4100000 len=8192"),
+        "it went as two messages: 64 MB, then 8 KB");
+  static uint8_t a[4096];
+  const uint64_t at[3] = {0, (64ull << 20) - 2048, N - 4096};
+  int ok = 1;
+  for (int i = 0; i < 3; i++) ok &= C->read(H, 1, OFF + at[i], a, sizeof(a), 5000) == 0 && !memcmp(a, w + at[i], sizeof(a));
+  CHECK(ok, "the start, the seam at 64 MB and the end read back right");
+  CHECK(C->read(H, 1, OFF, rd, N, 20000) == 0 && !memcmp(w, rd, N), "a read of all 64 MB + 8 KB, in chunks, matches");
+  free(w);
+  free(rd);
+  stop();
+}
+static void c_write_refused(void) {
+  if (start(NULL)) return;
+  uint32_t v = 0;
+  CHECK(C->write(H, 0, UINT64_MAX - 10, &v, 100, 1000) == TG_E_INVAL, "a write whose offset + length wraps is refused here");
+  CHECK(C->write(H, 6, 0, &v, 4, 1000) == TG_E_INVAL, "a write to BAR 6 is refused here");
+  CHECK(C->read(H, 0, UINT64_MAX - 3, &v, 8, 1000) == TG_E_INVAL, "a read whose offset + length wraps is refused here");
+  CHECK(st() == TG_CONN_OK && mock_reqs() == 0, "nothing was sent, nothing latched (%d requests)", mock_reqs());
+  stop();
+}
+
+// ===================== C1: one conversation, one speaker =====================
+
+// gap 1: a signal handler talks on the session while its thread waits for a reply (the audit probe "reentry")
+static volatile int g_h_rc = 99;
+static void on_usr2(int s) {
+  (void)s;
+  tg_req_t q = RQ(CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, 0);   // the quiesce the probe saw: decode off as well
+  tg_resp_t r;
+  g_h_rc = C->call(H, &q, &r, NULL, 0, NULL, NULL, 2000);
+}
+static void *poke_main(void *a) { (void)a; usleep(100000); pthread_kill(g_main, SIGUSR2); return NULL; }
+static void c_reentry(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=500", "MOCK_TG_PCI_COMMAND=0x406", NULL})) return;
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = on_usr2;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGUSR2, &sa, NULL);
+  g_main = pthread_self();
+  pthread_t th;
+  pthread_create(&th, NULL, poke_main, NULL);
+  uint64_t v = 0;
+  int rc = cfg_read(TG_PCI_COMMAND, 2, &v, 3000);
+  pthread_join(th, NULL);
+  CHECK(g_h_rc == TG_E_BUSY, "the handler's call is refused as busy (rc %d)", g_h_rc);
+  CHECK(rc == 0 && v == 0x406, "the interrupted call gets its own reply: PCI_COMMAND %#llx (rc %d)", (unsigned long long)v, rc);
+  CHECK(!mock_has("mock: req cmd=4 "), "no CFG_WRITE reached the mock");
+  CHECK(cfg_read(TG_PCI_COMMAND, 2, &v, 1000) == 0 && v == 0x406 && st() == TG_CONN_OK, "and the stream is in step after");
+  stop();
+}
+// gap 3: another thread calls while one waits
+static volatile int g_t2_rc = 99;
+static void *second(void *a) {
+  (void)a;
+  usleep(100000);
+  tg_req_t q = RQ(CMD_CFG_READ, 0, 0, 2, 0);
+  tg_resp_t r;
+  g_t2_rc = C->call(H, &q, &r, NULL, 0, NULL, NULL, 2000);
+  return NULL;
+}
+static void c_two_threads(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=500", NULL})) return;
+  pthread_t th;
+  pthread_create(&th, NULL, second, NULL);
+  uint64_t v = 0;
+  int rc = cfg_read(0, 4, &v, 3000);
+  pthread_join(th, NULL);
+  CHECK(g_t2_rc == TG_E_BUSY, "the second thread's call is refused as busy (rc %d)", g_t2_rc);
+  CHECK(rc == 0 && v == ID, "the first gets its own reply (%#llx)", (unsigned long long)v);
+  CHECK(mock_reqs() == 1, "only the first request reached the mock (%d)", mock_reqs());
+  stop();
+}
+
+// ===================== L1: split reads by token =====================
+
+static void c_tokens(void) {
+  if (start(NULL)) return;
+  uint32_t init[8], w = 0x5157u, val;
+  CHECK(C->read(H, 0, 0x3000, init, sizeof(init), 1000) == 0, "the words before");
+  tg_tok_t t[8];
+  int ok = 1;
+  for (int i = 0; i < 8; i++) {
+    ok &= C->issue(H, 0, 0x3000 + 4 * (uint64_t)i, 4, &t[i], 1000) == 0;
+    ok &= C->write(H, 0, 0x3000 + 4 * (uint64_t)i, &w, 4, 1000) == 0;   // after the read: it must not see it
+  }
+  CHECK(ok, "8 split reads issued, a posted write to each word behind each");
+  CHECK(C->take(H, t[5], &val, 4, 1000) == 0 && val == init[5], "taken out of order: #5 first, %#x as of its send", val);
+  uint64_t v = 0;
+  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "a call with reads still in flight gets its own reply");
+  ok = 1;
+  for (int i = 0; i < 8; i++) if (i != 5) { ok &= C->take(H, t[i], &val, 4, 1000) == 0 && val == init[i]; }
+  CHECK(ok, "the other 7 match their own words, as of their sends");
+  CHECK(C->take(H, t[5], &val, 4, 1000) == TG_E_INVAL, "a second take of a token is refused");
+  tg_tok_t bogus = {t[7].seq + 100};
+  CHECK(C->take(H, bogus, &val, 4, 1000) == TG_E_INVAL, "a token never issued is refused");
+  uint64_t q8 = 0;
+  tg_tok_t t8;
+  CHECK(C->issue(H, 0, 0x3000, 8, &t8, 1000) == 0 && C->take(H, t8, &q8, 8, 1000) == 0 && (uint32_t)q8 == w, "an 8-byte split read sees the posted writes before it");
+  CHECK(C->take(H, t8, &q8, 4, 1000) == TG_E_INVAL, "a take with another length than issued is refused");
+  tg_tok_t many[TG_PIPE_SLOTS + 1];
+  int issued = 0, rc = 0;
+  for (int i = 0; i <= TG_PIPE_SLOTS && (rc = C->issue(H, 0, 0x3000, 4, &many[i], 1000)) == 0; i++) issued++;
+  CHECK(issued == TG_PIPE_SLOTS && rc == TG_E_FULL, "%d reads in flight at most, then TG_E_FULL with nothing sent (%d, rc %d)", TG_PIPE_SLOTS, issued, rc);
+  ok = 1;
+  for (int i = 0; i < issued; i++) ok &= C->take(H, many[i], &val, 4, 1000) == 0 && val == w;
+  CHECK(ok && st() == TG_CONN_OK, "all of them taken, in step");
+  stop();
+}
+// one thread issues and posts, another takes: the two halves at once, as icudad's two directions are
+static volatile int g_tk_bad, g_tk_n;
+static tg_tok_t g_tk[2000];
+static volatile int g_tk_issued;
+static void *taker(void *a) {
+  (void)a;
+  for (int i = 0; i < 2000; i++) {
+    while (g_tk_issued <= i) usleep(10);
+    uint32_t v = 0;
+    if (C->take(H, g_tk[i], &v, 4, 5000) != 0 || v != 0xa0000000u + (uint32_t)i) g_tk_bad++;
+    g_tk_n++;
+  }
+  return NULL;
+}
+static void c_tokens_threads(void) {
+  if (start(NULL)) return;
+  pthread_t th;
+  pthread_create(&th, NULL, taker, NULL);
+  int ok = 1;
+  for (int i = 0; i < 2000; i++) {
+    uint32_t v = 0xa0000000u + (uint32_t)i;
+    ok &= C->write(H, 0, 0x4000 + 4 * (uint64_t)(i % 64), &v, 4, 5000) == 0;
+    int rc;
+    while ((rc = C->issue(H, 0, 0x4000 + 4 * (uint64_t)(i % 64), 4, &g_tk[i], 5000)) == TG_E_FULL) usleep(50);
+    ok &= rc == 0;
+    __atomic_store_n(&g_tk_issued, i + 1, __ATOMIC_RELEASE);
+  }
+  pthread_join(th, NULL);
+  CHECK(ok && g_tk_n == 2000 && !g_tk_bad && st() == TG_CONN_OK, "2000 write + split read pairs from one thread, taken by another: all right (%d bad)", g_tk_bad);
+  stop();
+}
+
+// ===================== the run =====================
+
+enum { RED, GREEN, NEWONLY };
+typedef struct { const char *name; void (*fn)(void); int old; const char *note; int timeout_ms; } tcase_t;
+static const tcase_t CASES[] = {
+  {"long_error", c_long_error, RED, "H1, gap 6", 0},
+  {"error_300", c_error_300, GREEN, "gap 6; OLD reads all of it (tgc take_tail); red only in macuda pci_tinygpu.c:256-258", 0},
+  {"huge_error", c_huge_error, RED, "H1, gap 6/8: OLD waits for 2^40 bytes", 0},
+  {"bad_status", c_bad_status, RED, "H1", 0},
+  {"mmio_len", c_mmio_len, RED, "H1, gap 7", 0},
+  {"cfg_wide", c_cfg_wide, RED, "H1 (reply contract)", 0},
+  {"unsolicited", c_unsolicited, RED, "H1 (a reply no request asked for)", 0},
+  {"fd_ok", c_fd_ok, RED, "fds close-on-exec (M3)", 0},
+  {"fd_split", c_fd_split, RED, "gap 5: OLD wants the fd reply in one 17-byte recvmsg", 0},
+  {"fd_missing", c_fd_missing, RED, "H1, gap 9", 0},
+  {"fd_extra", c_fd_extra, RED, "H1, gap 9", 0},
+  {"fd_on_error", c_fd_on_error, RED, "gap 9", 0},
+  {"fd_on_cfg", c_fd_on_cfg, RED, "H1 (fd exactly when expected)", 0},
+  {"dma_size", c_dma_size, RED, "gap 9, M3", 0},
+  {"split", c_split, GREEN, "H1; OLD's blocking loops reassemble; guards the non-blocking engine", 0},
+  {"short", c_short, RED, "H1, gap 6: OLD waits forever", 0},
+  {"eintr", c_eintr, GREEN, "gap 4; OLD tg_send_all/tg_recv_all retry EINTR (tg.c:114-132); red only in macuda pci_tinygpu.c:239, :284-286", 0},
+  {"stall", c_stall, RED, "H2, gap 8: OLD waits forever", 0},
+  {"send_stall", c_send_stall, RED, "H2, C1 shape 2: OLD blocks in send forever", 0},
+  {"drain_rescue", c_drain_rescue, NEWONLY, "the owner's drain and clear: no old API", 0},
+  {"drain_send", c_drain_send, NEWONLY, "finishing a cut request: no old API", 0},
+  {"send_nothing", c_send_nothing, RED, "H2: OLD blocks in send forever", 0},
+  {"eof", c_eof, RED, "H1: OLD notices nothing (no state)", 0},
+  {"sigpipe", c_sigpipe, RED, "SIGPIPE: OLD's send() raises it", 0},
+  {"write_64mb", c_write_64mb, RED, "H4, gap 10", 60000},
+  {"write_refused", c_write_refused, RED, "H4, M4 (gap 11)", 0},
+  {"reentry", c_reentry, RED, "C1 shape 1, gap 1 (the probe)", 0},
+  {"two_threads", c_two_threads, RED, "C1 shape 3, gap 3", 0},
+  {"tokens", c_tokens, NEWONLY, "L1, gap 21: OLD has one implicit FIFO, no tokens", 0},
+  {"tokens_threads", c_tokens_threads, NEWONLY, "the two halves at once: no old API", 0},
+};
+#define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
+#define CASE_TIMEOUT_MS 8000
+
+// run one case in a child: its own process group (so a hung case's mock dies with it), counts back on a pipe
+static int run_case(const tcase_t *t, int *nchecks, int *nfails) {
+  int pp[2];
+  if (pipe(pp)) return -1;
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    setpgid(0, 0);
+    close(pp[0]);
+    checks = fails = 0;
+    t->fn();
+    char b[64];
+    int n = snprintf(b, sizeof(b), "%d %d\n", checks, fails);
+    if (write(pp[1], b, (size_t)n) != n) _exit(3);
+    fflush(stdout);
+    _exit(0);
+  }
+  close(pp[1]);
+  if (pid < 0) { close(pp[0]); return -1; }
+  setpgid(pid, pid);
+  int status = 0, done = 0, limit = t->timeout_ms ? t->timeout_ms : CASE_TIMEOUT_MS;
+  for (int waited = 0; waited < limit; waited += 10) {
+    if (waitpid(pid, &status, WNOHANG) == pid) { done = 1; break; }
+    usleep(10000);
+  }
+  if (!done) {
+    kill(-pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    printf("  FAIL %s: HUNG, killed after %d ms\n", t->name, limit);
+  }
+  kill(-pid, SIGKILL);   // anything the case left behind (its mock)
+  char b[64] = {0};
+  ssize_t n = read(pp[0], b, sizeof(b) - 1);
+  close(pp[0]);
+  *nchecks = *nfails = 0;
+  if (done && WIFSIGNALED(status)) printf("  FAIL %s: died by signal %d\n", t->name, WTERMSIG(status));
+  if (n > 0 && sscanf(b, "%d %d", nchecks, nfails) == 2 && done && WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
+  *nchecks += 1;
+  *nfails += 1;   // a hang, a crash or a lost report is one failed check
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 2) { fprintf(stderr, "usage: conntest BUILD_DIR [--old] [CASE...]\n"); return 2; }
+  int nsel = 0;
+  const char *sel[64];
+  for (int i = 2; i < argc; i++) {
+    if (!strcmp(argv[i], "--old")) g_old = 1;
+    else if (nsel < 64) sel[nsel++] = argv[i];
+  }
+#ifdef CONNTEST_OLD_ONLY
+  if (!g_old) { fprintf(stderr, "conntest: built without the engine; only --old runs\n"); return 2; }
+#endif
+  C = &OLD;
+#ifndef CONNTEST_OLD_ONLY
+  if (!g_old) C = &NEW;
+#endif
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  signal(SIGPIPE, SIG_IGN);
+  if (tgc_mkdtemp(g_dir, sizeof(g_dir))) { perror("mkdtemp"); return 1; }
+  char fake[400];
+  snprintf(fake, sizeof(fake), "%s/faketmp/", g_dir);   // never the real ${TMPDIR}: any guard computes this one
+  mkdir(fake, 0700);
+  setenv("TMPDIR", fake, 1);
+  snprintf(g_mock, sizeof(g_mock), "%s/mock_tg", argv[1]);
+  printf("conntest (%s client): working in %s\n", C->name, g_dir);
+  int total = 0, failed = 0, bad = 0;
+  for (int i = 0; i < NCASES; i++) {
+    const tcase_t *t = &CASES[i];
+    int pick = !nsel;
+    for (int k = 0; k < nsel; k++) pick |= !strcmp(sel[k], t->name);
+    if (!pick) continue;
+    if (g_old && t->old == NEWONLY) { printf("%-15s skipped on OLD: %s\n", t->name, t->note); continue; }
+    printf("%s\n", t->name);
+    int nc = 0, nf = 0;
+    run_case(t, &nc, &nf);
+    total += nc;
+    failed += nf;
+    if (g_old) {
+      int as_expected = t->old == RED ? nf > 0 : nf == 0;
+      printf("  -> %s on OLD: %d of %d checks failed; expected %s (%s)%s\n", nf ? "RED" : "green", nf, nc, t->old == RED ? "RED" : "green", t->note,
+             as_expected ? "" : "  <-- NOT AS EXPECTED");
+      bad += !as_expected;
+    }
+  }
+  if (g_old) {
+    printf("conntest --old: %d checks run, %d failed; %d case(s) not as expected (logs in %s)\n", total, failed, bad, g_dir);
+    return bad || !total ? 1 : 0;
+  }
+  printf("conntest: %d checks run, %d failed (logs in %s)\n", total, failed, g_dir);
+  return failed || !total ? 1 : 0;
+}

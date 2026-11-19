@@ -88,12 +88,83 @@ static inline int tg_cmd_readonly(uint8_t cmd) { return cmd == CMD_CFG_READ || c
 #define TG_REAL_READONLY_ENV "ICUDAD_REAL_READONLY_OK"
 
 static inline int tg_req_answered(uint8_t cmd) { return cmd != CMD_MMIO_WRITE; }
-// the bytes after a reply header, for a request tg_req_check passed (so req_arg1 <= TG_MAX_PAYLOAD)
+// OLD (phase 0's test client, tgc.c, still uses it so the red tests can show the old behaviour): the bytes after a
+// reply header, unbounded for an error reply. New code uses tg_resp_check below.
 static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_resp_t *r) {
   if (r->status != 0) return r->resp0;
   return cmd == CMD_MMIO_READ ? req_arg1 : 0;
 }
 static inline int tg_resp_has_fd(uint8_t cmd, const tg_resp_t *r) { return cmd == CMD_MAP_SYSMEM_FD && r->status == 0; }
+
+// THE ONE VALIDATION every reply goes through, the counterpart of tg_req_check. Derived from server.c only
+// (handle_client, server.c:185-253; the dext lines where server.c passes a value through). q is the request the reply
+// answers, as it was sent (it passed tg_req_check with TG_FORWARD); r is the 17-byte header.
+//   *tail     the bytes after the header, as server.c's framing implies them: an error's message (resp0 bytes,
+//             send_error server.c:84-88), MMIO_READ's data (arg1 bytes, :240), otherwise none. TG_TAIL_UNKNOWN when
+//             nothing implies a length: an error message longer than TG_MAX_ERRMSG. The next reply's start is lost.
+//   *want_fd  1 when the reply must carry exactly one descriptor: MAP_SYSMEM_FD on status 0 (:211-212; *out_fd is set
+//             only on success, :157). 0 when it must carry none: every other send_response passes -1 (:86; :212 with
+//             shm_fd still -1 on failure; :239; :252). The descriptor arrives outside the bytes: the caller counts it.
+// Returns:
+//   TG_RESP_OK      in contract.
+//   TG_RESP_BAD     framed (*tail is known) but not what server.c sends for this request: the peer is not server.c.
+//                   The stream is back on a message boundary once the tail is consumed.
+//   TG_RESP_BROKEN  a header server.c never sends at all, or a tail whose length nothing implies: the reader is most
+//                   likely not at a reply boundary. *tail is still what today's framing implies, or TG_TAIL_UNKNOWN.
+// *why names the rule, for the log.
+#define TG_TAIL_UNKNOWN UINT64_MAX
+#define TG_MAX_SYSMEM 128       // server.c MAX_SYSMEM: map_sysmem_fd refuses past it (:130), so an index is below it
+enum { TG_RESP_OK = 0, TG_RESP_BAD = 1, TG_RESP_BROKEN = -1 };
+// server.c's allocation for a MAP_SYSMEM_FD of `size` bytes: page-aligned, at least 16 KB (server.c:136-138).
+// Needs size <= UINT64_MAX - 0xfff, which tg_req_check guarantees.
+static inline uint64_t tg_sysmem_size(uint64_t size) {
+  uint64_t a = (size + 0xfff) & ~(uint64_t)0xfff;
+  return a < 0x4000 ? 0x4000 : a;
+}
+static inline int tg_resp_check(const tg_req_t *q, const tg_resp_t *r, uint64_t *tail, int *want_fd, const char **why) {
+  *want_fd = 0;
+  *why = "";
+  // today's framing, whatever the verdict: status != 0 -> resp0 bytes of message (bounded), MMIO_READ -> arg1 bytes
+  if (r->status != 0) *tail = r->resp0 <= TG_MAX_ERRMSG ? r->resp0 : TG_TAIL_UNKNOWN;
+  else *tail = q->cmd == CMD_MMIO_READ ? q->arg1 : 0;
+  if (*tail == TG_TAIL_UNKNOWN) { *why = "an error message longer than TG_MAX_ERRMSG (server.c's one message is under 100 bytes, :195)"; return TG_RESP_BROKEN; }
+  if (!tg_req_answered(q->cmd)) { *why = "a reply to a posted MMIO_WRITE (server.c:243-247 answers none)"; return TG_RESP_BROKEN; }
+  // every status server.c sets is 0 or 1: :206, :211, :218, :224, :232, :236, :250, and send_error's RESP_ERR (:85)
+  if (r->status > 1) { *why = "a status other than 0 or 1 (server.c sends no other)"; return TG_RESP_BROKEN; }
+  if (r->status == 1) {
+    // resp is zeroed per request (:202) and no failure path writes resp1 (map_bar :122-123 and map_sysmem_fd
+    // :160-164 return before touching resp; dext_rpc writes only resp0, and only on success, :116-117)
+    if (r->resp1 != 0) { *why = "an error reply with resp1 set (server.c leaves it 0)"; return TG_RESP_BAD; }
+    return TG_RESP_OK;
+  }
+  switch (q->cmd) {
+  case CMD_MAP_BAR:   // :205-207, map_bar :124-125: resp0 is the server's own mapping address, resp1 the BAR size
+    return TG_RESP_OK;
+  case CMD_MAP_SYSMEM_FD:   // :209-214, map_sysmem_fd :156: resp0 the allocation size, resp1 its index; one fd
+    *want_fd = 1;
+    if (r->resp0 != tg_sysmem_size(q->arg0)) { *why = "a DMA size other than server.c's rounding of the size asked for (:136-138, :156)"; return TG_RESP_BAD; }
+    if (r->resp1 >= TG_MAX_SYSMEM) { *why = "a DMA index past server.c's MAX_SYSMEM (:130)"; return TG_RESP_BAD; }
+    return TG_RESP_OK;
+  case CMD_CFG_READ: {   // :216-220: resp0 is the dext's uint32 `val`, 0 unless CfgRead filled it
+    // (TinyGPUDriverUserClient.cpp:107-116: size truncated to uint32; TinyGPUDriver.cpp:159-177 fills 1, 2 or 4 bytes)
+    uint32_t sz = (uint32_t)q->arg1;
+    uint64_t max = sz == 1 ? 0xffu : sz == 2 ? 0xffffu : sz == 4 ? 0xffffffffu : 0;
+    if (r->resp0 > max) { *why = "a config value wider than the size read (TinyGPUDriver.cpp:159-177)"; return TG_RESP_BAD; }
+    if (r->resp1 != 0) { *why = "a CFG_READ reply with resp1 set (server.c leaves it 0)"; return TG_RESP_BAD; }
+    return TG_RESP_OK;
+  }
+  case CMD_CFG_WRITE: case CMD_RESET: case CMD_RESIZE_BAR:   // :222-226, :231-233, :228-229: the status alone
+    if (r->resp0 != 0 || r->resp1 != 0) { *why = "a status-only reply with resp0 or resp1 set (server.c leaves both 0)"; return TG_RESP_BAD; }
+    return TG_RESP_OK;
+  case CMD_MMIO_READ:   // :235-241: resp0 = arg1 (:238), then arg1 bytes (:240)
+    if (r->resp0 != q->arg1) { *why = "an MMIO_READ reply whose length is not the length asked for (server.c:238)"; return TG_RESP_BROKEN; }
+    if (r->resp1 != 0) { *why = "an MMIO_READ reply with resp1 set (server.c leaves it 0)"; return TG_RESP_BAD; }
+    return TG_RESP_OK;
+  default:   // :249-250: server.c answers every other command with status 1
+    *why = "status 0 for a command server.c does not handle (:249-250 answers status 1)";
+    return TG_RESP_BROKEN;
+  }
+}
 
 // Nonzero when `path` names the real TinyGPU server's socket: ${TMPDIR}tinygpu.sock, or the same name in the user's
 // Darwin temp directory whatever TMPDIR says. Compared as spelled, fully resolved (symlinks in every component,
