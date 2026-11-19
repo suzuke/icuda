@@ -14,8 +14,8 @@ all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntes
 $(B):
 	mkdir -p $(B)
 
-$(B)/icudad: icudad/icudad.c $(COMMON) $(COMMON_H) | $(B)
-	$(CC) $(CFLAGS) -o $@ icudad/icudad.c $(COMMON) -lpthread
+$(B)/icudad: icudad/icudad.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ icudad/icudad.c $(CONN) $(COMMON)
 
 $(B)/mock_tg: mock/mock_tg.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ mock/mock_tg.c $(COMMON)
@@ -137,10 +137,10 @@ test-tsan:
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/xporttest $(BT) threads null_threads waits_behind
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/replaytest threads
 
-# clang's static analyzer over common/ and libicuda/src/. It exits 0 on findings, so the target fails on any output instead.
+# clang's static analyzer over common/, icudad/ and libicuda/src/. It exits 0 on findings, so the target fails on any output instead.
 analyze:
-	@out=$$(for f in common/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
-	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c libicuda/src/*.c
+	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
+	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
 
 clean:
 	rm -rf $(B)

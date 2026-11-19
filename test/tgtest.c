@@ -300,8 +300,8 @@ static void part_g(tgc_proc_t *proxy) {
     CHECK(c >= 0 && !tg_send_all(c, m, sizeof(m)), "%s: sent", cases[i].what);
     char x;
     ssize_t got = c >= 0 ? recv(c, &x, 1, 0) : -1;
-    if (cases[i].cmd == CMD_MMIO_WRITE && cases[i].a1 == 0)   // k=33 wraps to a zero-length write: valid, forwarded, and the CFG_READ behind it answered
-      CHECK(got == 1, "%s: a valid zero-length write, forwarded, and the request behind it answered", cases[i].what);
+    if (cases[i].cmd == CMD_MMIO_WRITE && cases[i].a1 == 0)   // k=33 wraps to a zero-length write: valid (nothing to send upstream), and the CFG_READ behind it answered
+      CHECK(got == 1, "%s: a valid zero-length write, and the request behind it answered", cases[i].what);
     else
       CHECK(got == 0, "%s: icudad dropped the client without a reply (recv %zd)", cases[i].what, got);
     if (c >= 0) close(c);
@@ -314,7 +314,8 @@ static void part_g(tgc_proc_t *proxy) {
   }
   // nothing of any case reached the mock: since `base`, its trace holds only the follow-up CFG_READs of the next clients
   FILE *f = fopen(log_b, "r");
-  int others = 0, cfgs = 0, danger = 0, zero = 0;
+  // and icudad's clear after each client (CFG_READ, CFG_WRITE, CFG_READ of PCI_COMMAND, size 2), which no case sends
+  int others = 0, cfgs = 0, danger = 0, zero = 0, clears = 0;
   if (f) {
     fseek(f, base, SEEK_SET);
     char line[512];
@@ -322,13 +323,15 @@ static void part_g(tgc_proc_t *proxy) {
       if (strstr(line, "DANGER") || strstr(line, "SHORT HEADER")) danger++;
       else if (strstr(line, "mock: req cmd=3 bar=0 off=0 len=4")) cfgs++;
       else if (strstr(line, "mock: req cmd=7 bar=0 off=0x7e000c len=0")) zero++;
+      else if (strstr(line, "mock: req cmd=3 bar=0 off=0x4 len=2") || strstr(line, "mock: req cmd=4 bar=0 off=0x4 len=2")) clears++;
       else if (strstr(line, "mock: req")) others++;
     }
     fclose(f);
   }
-  CHECK(others == 0 && danger == 0 && zero == 1 && cfgs == ncase + 1,
-        "the mock saw nothing of the %d refused cases, only the valid zero-length write and the CFG_READs (other requests %d, danger %d, zero-length %d, CFG_READs %d)",
-        ncase - 1, others, danger, zero, cfgs);
+  // a zero-length MMIO_WRITE is not sent upstream at all (tg_mmio_write sends no chunk; server.c would write nothing)
+  CHECK(others == 0 && danger == 0 && zero == 0 && cfgs == ncase + 1 && clears >= 3 * (2 * ncase - 1),
+        "the mock saw nothing of the %d refused cases, only the CFG_READs and icudad's clears (other requests %d, danger %d, zero-length %d, CFG_READs %d, clear requests %d)",
+        ncase - 1, others, danger, zero, cfgs, clears);
   CHECK(count_lines(log_p, "refusing a request") >= ncase - 1, "icudad logged each refusal");
   long c0 = cpu_ms(proxy->pid);
   usleep(500000);
@@ -337,7 +340,9 @@ static void part_g(tgc_proc_t *proxy) {
 }
 
 // H: random cuts. A stream of mixed legitimate requests is cut at a random byte, sent in random chunk sizes; the
-// mock must see exactly the whole requests before the cut, then the next client's CFG_READ, and nothing else.
+// mock must see whole requests only, in order, as a prefix of those before the cut, then icudad's clear (three
+// requests), then the next client's CFG_READ, and nothing else. A prefix, not all of them: icudad stops forwarding at
+// the first sign the client is gone (a reply it cannot take), which may come before its last whole request.
 typedef struct { uint8_t cmd; uint32_t bar; uint64_t off, len; size_t at, size; } fz_msg_t;
 static void part_h(int iters) {
   printf("H: %d random cuts\n", iters);
@@ -370,6 +375,7 @@ static void part_h(int iters) {
   for (int t = 0; t < iters; t++) {
     size_t cut = 1 + RND() % (total - 1);
     long base = log_size(log_b);
+    int torn = count_lines(log_p, "accepting the next client");
     int c = tgc_connect_wait(sock_p, 2000);
     if (c < 0) { bad++; continue; }
     for (size_t sent = 0; sent < cut;) {
@@ -384,11 +390,14 @@ static void part_h(int iters) {
     int ok = c >= 0 && tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x250410de;
     if (c >= 0) close(c);
     served += ok;
-    // the trace since base must be exactly: the whole messages before the cut, then the CFG_READ
+    // both clients torn down (each teardown ends with its clear), so the trace below is the whole of this trial
+    for (int w = 0; w < 300 && count_lines(log_p, "accepting the next client") < torn + 2; w++) usleep(10000);
+    // the trace since base must be: a prefix of the whole messages before the cut, then the clear (3 requests), then
+    // the next client's CFG_READ, then its clear (3)
     int whole = 0;
     while (whole < NM && msgs[whole].at + msgs[whole].size <= cut) whole++;
     FILE *f = fopen(log_b, "r");
-    int n = 0, mism = 0;
+    int n = 0, mism = 0, clr = 0, clr_at_last = -1, prefix = -1;
     char line[512];
     if (f) {
       fseek(f, base, SEEK_SET);
@@ -396,19 +405,26 @@ static void part_h(int iters) {
         if (strstr(line, "SHORT HEADER") || strstr(line, "DANGER")) { mism++; continue; }
         unsigned cmd, bar; unsigned long long off, len;
         if (sscanf(line, "mock: req cmd=%u bar=%u off=%llx len=%llu", &cmd, &bar, &off, &len) != 4) continue;
-        if (n < whole) mism += cmd != msgs[n].cmd || bar != msgs[n].bar || off != msgs[n].off || len != msgs[n].len;
-        else if (n == whole) mism += !(cmd == CMD_CFG_READ && bar == 0 && off == 0 && len == 4);
-        else mism++;
+        if ((cmd == CMD_CFG_READ || cmd == CMD_CFG_WRITE) && off == TG_PCI_COMMAND && len == 2) { clr++; continue; }   // the clear
+        if (clr == 0) {   // still the cut client's prefix: the n'th whole message
+          if (n >= whole || cmd != msgs[n].cmd || bar != msgs[n].bar || off != msgs[n].off || len != msgs[n].len) mism++;
+        } else if (clr_at_last < 0) {   // the first request after the clear: the next client's CFG_READ
+          mism += !(cmd == CMD_CFG_READ && bar == 0 && off == 0 && len == 4);
+          clr_at_last = clr;
+          prefix = n;
+        } else mism++;
         n++;
       }
       fclose(f);
     }
-    if (!ok || mism || n != whole + 1) {
-      if (bad++ < 3) printf("  cut %zu of %zu: served %d, mismatches %d, %d trace lines for %d whole + 1\n", cut, total, ok, mism, n, whole);
+    if (!ok || mism || clr_at_last != 3 || clr != 6 || prefix < 0 || prefix > whole) {
+      if (bad++ < 3)
+        printf("  cut %zu of %zu: served %d, mismatches %d, a prefix of %d of %d whole, clear requests %d before the next client and %d in all\n",
+               cut, total, ok, mism, prefix, whole, clr_at_last, clr);
     }
   }
   free(stream);
-  CHECK(bad == 0, "random cuts: the mock saw exactly the whole messages before each cut (%d of %d trials wrong)", bad, iters);
+  CHECK(bad == 0, "random cuts: the mock saw a prefix of the whole messages before each cut, then the clear (%d of %d trials wrong)", bad, iters);
   CHECK(served == iters, "random cuts: the next client was served every time (%d of %d)", served, iters);
 #undef RND
 }

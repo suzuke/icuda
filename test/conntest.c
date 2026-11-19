@@ -1018,15 +1018,17 @@ static void v_fd_ok(void) { g_via = 1; c_fd_ok(); }
 static void v_tokens(void) { g_via = 1; c_tokens(); }
 static void v_write_64mb(void) { g_via = 1; c_write_64mb(); }
 static void v_split(void) { g_via = 1; c_split(); }
-// a reply out of contract but framed (a too-wide config value): icudad forwards it as before and logs it, the
-// client's own check refuses it, and icudad serves the next client
+// a reply out of contract but framed (a too-wide config value): an upstream protocol violation. icudad forwards
+// nothing of it and drops the client (which sees the connection end: CLOSED), runs the clear on the drained stream,
+// re-wraps the connection (no DMA was mapped) and serves the next client in step. (Phase 0 forwarded it as framed.)
 static void v_bad_reply(void) {
   g_via = 1;
   if (start((const char *[]){"MOCK_TG_FAULT=cfgwide", "MOCK_TG_FAULT_AT=1", NULL})) return;
   int rc = cfg_read(4, 2, NULL, 1000);
-  CHECK(rc == TG_E_DEAD && st() == TG_CONN_PEER, "the client refuses the reply icudad forwarded (rc %d, %s)", rc, sname(st()));
-  usleep(50000);
-  CHECK(tgc_log_has(g_ilog, "is out of contract (a config value wider than the size read"), "icudad logged it as out of contract");
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_CLOSED, "the client is dropped, nothing of the reply forwarded (rc %d, %s)", rc, sname(st()));
+  usleep(100000);
+  CHECK(tgc_log_has(g_ilog, "is out of contract (") && tgc_log_has(g_ilog, "a config value wider than the size read"), "icudad logged it as out of contract");
+  CHECK(tgc_log_has(g_ilog, "read back 0x0002") && tgc_log_has(g_mlog, "PCI_COMMAND=0x0002 after CFG_WRITE"), "and ran the clear");
   int status;
   CHECK(!tgc_wait_exit(&g_ip, 100, &status), "icudad is still up");
   close(g_fd);
@@ -1043,15 +1045,29 @@ static void v_refused(void) {
   c_refused_call();
   CHECK(tgc_log_has(g_ilog, "upstream refused the session"), "icudad logged the refusal");
 }
-// an error message over TG_MAX_ERRMSG: icudad ends, as it did before tg_resp_check (its exit triggers are unchanged)
+// an error message over TG_MAX_ERRMSG: the upstream's framing is lost, nothing can be drained, so icudad is WEDGED:
+// it never closes the upstream (design.zh-TW.md, decided 2; phase 0 exited 1 here), and the next client gets the
+// refusal shape, which the engine reports as CLOSED with icudad's message
 static void v_long_error(void) {
   g_via = 1;
   if (start((const char *[]){"MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=5000", NULL})) return;
   int rc = cfg_read(0, 4, NULL, 2000);
   CHECK(rc == TG_E_DEAD, "the client's call fails (rc %d, %s)", rc, sname(st()));
+  usleep(300000);
   int status = 0;
-  CHECK(tgc_wait_exit(&g_ip, 2000, &status) && WIFEXITED(status) && WEXITSTATUS(status) == 1, "icudad exited 1");
-  CHECK(tgc_log_has(g_ilog, "an error reply with an implausible message length"), "saying why");
+  CHECK(!tgc_wait_exit(&g_ip, 100, &status), "icudad is still up");
+  CHECK(tgc_log_has(g_ilog, "WEDGED") && tgc_log_has(g_ilog, "cannot be drained") && tgc_log_has(g_ilog, "an error message longer than TG_MAX_ERRMSG"),
+        "WEDGED, saying why");
+  CHECK(!tgc_log_has(g_mlog, "mock: client disconnected"), "the upstream is still open");
+  close(g_fd);
+  g_fd = tgc_connect_wait(g_isock, 3000);
+  H = C->wrap(g_fd);
+  char m[512] = {0};
+  size_t tl = 0;
+  tg_req_t q = RQ(CMD_CFG_READ, 0, 0, 4, 0);
+  tg_resp_t r;
+  rc = C->call(H, &q, &r, m, sizeof(m) - 1, &tl, NULL, 3000);
+  CHECK(rc == 1 && st() == TG_CONN_CLOSED && strstr(why(), "WEDGED") && strstr(m, "WEDGED"), "a new client is refused: CLOSED, with icudad's message (rc %d, %s: %s)", rc, sname(st()), why());
   stop();
 }
 
@@ -1155,9 +1171,9 @@ static const tcase_t CASES[] = {
   {"via_split", v_split, NEWONLY, "through icudad", 0},
   {"via_tokens", v_tokens, NEWONLY, "through icudad", 0},
   {"via_write_64mb", v_write_64mb, NEWONLY, "through icudad", 60000},
-  {"via_bad_reply", v_bad_reply, NEWONLY, "icudad forwards a framed out-of-contract reply, as before", 0},
+  {"via_bad_reply", v_bad_reply, NEWONLY, "icudad drops the client on an out-of-contract reply, then clears", 0},
   {"via_refused", v_refused, NEWONLY, "server.c:192-196 through icudad: icudad's first and bar", 0},
-  {"via_long_error", v_long_error, NEWONLY, "icudad still ends on an implausible error length, as before", 0},
+  {"via_long_error", v_long_error, NEWONLY, "an implausible error length: icudad WEDGED, the upstream kept open", 0},
   {"stop_flag", c_stop_flag, NEWONLY, "tg_conn_set_stop: no old API", 0},
   {"stop_mid_write", c_stop_mid_write, NEWONLY, "tg_conn_set_stop under a write: no old API", 20000},
 };

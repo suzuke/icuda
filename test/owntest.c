@@ -520,6 +520,31 @@ static void c_refused_after_write(void) {
   stop();
 }
 
+// A refusal-shaped reply that cannot be server.c's (it comes after a reply on the same session: a recovered stall
+// re-wrapped the connection, so the engine takes the next reply as a first one): the session is not known to be over,
+// so icudad keeps the upstream open, WEDGED, instead of exiting
+static void c_refusal_after_rewrap(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=600", "MOCK_TG_FAULT2=liarefuse", "MOCK_TG_FAULT2_AT=6", NULL},
+            (const char *[]){WEDGE_FAST, NULL}, NULL)) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  tg_resp_t r;
+  CHECK(tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "the stalled request drops the client");
+  close(fd);
+  // the drain may finish in time or only on a WEDGED retry (timing): either way the connection is re-wrapped
+  CHECK(wait_log(g_ilog, "re-wrapping the same connection", 4000) && wait_bm_off(500), "recovered from the stall, bus master off, re-wrapped");
+  fd = client();
+  char m[256];
+  size_t tl = 0;
+  (void)tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, m, sizeof(m), &tl, NULL);   // request 6: the lie
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "nothing shows that the server ended the session", 2000), "icudad does not take it for the server's refusal");
+  usleep(300000);
+  CHECK(alive(&g_ip) && !mock_session_ended(), "icudad alive, its upstream still open (WEDGED)");
+  CHECK(refused_wedged(), "a new client is refused with a message");
+  stop();
+}
+
 // ===================== --readonly =====================
 
 static void c_readonly(void) {   // the read-only mode never writes, not even the clear
@@ -560,6 +585,7 @@ static const tcase_t CASES[] = {
   {"sigpipe", c_sigpipe, GREEN, "phase 0 ignores SIGPIPE already"},
   {"dma_recycle", c_dma_recycle, RED, "server.c's 128 DMA buffers per session"},
   {"refused_after_write", c_refused_after_write, RED, "the `first` logging note"},
+  {"refusal_after_rewrap", c_refusal_after_rewrap, RED, "only a dead peer may end icudad"},
   {"readonly", c_readonly, GREEN, "phase 0's --readonly never writes either"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

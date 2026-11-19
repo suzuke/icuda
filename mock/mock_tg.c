@@ -60,18 +60,22 @@ static unsigned long g_flip_after, g_nreq;
 //   cfgwide    CFG_READ answered with a value wider than its size       unsolicited  an extra status-0 reply after it
 //   cfgignore  a CFG_WRITE that covers PCI_COMMAND is answered status 0 and NOT applied (keeps acting on every request
 //              after the first one); ARG writes are ignored, then they apply again (0: every one is ignored)
+//   liarefuse  server.c's refusal of the session (status 1, resp0 = length, the message) answering this request, and
+//              the session goes on: a peer that is not server.c, which refuses only before a session's first reply
+// MOCK_TG_FAULT2=KIND with MOCK_TG_FAULT2_AT: a second fault, acting once per session on that request only (any kind
+// that does not keep acting), for a case that needs two.
 // Each served request is also counted on stderr as "mock: served N" when MOCK_TG_TRACE=1.
 //
 // THE PANIC STAND-IN (test/owntest.c reads it): PCI_COMMAND is logged at start, after every CFG_WRITE that covers it,
 // and when a session ends ("mock: PCI_COMMAND=0x...."). A session that ends with bit 2 set is logged as BUS MASTER ON:
 // that is the moment a real card keeps up its DMA into memory the dext no longer maps, and macOS panics.
 enum { F_NONE, F_LONGERR, F_HUGEERR, F_SHORT, F_STALL, F_EOF, F_BADSTATUS, F_SPLIT, F_SLOWTAIL, F_SLOWREAD, F_NOREAD,
-       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE };
+       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE, F_LIAREFUSE };
 static const char *const FAULT_NAMES[] = {"", "longerr", "hugeerr", "short", "stall", "eof", "badstatus", "split", "slowtail",
                                           "slowread", "noread", "nofd", "twofd", "fderr", "fdcfg", "mmiolen", "dmasize", "cfgwide",
-                                          "unsolicited", "cfgignore"};
-static int g_fault;
-static unsigned long g_fault_at = 1, g_fault_arg, g_sreq;
+                                          "unsolicited", "cfgignore", "liarefuse"};
+static int g_fault, g_fault2;
+static unsigned long g_fault_at = 1, g_fault_arg, g_sreq, g_fault2_at;
 static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
 static unsigned long g_write_lag_ms, g_nodriver_ms;
 static int g_nodriver;
@@ -195,11 +199,20 @@ static void serve(int fd) {
     ++g_sreq;
     int persistent = g_fault == F_SPLIT || g_fault == F_SLOWTAIL || g_fault == F_SLOWREAD || g_fault == F_CFGIGNORE;
     int f = g_fault && (g_sreq == g_fault_at || (persistent && g_sreq > g_fault_at)) ? g_fault : F_NONE;
+    if (!f && g_fault2 && g_sreq == g_fault2_at) {
+      f = g_fault2;
+      fprintf(stderr, "mock: FAULT2 %s on request %lu (cmd %u)\n", FAULT_NAMES[f], g_sreq, q.cmd);
+    }
     if (f && g_sreq == g_fault_at) fprintf(stderr, "mock: FAULT %s on request %lu (cmd %u)\n", FAULT_NAMES[f], g_sreq, q.cmd);
     if (f == F_EOF) break;
     if (f == F_NOREAD) { stall_ms(g_fault_arg); f = F_NONE; }
     if (f == F_STALL) { stall_ms(g_fault_arg); f = F_NONE; }
     if (f == F_SHORT) { tg_resp_t r = {0}; if (send(fd, &r, 5, 0) != 5) break; stall_ms(0); }
+    if (f == F_LIAREFUSE) {
+      if (q.cmd == CMD_MMIO_WRITE && tg_recv_all(fd, g_bulk, q.arg1 <= BULK_MAX ? q.arg1 : 0)) break;
+      if (send_resp(fd, 1, strlen(NODRIVER_MSG), 0, -1) || tg_send_all(fd, NODRIVER_MSG, strlen(NODRIVER_MSG))) break;
+      continue;   // and the session goes on, as server.c's never does after its refusal
+    }
     if (f == F_LONGERR || f == F_HUGEERR || f == F_BADSTATUS) {
       if (q.cmd == CMD_MMIO_WRITE && tg_recv_all(fd, g_bulk, q.arg1 <= BULK_MAX ? q.arg1 : 0)) break;
       static uint8_t msg[1 << 16];
@@ -310,6 +323,12 @@ int main(int argc, char **argv) {
     if (!g_fault) { fprintf(stderr, "mock: unknown MOCK_TG_FAULT %s\n", fk); return 2; }
     if (getenv("MOCK_TG_FAULT_AT")) g_fault_at = strtoul(getenv("MOCK_TG_FAULT_AT"), NULL, 0);
     if (getenv("MOCK_TG_FAULT_ARG")) g_fault_arg = strtoul(getenv("MOCK_TG_FAULT_ARG"), NULL, 0);
+  }
+  const char *fk2 = getenv("MOCK_TG_FAULT2");
+  if (fk2 && *fk2) {
+    for (int k = 1; k < (int)(sizeof(FAULT_NAMES) / sizeof(FAULT_NAMES[0])); k++) if (!strcmp(fk2, FAULT_NAMES[k])) g_fault2 = k;
+    if (!g_fault2) { fprintf(stderr, "mock: unknown MOCK_TG_FAULT2 %s\n", fk2); return 2; }
+    g_fault2_at = getenv("MOCK_TG_FAULT2_AT") ? strtoul(getenv("MOCK_TG_FAULT2_AT"), NULL, 0) : 1;
   }
   memcpy(g_cfg, &id, 4);
   memcpy(g_cfg + TG_PCI_COMMAND, &cmd, 2);
