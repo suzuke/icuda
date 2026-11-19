@@ -791,6 +791,51 @@ static void c_write_after_latch(void) {
   stop();
 }
 
+// ...the latch landing inside the LAST chunk (here the only one, 24 MB, past the 8 MB the socket holds): every
+// byte goes, and still the write must not report success
+static void c_write_last_latch(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=badstatus", "MOCK_TG_FAULT_AT=1", "MOCK_TG_WRITE_LAG_MS=300", NULL})) return;
+  static uint8_t w[24 << 20];
+  fill(w, sizeof(w), 25);
+  CHECK(C->issue(H, 1, 0, 4, &g_wl_tok, 1000) == 0, "a split read issued (the mock will answer it status 7)");
+  pthread_t th;
+  pthread_create(&th, NULL, wl_taker, NULL);
+  __atomic_store_n(&g_wl_go, 1, __ATOMIC_RELEASE);
+  uint64_t sent = 12345;
+  int rc = C->writes(H, 1, 0, w, sizeof(w), &sent, 20000);
+  pthread_join(th, NULL);
+  CHECK(g_wl_rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "the other thread's take latched BROKEN (rc %d, %s)", g_wl_rc, sname(st()));
+  usleep(300000);
+  CHECK(mock_has("mock: req cmd=7 bar=1 off=0 len=25165824"), "the chunk went: its send began before the latch");
+  CHECK(rc == TG_E_DEAD && sent == sizeof(w), "TG_E_DEAD, not 0, with every byte reported sent (rc %d, %llu)", rc, (unsigned long long)sent);
+  stop();
+}
+// A take on another thread, waiting for the first of two replies, while the send half latches (a write cut at its
+// deadline: DESYNC). When the first reply comes, the take stops there instead of reading on to its own.
+static tg_tok_t g_tl_tok;
+static volatile int g_tl_rc = 99;
+static void *tl_taker(void *a) {
+  (void)a;
+  uint32_t v = 0;
+  g_tl_rc = C->take(H, g_tl_tok, &v, 4, 5000);
+  return NULL;
+}
+static void c_take_after_latch(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=noread", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=1500", NULL})) return;
+  tg_tok_t t1;
+  CHECK(C->issue(H, 0, 0x100, 4, &t1, 1000) == 0 && C->issue(H, 0, 0x104, 4, &g_tl_tok, 1000) == 0, "two split reads issued");
+  pthread_t th;
+  pthread_create(&th, NULL, tl_taker, NULL);   // takes the second: it must read the first reply on the way
+  static uint8_t w[24 << 20];
+  fill(w, sizeof(w), 27);
+  CHECK(C->write(H, 1, 0, w, sizeof(w), 300) == TG_E_DEAD && st() == TG_CONN_DESYNC, "a write cut at its deadline latches DESYNC (%s)", sname(st()));
+  pthread_join(th, NULL);
+  CHECK(g_tl_rc == TG_E_DEAD, "the take stopped at the reply boundary after the latch (rc %d)", g_tl_rc);
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && p.owed == 1, "its own reply is still owed, for the drain (%u owed)", p.owed);
+  stop();
+}
+
 // D2: server.c with no driver (server.c:192-196) answers the session's first request, whatever it is, with
 // send_error's message and ends the session. That is the peer refusing the session: CLOSED, the message kept.
 // The first request a posted write: nothing is owed when the refusal comes, and the next call finds it.
@@ -849,6 +894,8 @@ static void c_refused_big_write(void) {
 // before any I/O (a blocking send cannot be bounded); nothing latches, and once it is back calls work.
 static void c_nonblock_lost(void) {
   if (start(NULL)) return;
+  tg_tok_t t0 = {0};
+  CHECK(C->issue(H, 0, 0x100, 4, &t0, 1000) == 0, "a split read issued before (request 1)");
   int d = dup(g_fd);
   int fl = fcntl(d, F_GETFL);
   CHECK(d >= 0 && fl != -1 && (fl & O_NONBLOCK) && fcntl(d, F_SETFL, fl & ~O_NONBLOCK) == 0, "O_NONBLOCK cleared through a dup");
@@ -860,8 +907,12 @@ static void c_nonblock_lost(void) {
   CHECK(C->read(H, 0, 0x100, &x, 4, 1000) == TG_E_INVAL, "a read is refused");
   CHECK(C->issue(H, 0, 0x100, 4, &t, 1000) == TG_E_INVAL, "a split read is refused");
   CHECK(C->drain(H, NULL, 0, 1000) == TG_E_INVAL, "a drain is refused");
-  CHECK(st() == TG_CONN_OK && mock_reqs() == 0, "nothing latched, nothing sent (%s, %d requests)", sname(st()), mock_reqs());
-  CHECK(fcntl(d, F_SETFL, fl) == 0 && cfg_read(0, 4, &v, 1000) == 0 && v == ID, "with O_NONBLOCK back, calls work");
+  CHECK(C->take(H, t0, &x, 4, 1000) == TG_E_INVAL, "a take is refused");
+  tg_req_t rq = RQ(CMD_CFG_READ, 0, 0, 4, 0);
+  tg_resp_t r;
+  CHECK(C->rescue(H, &rq, &r, 1000) == TG_E_INVAL, "a rescue call is refused");
+  CHECK(st() == TG_CONN_OK && mock_reqs() == 1, "nothing latched, nothing more sent (%s, %d requests)", sname(st()), mock_reqs());
+  CHECK(fcntl(d, F_SETFL, fl) == 0 && C->take(H, t0, &x, 4, 1000) == 0 && cfg_read(0, 4, &v, 1000) == 0 && v == ID, "with O_NONBLOCK back, calls work");
   close(d);
   stop();
 }
@@ -985,6 +1036,13 @@ static void v_bad_reply(void) {
   CHECK(cfg_read(0, 4, &v, 2000) == 0 && v == ID, "and serves the next client in step");
   stop();
 }
+// server.c's refusal through icudad: icudad frames it against the first request it forwarded (first = 1), logs it,
+// forwards it as framed, then loses its upstream and exits as before; the client sees status 1, the message, CLOSED
+static void v_refused(void) {
+  g_via = 1;
+  c_refused_call();
+  CHECK(tgc_log_has(g_ilog, "upstream refused the session"), "icudad logged the refusal");
+}
 // an error message over TG_MAX_ERRMSG: icudad ends, as it did before tg_resp_check (its exit triggers are unchanged)
 static void v_long_error(void) {
   g_via = 1;
@@ -1034,6 +1092,8 @@ static const tcase_t CASES[] = {
   {"tokens_threads", c_tokens_threads, NEWONLY, "the two halves at once: no old API", 0},
   {"resp_table", c_resp_table, NEWONLY, "tg_resp_check rule by rule: no old function", 0},
   {"write_after_latch", c_write_after_latch, NEWONLY, "a latch mid-write stops the next chunk: split reads, no old API", 60000},
+  {"write_last_latch", c_write_last_latch, NEWONLY, "a latch in the last chunk: split reads, no old API", 0},
+  {"take_after_latch", c_take_after_latch, NEWONLY, "a take stops at a send-half latch: no old API", 0},
   {"refused_write", c_refused_write, NEWONLY, "server.c:192-196 after a posted write: OLD has no state", 0},
   {"refused_race", c_refused_race, NEWONLY, "server.c:192-196 with a split read behind: no old API", 0},
   {"refused_call", c_refused_call, NEWONLY, "server.c:192-196 answering a call: OLD has no state", 0},
@@ -1045,6 +1105,7 @@ static const tcase_t CASES[] = {
   {"via_tokens", v_tokens, NEWONLY, "through icudad", 0},
   {"via_write_64mb", v_write_64mb, NEWONLY, "through icudad", 60000},
   {"via_bad_reply", v_bad_reply, NEWONLY, "icudad forwards a framed out-of-contract reply, as before", 0},
+  {"via_refused", v_refused, NEWONLY, "server.c:192-196 through icudad: icudad's first and bar", 0},
   {"via_long_error", v_long_error, NEWONLY, "icudad still ends on an implausible error length, as before", 0},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

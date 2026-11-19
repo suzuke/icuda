@@ -26,7 +26,10 @@
 //     nothing: audit C1, shapes 1 to 3. A call that needs both halves (tg_call) takes both. One thread may send while
 //     another receives: a sender issuing split reads and posting writes beside a receiver taking them, as icudad's
 //     two directions do. The queue of owed replies between them is single-producer, single-consumer and lock-free,
-//     so no lock is held across a blocking call and nothing can deadlock a signal handler.
+//     so no lock is held across a blocking call and nothing can deadlock a signal handler. One exception to "a
+//     sender holds only the send half": a send that finds the peer gone (EPIPE, ECONNRESET, ENOTCONN) takes the
+//     receive half for a moment when it is free, to read server.c's refusal of the session there (TG_CONN_CLOSED). A
+//     receiver entering in that moment gets TG_E_BUSY.
 //   - THE FD IS THE ENGINE'S. tg_conn_init sets O_NONBLOCK, which lives on the open file description: every dup and
 //     forked copy shares it. Nothing else may read, write or change flags on the fd or any copy of it. Clearing
 //     O_NONBLOCK would let a send block past every deadline (macOS ignores MSG_DONTWAIT on a unix socket's send), so
@@ -125,7 +128,8 @@ int tg_call(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, void *tail, size_t ca
 // MMIO_WRITE of any length, posted (no reply). Split into messages of at most TG_MAX_PAYLOAD bytes (server.c's 64 MB
 // g_bulk_buf, filled by recvall before any check, server.c:244: audit H4). The chunk size is a multiple of 4, so
 // server.c's 32-bit mmio_copy stays word-wise across chunks. bar >= TG_MAX_BARS, or off + len wrapping, is refused
-// before anything is sent. Takes only the send half, so the receive half (another thread's tg_read_take) can latch
+// before anything is sent. Takes the send half (and, only when a send finds the peer gone, the receive half for a
+// moment: see "Exclusion" above), so the receive half (another thread's tg_read_take) can latch
 // the connection while a write is in flight. The latch is checked before EVERY chunk: once latched, no further
 // chunk starts. A chunk whose send began before the latch is finished, to keep the stream on a message boundary
 // (that window cannot be closed without a lock across both halves). 0 only when every chunk went whole and nothing
@@ -141,8 +145,8 @@ int tg_mmio_read(tg_conn_t *c, uint32_t bar, uint64_t off, void *dst, uint64_t l
 // The split read, by token (audit L1: one pending slot per connection was the bug). tg_read_issue sends an MMIO_READ
 // of 1 to 8 bytes now and returns its token. Writes posted after it run after it on the server, so its value is as of
 // its send. tg_read_take returns that token's value, reading any earlier replies into their own slots first, in order.
-// Each token is taken once: a second take, or a token never issued, is TG_E_INVAL. The issue takes the send half,
-// the take the receive half. A take checks the latch before each reply it reads, so a latch from the send half on
+// Each token is taken once: a second take, or a token never issued, is TG_E_INVAL. The issue takes the send half
+// (with the exception under "Exclusion" above), the take the receive half. A take checks the latch before each reply it reads, so a latch from the send half on
 // another thread stops it at the next reply boundary (TG_E_DEAD) instead of reading on.
 int tg_read_issue(tg_conn_t *c, uint32_t bar, uint64_t off, uint32_t len, tg_tok_t *tok, uint64_t deadline);
 int tg_read_take(tg_conn_t *c, tg_tok_t tok, void *dst, uint32_t len, uint64_t deadline);
