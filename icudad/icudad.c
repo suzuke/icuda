@@ -156,7 +156,10 @@ static int kq_watch(int fd, int on);
 static int g_up_fd = -1, g_lis = -1, g_wake[2] = {-1, -1};
 static const char *g_listen_path, *g_upath;
 static int g_readonly, g_real_ok;
-static volatile sig_atomic_t g_term;   // the signal that asked icudad to exit, 0 if none
+// the signal that asked icudad to exit, 0 if none. Atomic, not volatile sig_atomic_t: the reply thread reads it too
+// (a lock-free atomic store is async-signal-safe).
+static _Atomic int g_term;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "g_term is stored from a signal handler");
 static unsigned g_session;             // clients served
 static unsigned g_upsess = 1;          // upstream sessions
 static unsigned long g_sess_dma;       // MAP_SYSMEM_FD forwarded on this upstream session
@@ -214,7 +217,7 @@ static const char *signame(int s) {
 
 static void on_signal(int sig) {
   int e = errno;
-  g_term = sig;
+  atomic_store_explicit(&g_term, sig, memory_order_relaxed);
   if (g_wake[1] >= 0) (void)!write(g_wake[1], "x", 1);
   errno = e;
 }

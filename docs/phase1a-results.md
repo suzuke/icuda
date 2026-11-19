@@ -59,7 +59,9 @@ Correctness came before speed. These owntest cases cover it:
 - `pipe_drain_clear`: 96 reads of 128 KB owed at the end are drained before the clear.
 
 **Engine additions** (`common/tg_conn.{h,c}`). All three are new functions, and no existing function's behaviour
-changed. conntest still passes all 332 checks.
+changed. conntest passes all its checks, including main's tg_conn_set_stop cases (`tg_send_batch` sends through
+tx_some, so the stop check before every send covers it). `make test-tsan` also runs owntest's pipeline, teardown and
+signal cases against an icudad built with ThreadSanitizer.
 
 - `tg_send_batch`: up to TG_BATCH_N requests, at most TG_BATCH_MAX bytes, in one send. Each is checked by
   tg_req_check, and owed entries are queued before the send. A cut leaves the same latches as tg_call (LATE on a

@@ -136,6 +136,14 @@ test-tsan:
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/mock_tg $(BT)/xporttest $(BT)/replaytest
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/xporttest $(BT) threads null_threads waits_behind
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/replaytest threads
+# icudad's two threads (request side, reply side): the pipeline, teardown and signal cases of owntest, against an
+# icudad built with TSan. Reports go to a fresh $(BT)/tsan.XXXXXX; the target fails if any process wrote one.
+	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/icudad $(BT)/owntest
+	@d=$$(mktemp -d $(abspath $(BT))/tsan.XXXXXX) && echo "test-tsan: icudad's reports go to $$d" && \
+	TSAN_OPTIONS=log_path=$$d/tsan:halt_on_error=1 $(BT)/owntest $(BT) pipe_order pipe_eof_next pipe_half_close pipe_drain_clear \
+	  eof_owed kill_mid_message drain_stall sigterm sig_hup hup_wedged term_wedged_backoff dma_recycle recycle_queued && \
+	if [ -n "$$(ls -A $$d)" ]; then echo "test-tsan: ThreadSanitizer reports:"; cat $$d/*; exit 1; fi && \
+	echo "test-tsan: no ThreadSanitizer report from icudad"
 
 # clang's static analyzer over common/, icudad/ and libicuda/src/. It exits 0 on findings, so the target fails on any output instead.
 analyze:
