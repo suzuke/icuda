@@ -16,6 +16,9 @@
 //     finish-nobm as finish, but bus mastering is never turned on (stage 1 must not PASS: the card was not used).
 //     dma-pair    as dma, holding a socketpair besides (the script's pairing check (a) must refuse the kill).
 //     dma-server  as dma, also connected straight to $CARD_FAKE_SERVER (the server's socket; check (b) must refuse).
+//     dma-sink    as dma, with a datagram socket connected to $CARD_FAKE_SINK, a receiver other processes are connected
+//                 to too, as every program that logs is to /var/run/syslog; nothing is sent (the pairing checks must
+//                 leave that shared sink out and let the kill go).
 // Every TINYNV_* and TINYGPU_APP variable it has is printed on stderr ("card_fakeclient: env ..."), for the tests.
 // It stops by itself after 120 s, so a run that went wrong leaves nothing behind for long.
 // Exit: 0 finish; 1 transport failure; 2 usage; 3 exit-early.
@@ -34,11 +37,11 @@ static int env_is(const char *k, const char *v) { const char *e = getenv(k); ret
 
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "dma";
-  static const char *modes[] = {"dma", "early", "exit-early", "finish", "finish-nobm", "dma-pair", "dma-server"};
+  static const char *modes[] = {"dma", "early", "exit-early", "finish", "finish-nobm", "dma-pair", "dma-server", "dma-sink"};
   int known = 0;
   for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) known |= !strcmp(mode, modes[m]);
   if (argc > 2 || !known) {
-    fprintf(stderr, "usage: TINYNV_SOCKET=PATH card_fakeclient [dma|early|exit-early|finish|finish-nobm|dma-pair|dma-server]\n");
+    fprintf(stderr, "usage: TINYNV_SOCKET=PATH card_fakeclient [dma|early|exit-early|finish|finish-nobm|dma-pair|dma-server|dma-sink]\n");
     return 2;
   }
   for (char **e = environ; *e; e++)
@@ -61,11 +64,12 @@ int main(int argc, char **argv) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) { perror("card_fakeclient: socketpair"); return 1; }
     fprintf(stderr, "card_fakeclient: holding a socketpair (fds %d, %d)\n", sp[0], sp[1]);
   }
-  if (!strcmp(mode, "dma-server")) {
-    const char *srv = getenv("CARD_FAKE_SERVER");
+  if (!strcmp(mode, "dma-server") || !strcmp(mode, "dma-sink")) {
+    int dg = !strcmp(mode, "dma-sink");
+    const char *srv = getenv(dg ? "CARD_FAKE_SINK" : "CARD_FAKE_SERVER");
     struct sockaddr_un a = {.sun_family = AF_UNIX};
-    int x = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (!srv || strlen(srv) >= sizeof(a.sun_path) || x < 0) { fprintf(stderr, "card_fakeclient: dma-server needs CARD_FAKE_SERVER\n"); return 2; }
+    int x = socket(AF_UNIX, dg ? SOCK_DGRAM : SOCK_STREAM, 0);
+    if (!srv || strlen(srv) >= sizeof(a.sun_path) || x < 0) { fprintf(stderr, "card_fakeclient: %s needs its socket path\n", mode); return 2; }
     memcpy(a.sun_path, srv, strlen(srv) + 1);
     if (connect(x, (struct sockaddr *)&a, sizeof(a))) { perror("card_fakeclient: connect to the server"); return 1; }
     fprintf(stderr, "card_fakeclient: also connected straight to %s (fd %d)\n", srv, x);

@@ -47,6 +47,8 @@
 #     must (lsof -a -U -p): (a) the client's only unix socket is paired with an icudad descriptor on icudad's listen
 #     socket; (b) no client socket is on, or paired with, the server's socket (each points at icudad or at the client
 #     itself); (c) the server holds its listen socket plus exactly one connection, paired with icudad's one upstream.
+#     A socket into a shared sink (a datagram receiver many sockets point at, such as /var/run/syslog) is no channel to
+#     the server's stream socket; it is left out of the three and logged.
 #   5 icudad's teardown of client 2: drain, then PCI_COMMAND read, written with bit 2 clear, read back; or WEDGED.
 #   6 SIGTERM to icudad (it clears once more and exits 0). Only after it has exited: robench straight on the server's
 #     socket (INT, TERM and HUP ignored, so no signal can cut it mid-reply; exit 3 = bus master on), macuda's preflight
@@ -423,11 +425,27 @@ wait_log() {
 seg() { awk -v n="icudad: client $1 connected" 'index($0, n) { on = 1 } on' "$D/icudad.log"; }
 # a process's unix sockets, one per line: "<address> <name>" (name: a path, or ->0x<peer address>)
 usock() { lsof -a -U -p "$1" -F dn 2>/dev/null | awk '/^d/ { d = substr($0, 2) } /^n/ { print d, substr($0, 2) }'; }
+# A SHARED SINK: a socket whose peer is the peer of other sockets too (two or more distinct local addresses, across every
+# unix socket lsof shows this user). A connected stream socket's peer is the one socket at its other end, whose peer is
+# it; only a datagram receiver, such as the system log's /var/run/syslog, is the peer of many. The server's socket is a
+# stream socket (a datagram connect() to it fails), so a socket into a shared sink is no channel to the server, and it is
+# left out of the three checks below - logged, not hidden. (The ASAN runtime holds one in every process; so may any
+# program that calls syslog().)
+sinks() {
+  lsof -U -F dn 2>/dev/null | awk '/^d/ { d = substr($0, 2) } /^n->/ { print d, substr($0, 4) }' | sort -u |
+    awk '{ n[$2]++ } END { for (p in n) if (n[p] > 1) print p }'
+}
+# drop "<address> -><peer>" lines whose peer is a shared sink (the list goes through the environment: BSD awk refuses a
+# newline in a -v value, which would empty the output and fail the checks)
+nosink() { SINKS="$SINKS" awk 'BEGIN { split(ENVIRON["SINKS"], a, "\n"); for (k in a) if (a[k] != "") sk[a[k]] = 1 } !($2 ~ /^->/ && (substr($2, 3) in sk))'; }
 # the three pairing checks before the kill; PAIR_WHY empty when all hold
 pair_check() {
   local c i s cn cpeer icl iup srv sn own bad
+  SINKS=$(sinks)
   c=$(usock "$CPID"); i=$(usock "$IPID"); s=$(usock "$PID0")
   printf '%s\n' "client $CPID:" "$c" "icudad $IPID:" "$i" "server $PID0:" "$s" | sed 's/^/  lsof: /' | block
+  printf '%s\n' "$c" "$i" | awk '$2 ~ /^->/' | SINKS="$SINKS" awk 'BEGIN { split(ENVIRON["SINKS"], a, "\n"); for (k in a) if (a[k] != "") sk[a[k]] = 1 } substr($2, 3) in sk { print "  lsof: " $1 " " $2 ": a shared sink (a datagram receiver such as the system log), not a connection; left out" }' | block
+  c=$(printf '%s\n' "$c" | nosink); i=$(printf '%s\n' "$i" | nosink)
   PAIR_WHY=
   icl=$(printf '%s\n' "$i" | awk -v L="$LISTEN" '$2 == L { print $1 }')
   cn=$(printf '%s\n' "$c" | grep -c .)

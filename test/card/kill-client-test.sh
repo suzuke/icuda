@@ -19,6 +19,10 @@ cleanup() {
   # this run's own processes only: its mocks and decoys, and an icudad left WEDGED on purpose (case 3), by its socket
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
   pkill -KILL -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/" 2>/dev/null
+  # the private icudad socket directories this run's scripts named (a stopped run leaves its own in place)
+  sleep 0.2
+  cat "$D"/*.out "$D"/*/logs/*/run.log 2>/dev/null | sed -n 's|.*icudad socket \(/tmp/icuda-card\.[A-Za-z0-9]\{6\}\)/icudad.sock.*|\1|p' | sort -u |
+    while read -r l; do rm -f "$l/icudad.sock"; rmdir "$l" 2>/dev/null; done
 }
 trap cleanup EXIT
 echo "test-card-mock: working in $D"
@@ -262,6 +266,19 @@ for pc in "11 pa a dma-pair" "12 pb b dma-server" "13 pc c dma"; do
 done
 check '! has "$D/pc.out" "(a) " && ! has "$D/pc.out" "(b) " && has "$D/pc.out" "(c) the server holds $D/pc/tinygpu.sock on 3 descriptor"' "(c) alone failed with an extra server descriptor"
 check '! has "$D/pa.out" "(b) " && has "$D/pa.out" "(a) the client has 3 unix socket"' "(a) alone failed with a socketpair"
+
+echo "13b: the client also holds a socket into a datagram receiver others are connected to (as /var/run/syslog): left out, PASS"
+start_mock sl
+perl -MSocket -e 'socket(my $s, AF_UNIX, SOCK_DGRAM, 0) or die; bind($s, pack_sockaddr_un($ARGV[0])) or die "bind: $!"; sleep 60' "$D/sl/sink.sock" &
+PIDS+=($!)
+for _ in $(seq 1 300); do [ -S "$D/sl/sink.sock" ] && break; sleep 0.01; done
+perl -MSocket -e 'socket(my $s, AF_UNIX, SOCK_DGRAM, 0) or die; connect($s, pack_sockaddr_un($ARGV[0])) or die "connect: $!"; sleep 60' "$D/sl/sink.sock" &
+PIDS+=($!)
+sleep 0.2
+run_script sl KC_FAKE_MODE=dma-sink CARD_FAKE_SINK="$D/sl/sink.sock" -- --owner-present; rc=$?
+check '[ $rc = 0 ] && has "$D/sl.out" "VERDICT: PASS" && has "$D/sl.out" "gates before the kill: all met"' "exit 0, PASS (rc $rc)"
+check 'has "$(logdir sl)/client.err" "also connected straight to $D/sl/sink.sock" && grep -q "lsof: 0x[0-9a-f]* ->0x[0-9a-f]*: a shared sink (a datagram receiver such as the system log), not a connection; left out" "$D/sl.out"' \
+  "the client held the sink socket, and the log names it as left out"
 
 echo "14: icudad SIGKILLed during the kill delay: halted; the steps say icudad is GONE and give the one-shot clear"
 start_mock idie

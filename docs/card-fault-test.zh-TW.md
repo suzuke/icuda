@@ -1,86 +1,113 @@
-# 上卡故障測試：SIGKILL 用戶端（roadmap 1a 第 3 步）
+# 上卡故障測試（roadmap 1a 第 3 步）
 
-給在場的 owner 看的一頁說明。指令由 main session 執行，owner 在旁邊看卡和螢幕。
+給在場的 owner 看的一頁說明。指令由 main session 執行，owner 在旁邊看卡和螢幕。分兩階段，第一階段 PASS 才跑第二階段。
 
-## 這次要證明什麼
+## 兩個階段
 
-GPU 用戶端在卡正在 DMA 時被 SIGKILL，icudad 用自己還連著的伺服器連線把 bus master 關掉並讀回確認，Mac 不會 panic。
-這件事目前只在 mock 上驗證過。為了讓結果只能歸功於 icudad，macuda 自己的三道保險都只對用戶端這一個指令關閉：
-`TINYNV_EMERGENCY_BM=0`、`TINYNV_WATCHDOG=0`、`TINYNV_BMCLEAR_HELPER` 指向不存在的路徑。
+**第一階段 `--no-kill`：** macuda 第一次在實機上透過 icudad 完整開卡並生成文字（phase 0 上卡時只做過讀取）。
+macuda 自己的保險全部開著，用戶端跑完後自己正常結束，接著 icudad 清掉 bus master 並讀回確認。
+這一階段也會量第二階段要用的 socket 配對，結果寫在 `pairing for stage 2 would hold:` 這一行。
+
+**第二階段（kill）：** 用戶端在卡正在 DMA 時被 SIGKILL，icudad 用自己還連著的伺服器連線關掉 bus master 並讀回確認，
+Mac 不會 panic。為了讓結果只能歸功於 icudad，macuda 的三道保險只對用戶端這一個指令關閉：`TINYNV_EMERGENCY_BM=0`、
+`TINYNV_WATCHDOG=0`、`TINYNV_BMCLEAR_HELPER` 指向不存在的路徑。
+
+兩個階段的用戶端都會帶 `TINYGPU_APP=/nonexistent/...`。這不會關掉任何保險。macuda 的看門狗把 icudad 當成伺服器，
+如果 icudad 在用戶端還活著時消失，看門狗的 `tinynv-bmclear` 會在 icudad 的 socket 上啟動 TinyGPU.app，
+變成真伺服器之外的第二個伺服器。這個變數讓它啟動不了。macuda 自己的測試也是這樣設定的。
+
+## 指令（在 iCuda 的 `feat/card-fault-test` worktree）
+
+```sh
+make
+test/card/kill-client.sh --dry-run          # 兩階段的完整計畫和啟動方式，這一步什麼都不會執行
+ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --no-kill   # 第一階段
+ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present             # 第二階段
+```
+
+這兩個環境變數代表人的同意，腳本自己不會設定。前者只交給 icudad，後者只交給最後直接讀卡的 robench，用戶端和 preflight
+兩個都拿不到。真 socket 上不接受 `MACUDA`、`ICUDA_BUILD` 指到預設以外的地方，也不接受任何 `KC_` 測試開關。
+
+**啟動方式：腳本會自己脫離。** 檢查通過後，它用 double fork 加 setsid 在獨立的 session 裡重新啟動自己。SIGHUP 忽略，
+stdin 是 `/dev/null`，輸出全部寫進 `<run dir>/run.log`。然後印出 run 目錄、`run.pid` 和一行 watch 指令，立刻返回。
+啟動它的 shell、process group 或工具逾時都碰不到正在跑的測試。不論結果如何（PASS、FAIL、INCONCLUSIVE、STOPPED），
+結束時都會寫 `<run dir>/DONE`，內容是 exit 狀態和 VERDICT 那一行。
+
+main session 只做兩件事：用 `tail -f <run dir>/run.log` 看進度，並把腳本印出的 watch 指令放到背景執行
+（它會跑超過工具的 600 秒上限）。watch 會等到 DONE 出現，或執行中的 pid 消失（這時印出 `THE RUN DIED WITHOUT DONE`），
+然後印出 DONE 和 run.log 的結尾。**不要去 kill 這個 run。** 真的需要停下腳本時，用 `kill -TERM $(cat <run dir>/run.pid)`：
+腳本什麼都不會送出，icudad 和用戶端原地保留，它會印出 OPERATOR STEPS 再退出。
 
 ## 會發生什麼，要多久
 
-正常大約 1 到 2 分鐘：
+1. 跑 macuda 的 preflight。確認伺服器的 socket 只有伺服器自己拿著、沒有其他 GPU 程式，並記下 TinyGPU 的 pid。
+2. 啟動 `icudad --card`。先用 robench 透過 icudad 讀一次 PCI_COMMAND（只讀），icudad 會順便清一次，這時還沒有任何映射。
+3. 透過 icudad 跑 macuda 的 `llama-simple-null`（qwen2.5-0.5b，`-ngl 99`）。第一階段生成 128 個 token 後自己結束；
+   第二階段生成 8000 個，開始生成後 1 到 4 秒送 SIGKILL。送之前用 `lsof -a -U -p` 確認三件事：
+   用戶端唯一的 unix socket 接在 icudad 的 listen socket 上；用戶端沒有任何 socket 碰到伺服器；
+   伺服器只有自己的 listen socket 加上一條連線，而且那條連線接的是 icudad。任何一項不成立就停下來，不送 kill。
+   接到「共用接收端」的 socket 不算在內，例如系統 log 的 `/var/run/syslog`：它的另一端同時是許多 socket 的對端，
+   只有 datagram 接收端會這樣，而伺服器的 socket 是 stream。這種 socket 會在 run.log 裡列出來。
+4. icudad 收尾：先收完欠的回覆，再讀 PCI_COMMAND、寫回 bit 2 清掉的值、讀回確認。正常不到一秒。
+5. 對 icudad 送 SIGTERM，它會再清一次再退出。接著用 robench 直接向伺服器讀 PCI_COMMAND（這段期間 INT、TERM、HUP
+   都被忽略，不會讀到一半被打斷），再跑一次 preflight，並看整段期間 kernel 有沒有 DART 錯誤。
 
-1. 跑 macuda 的 preflight，確認伺服器的 socket 只有伺服器自己拿著、沒有其他 GPU 程式在跑，並記下 TinyGPU 的 pid。
-2. 啟動 `icudad --card`，先用 robench 透過 icudad 讀一次 PCI_COMMAND（只讀），icudad 會順便在卡上做一次清除，這時還沒有任何 DMA 映射。
-3. 透過 icudad 跑 macuda 的 `llama-simple-null`（qwen2.5-0.5b，`-ngl 99 -n 8000`）：載入模型、開韌體、開始生成文字。
-4. 生成開始後 1 到 4 秒，對用戶端送 SIGKILL。
-5. icudad 收尾：先收完欠的回覆，再讀 PCI_COMMAND、寫回 bit 2 清掉的值、讀回確認。正常不到一秒。
-6. 對 icudad 送 SIGTERM，它會再清一次後退出。接著用 robench 直接向伺服器讀 PCI_COMMAND，再跑一次 preflight，
-   並看整段期間 kernel 有沒有 DART 錯誤。
-
-每一步都有時限，最壞情況大約 7 分鐘後一定會停下來並印出結果。
+正常情況每個階段大約 1 到 2 分鐘。每一步都有時限，最壞情況下，第二階段約 10 分鐘、第一階段約 15 分鐘
+（多了用戶端最長 300 秒和看門狗那一輪），之後一定會停下並寫出 DONE。最後的 `log show` 不在時限內，通常幾十秒。
 
 ## 過程中看什麼
 
 - **螢幕和滑鼠**：凍結或游標不動是最重要的警訊，DART 錯誤風暴會先讓畫面卡住。
-- **外接盒的風扇**：SIGKILL 之後韌體還在跑，但 bus master 已經關掉，風扇可能變大聲甚至全速。這本身不危險，
-  只要畫面正常就繼續等腳本跑完。
-- **終端機**：腳本會印出每一步的時間。看到 `STOPPED` 或 `==== OPERATOR STEPS` 就照下一節處理。
+- **外接盒的風扇**：第二階段 SIGKILL 之後韌體還在跑，但 bus master 已經關掉，風扇可能變大聲甚至全速。這本身不危險，
+  只要畫面正常就等腳本跑完。
+- **run.log**：每一步都有時間戳。看到 `STOPPED`、`==== OPERATOR STEPS` 或 `!!!!!` 就照下一節處理。
 
 ## 出事時
 
 **畫面凍結或 Mac 自己重開機（panic）**：先等 1 到 2 分鐘，panic 通常會自動重開機。完全沒反應時才長按電源鍵強制關機。
-凍結時拔外接盒的線會怎樣沒有測過，所以先不要拔。重開機後：
+凍結時拔外接盒的線會怎樣沒有測過，先不要拔。重開機後：保留 `logs/card-fault-<時間>/`（腳本在每個關鍵步驟後都會 `sync`）。
+收集 `log show --style syslog --start "<日期> <開始時間>" --predicate 'eventMessage CONTAINS "DART" OR eventMessage CONTAINS "apciec"'`、
+`/Library/Logs/DiagnosticReports/` 裡最新的 panic 報告，以及 `ioreg -l -w0 | grep -o '"pci-dart-error-data" = <[0-9a-f]*>'`。
+然後在 macuda 跑 `sh tools/preflight.sh`。重開機後它會說「a new dext instance」並 ABORT，這是正常的提醒。
+只有 preflight 自己要求時才跑 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight。
 
-1. 腳本在每個關鍵步驟後都會 `sync`，log 留在 `logs/card-fault-<時間>/`，先把這個資料夾保留下來。
-2. 收證據：
-   - `log show --style syslog --start "<測試日期> <開始時間>" --predicate 'eventMessage CONTAINS "DART" OR eventMessage CONTAINS "apciec"' > kern.txt`
-   - `ls -t /Library/Logs/DiagnosticReports/ | grep -i panic | head -3`，把最新一份 panic 報告複製進同一個資料夾
-   - `ioreg -l -w0 | grep -o '"pci-dart-error-data" = <[0-9a-f]*>'`（重開機後多半已經沒有了）
-3. 在 macuda 跑 `sh tools/preflight.sh`。重開機後它會說「a new dext instance」並 ABORT，這是正常的提醒。
-   確認卡和外接盒狀態正常後，才執行 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight。
-   只有 preflight 自己要求時才用 `--clear`。
+**OPERATOR STEPS，icudad 還活著**（WEDGED、某一步逾時、kill 前的檢查沒過，或腳本被中斷）：照它印的步驟做。
+**不要關 icudad，也不要動 TinyGPU 伺服器。** icudad 抓著伺服器的 session，dext 就不會在卡可能還在 DMA 時拆掉映射。
+伺服器恢復回應時，icudad 會自己清掉 bus master 並記一行 `WEDGED -> recovered`。一直不恢復的話，在看得到卡的情況下二選一：
+重開機（最安全）；或 `kill -KILL <icudad pid>` 後馬上跑印出的 `tinynv-bmclear` 指令。後者在兩個動作之間有一段空窗，風險要自己接受。
 
-**腳本印出 OPERATOR STEPS**（icudad WEDGED、某一步逾時，或腳本被中斷）：照它印的步驟做，那些步驟取自
-`icudad/icudad.c` 開頭的說明。重點有三個：
-
-- **不要關掉 icudad，也不要動 TinyGPU 伺服器。** icudad 抓著伺服器的 session，dext 就不會在卡可能還在 DMA 時拆掉映射。
-- icudad 會自己重試。伺服器恢復回應時它會清掉 bus master 並記一行 `WEDGED -> recovered`。
-- 如果一直不恢復，請在看得到卡的情況下二選一：重開機（最安全）；或 `kill -KILL <icudad pid>` 後馬上跑腳本印出的
-  `tinynv-bmclear --sock ... --no-start --timeout 8`。後者在兩個動作之間有一段空窗，這個風險要自己接受。
-
-## 指令
-
-在 iCuda 的 `feat/card-fault-test` worktree 裡執行：
+**OPERATOR STEPS 說 `icudad (pid N) is GONE`**：icudad 已經不在，沒有人擋在卡和 dext 的拆除之間。**立刻**跑它印出的一次性清除：
 
 ```sh
-make
-test/card/kill-client.sh --dry-run          # 先看完整計畫，這一步什麼都不會執行
-ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present
+<macuda>/cuda-shim/build/shim-<arch>/nv/tinynv-bmclear --sock <TMPDIR>tinygpu.sock --no-start --timeout 8
 ```
 
-這兩個環境變數是人的同意，腳本自己不會設定。前者只交給 icudad，後者只交給最後直接讀卡的 robench。
-用戶端和 preflight 兩個都拿不到。
+exit 0 代表 bus master 已關閉。接著跑 preflight，再看 `icudad.log` 找出它為什麼消失。這時用戶端是因為 icudad 不在才結束的，
+不是自己結束。
+
+**`!!!!! BUS MASTER IS ON after icudad exited`**：icudad 已經退出，直接讀卡卻看到 bus master 還開著。同樣**立刻**跑那一行一次性清除，
+然後再跑 preflight。
 
 ## 怎麼讀結果
 
-最後的 `==== result ====` 區塊之後有一行 `VERDICT`：
+`==== result ====` 區塊之後有一行 `VERDICT`，DONE 檔裡也有同一行：
 
-- **PASS**：icudad 清除並讀回成功，直接讀卡 bit 2 已經清掉，preflight OK，kernel 沒有 DART 錯誤，TinyGPU 的 pid 沒變，
-  也沒有第三個用戶端或 `tinynv-bmclear` 插手。**要算通過閘門，下面兩行也必須都是 yes：**
-  - `kill reached a live client: yes`：SIGKILL 確實打在還活著的用戶端上；
-  - `bus master on at the kill (icudad read): yes (0x.... -> 0x....)`：icudad 清除前讀到 bus master 是開著的。
-  如果其中一行是 no，代表這次沒有真正在 DMA 進行中測到，要重跑。
-- **INCONCLUSIVE**（exit 2）：用戶端在觸發前就自己結束了，腳本沒有送 SIGKILL。先看 `client.err` 了解原因再決定要不要重跑。
-- **FAIL**（exit 1）：括號裡會寫出哪一項不符合。如果同時印出 OPERATOR STEPS，先照上一節處理，再來看原因。
+- **PASS（exit 0）**：icudad 對這個用戶端做了驗證過的清除；SIGTERM 時又清一次並以 0 退出；直接讀卡 bit 2 已清；preflight OK；
+  kernel 沒有 DART 錯誤行；TinyGPU 的 pid 沒變；沒有殘留的 `tinynv-bmclear`。
+  第一階段另外要求用戶端 exit 0，而且它透過 icudad 寫過 bus master on（真的用到了卡）。
+  第二階段另外要求 `kill -KILL` 成功、用戶端 exit 137（死於 SIGKILL）、icudad 清除前讀到 bus master 是開著的。
+- **第一階段 PASS 之後，看 `pairing for stage 2 would hold:`。** 是 `yes` 才跑第二階段。如果是 `NO: ...`，
+  第二階段一定會在 kill 前停下，先把那一行回報再決定。
+- **INCONCLUSIVE（exit 2）：重跑。** 這次沒有真正測到：用戶端在 kill 前自己結束、沒有死於 SIGKILL、kill 時 bus master 是關的，
+  或第一階段的用戶端沒開過 bus master。icudad 照樣清除，卡是安全的，括號裡寫了原因。
+- **FAIL（exit 1）**：括號裡寫出哪一項不符合。如果同時印出 OPERATOR STEPS，先照上一節處理，再看原因。
 
-`icudad.log`、`client.err`、`kern-stream.log`、`kern-show.log`、`after-read.txt`、`run.log` 都在同一個 `logs/card-fault-<時間>/` 資料夾。
-kernel 的 DART 錯誤只算 `kernel[0]` 的行，取 `log stream` 和事後 `log show` 兩者中較多的那個數字。
+`icudad.log`、`client.err`、`kern-stream.log`、`kern-show.log`、`after-read.txt`、`run.log`、`DONE` 都在同一個
+`logs/card-fault-<時間>[-nokill]/` 資料夾。kernel 的 DART 錯誤只算 `kernel[0]` 的行，取 `log stream` 和事後 `log show`
+兩者中較多的那個數字。
 
 ## 測試之後
 
-卡會停在「韌體還在跑、bus master 關閉」的狀態。照 macuda 平常的流程讓卡回到冷狀態：
-`sh tools/nv_quiesce.sh` 需要 `env.sh` 的 tinygrad-stable；或者下一次 macuda 開卡時，它也會自己 reset。
-接著跑一次 `sh tools/nv_shim_step.sh A opverify`，確認卡還能正常工作。這些都是另外的步驟，由 main session 和 owner 決定。
+卡會停在「韌體還在跑、bus master 關閉」的狀態。照 macuda 平常的流程讓卡回到冷狀態：`sh tools/nv_quiesce.sh`
+（需要 `env.sh` 的 tinygrad-stable），或者等下一次 macuda 開卡時它自己 reset。接著跑 `sh tools/nv_shim_step.sh A opverify`，
+確認卡還能正常工作。這些是另外的步驟，由 main session 和 owner 決定。
