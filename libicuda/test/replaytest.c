@@ -1,0 +1,438 @@
+// replaytest: the replay backend (src/pci_replay.c) and its trace parser, bounded (audit L13, test gap 23
+// replay_parser_fuzz). Functional cases, then malformed traces aimed at what macuda's parser took on trust, then a seeded
+// random fuzz of whole traces driven through the API. Under `make test-asan` any out-of-bounds access is a report.
+//
+// Two clients, one case list, as xporttest.c: NEW libicuda; OLD macuda 523fe40's cuda-shim/libtinynv/src/pci_replay.c,
+// err.c and sha256.c from a scratch copy (`make test-xport-red`, which builds it with AddressSanitizer). RED cases must
+// fail on OLD (a check, or the child dying), GREEN cases pass on both, NEW cases have no OLD counterpart.
+//   usage: replaytest [--old] [CASE...]
+#include "../../common/tgc.h"
+#ifdef REPLAY_OLD
+#include "tinynv_pci.h"
+#else
+#include "../include/icuda_pci.h"
+#include "../include/icuda_replay.h"
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int checks, fails, g_old;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
+static char g_dir[256], g_prefix[400];
+
+static uint64_t fnv(const void *p, size_t n) {
+  const uint8_t *b = p;
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+  return h;
+}
+// <dir>/t<pid>.trace with `trace`, and .blob with `blob` (n bytes; none when blob is NULL)
+static const char *put(const char *trace, const void *blob, size_t n) {
+  snprintf(g_prefix, sizeof(g_prefix), "%s/t%d", g_dir, (int)getpid());
+  char p[512];
+  snprintf(p, sizeof(p), "%s.trace", g_prefix);
+  FILE *f = fopen(p, "w");
+  fputs(trace, f);
+  fclose(f);
+  snprintf(p, sizeof(p), "%s.blob", g_prefix);
+  unlink(p);
+  if (blob) { f = fopen(p, "wb"); fwrite(blob, 1, n, f); fclose(f); }
+  return g_prefix;
+}
+
+// ================= the adapter =================
+#ifdef REPLAY_OLD
+static tinynv_pci_t P;
+static tinynv_mmio_t M;
+static tinynv_dma_t DM;
+static int r_open(const char *prefix) { return tinynv_pci_open_replay(prefix, &P); }
+static void r_close(void) { if (P.close) P.close(&P); }
+static size_t r_total(void) { tinynv_replay_stats_t s; tinynv_replay_stats(&P, &s); return s.total; }
+static size_t r_div(void) { tinynv_replay_stats_t s; tinynv_replay_stats(&P, &s); return s.divergences; }
+static int r_cfg(uint32_t off, uint32_t *v) { *v = P.cfg_read(&P, off, 4); return 0; }
+static int r_win(int bar) { return P.bar_map(&P, bar, 0, 0, &M); }
+static int r_rd(uint64_t off, void *dst, size_t n) { nv_rd_block(&M, off, dst, n); return 0; }
+static int r_wr(uint64_t off, const void *src, size_t n) { nv_wr_block(&M, off, src, n); return 0; }
+static int r_dma(size_t size) { return P.dma_alloc(&P, size, &DM); }
+static int r_dma_wr(uint64_t off, const void *src, size_t n) { nv_wr_block(&DM.view, off, src, n); return 0; }
+static void r_dma_free(void) { P.dma_free(&P, &DM); }
+static int r_reset(void) { return P.reset ? (P.reset(&P), 0) : 0; }
+#else
+static icd_dev_t *D;
+static icd_bar_t W;
+static icd_dma_t DM;
+static int r_open(const char *prefix) { return icd_open_replay(prefix, &D); }
+static void r_close(void) { icd_close(D); D = NULL; }
+static size_t r_total(void) { icd_replay_stats_t s; return icd_replay_stats(D, &s) ? 0 : s.total; }
+static size_t r_div(void) { icd_replay_stats_t s; return icd_replay_stats(D, &s) ? 99 : s.divergences; }
+static int r_cfg(uint32_t off, uint32_t *v) { return icd_cfg_rd(D, off, 4, v); }
+static int r_win(int bar) { return icd_bar_open(D, bar, 0, 0, &W); }
+static int r_rd(uint64_t off, void *dst, size_t n) { return icd_rd(&W, off, dst, n); }
+static int r_wr(uint64_t off, const void *src, size_t n) { return icd_wr(&W, off, src, n); }
+static int r_dma(size_t size) { return icd_dma_alloc(D, size, &DM); }
+static int r_dma_wr(uint64_t off, const void *src, size_t n) { return icd_wr(&DM.view, off, src, n); }
+static void r_dma_free(void) { icd_dma_free(D, &DM); }
+static int r_reset(void) { return icd_reset(D); }
+#endif
+
+// ================= cases on both =================
+static char g_trace[1 << 16];
+static uint8_t g_blob[64];
+static const char *good(uint32_t wval, uint32_t mval) {
+  for (int i = 0; i < 64; i++) g_blob[i] = (uint8_t)(0xa0 + i);
+  snprintf(g_trace, sizeof(g_trace),
+           "# a recorded boot, shortened\n"
+           "bari 0 0xf0000000 0x1000000\n"
+           "cfgr 0 4 0x250410de\n"
+           "mmior bar:0 0x100 4 8 %#llx\n"
+           "mmiow bar:0 0x200 4 %#llx\n"
+           "dma mem:1 8192 2 0x800000000\n"
+           "memw mem:1 0x10 4 %#llx\n"
+           "reset # the board reset\n",
+           (unsigned long long)fnv(g_blob + 8, 4), (unsigned long long)fnv(&wval, 4), (unsigned long long)fnv(&mval, 4));
+  return put(g_trace, g_blob, sizeof(g_blob));
+}
+static void drive(uint32_t wval, uint32_t mval) {
+  uint32_t v = 0, rd = 0;
+  CHECK(r_win(0) == 0, "bar 0 opened from its recorded size");
+  CHECK(r_cfg(0, &v) == 0 && v == 0x250410de, "the config read is served (%#x)", v);
+  CHECK(r_rd(0x100, &rd, 4) == 0 && !memcmp(&rd, g_blob + 8, 4), "the read is served from the blob (%#x)", rd);
+  r_wr(0x200, &wval, 4);
+  CHECK(r_dma(8192) == 0, "the recorded DMA buffer");
+  r_dma_wr(0x10, &mval, 4);
+  r_dma_free();
+  r_reset();
+}
+static void c_basic(void) {
+  CHECK(r_open(good(0x11223344, 0x55667788)) == 0, "a good trace opens");
+  CHECK(r_total() == 7, "with its 7 operations (%zu)", r_total());
+  drive(0x11223344, 0x55667788);
+  CHECK(r_div() == 0, "and the run matches it (%zu divergences)", r_div());
+  r_close();
+}
+static void c_divergence(void) {
+  CHECK(r_open(good(0x11223344, 0x55667788)) == 0, "a good trace opens");
+  drive(0x11223345, 0x55667788);   // one bit off in the register write
+  CHECK(r_div() == 1, "a different write is one divergence (%zu)", r_div());
+  r_close();
+}
+// a blob range whose end wraps: macuda's blob_off + len > blob_len passed and memcpy read 2^64 - 4 GB past the blob
+static void c_blob_wrap(void) {
+  snprintf(g_trace, sizeof(g_trace), "bari 0 0 0x1000000\nmmior bar:0 0x100 0x100000000 0xffffffff00000000 0\n");
+  CHECK(r_open(put(g_trace, g_blob, sizeof(g_blob))) == 0, "the trace opens (the range is checked when it is used)");
+  r_win(0);
+  uint32_t v = 0;
+  r_rd(0x100, &v, 4);
+  CHECK(v == 0xffffffffu && r_div() >= 1, "a range past the blob is a divergence that reads all ones (%#x)", v);
+  r_close();
+}
+static void c_blob_past(void) {
+  snprintf(g_trace, sizeof(g_trace), "bari 0 0 0x1000000\nmmior bar:0 0x100 4 62 0\n");
+  CHECK(r_open(put(g_trace, g_blob, sizeof(g_blob))) == 0, "the trace opens");
+  r_win(0);
+  uint32_t v = 0;
+  r_rd(0x100, &v, 4);
+  CHECK(v == 0xffffffffu && r_div() >= 1, "a range two bytes past the blob's end diverges (%#x)", v);
+  r_close();
+}
+// a DMA line with 2^52 pages: macuda's two callocs fail and the page loop writes through NULL
+static void c_dma_huge(void) {
+  snprintf(g_trace, sizeof(g_trace), "dma mem:1 4096 0x10000000000000 0\ncfgr 0 4 0\n");
+  int rc = r_open(put(g_trace, NULL, 0));
+  if (rc == 0) { CHECK(r_dma(4096) != 0, "an impossible DMA buffer is refused"); r_close(); }
+  else CHECK(1, "refused at open");
+}
+static void c_dma_wrap(void) {
+  snprintf(g_trace, sizeof(g_trace), "dma mem:1 8192 2 0xfffffffffffff000\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) != 0, "page addresses that wrap refuse the trace");
+}
+// "m": macuda's kind_of matched any prefix of a name (strncmp(s, name, strlen(s))), so "m" was an mmior
+static void c_kind_prefix(void) {
+  snprintf(g_trace, sizeof(g_trace), "cfgr 0 4 0x10de\nm bar:0 0 4 0 0\nmm bar:0 0 4 0\nd mem:0 4096 1\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) == 0, "opens");
+  CHECK(r_total() == 1, "only the whole word is an operation (%zu, want 1)", r_total());
+  r_close();
+}
+static void c_bad_bar(void) {
+  snprintf(g_trace, sizeof(g_trace), "bari 9 0 0x1000\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) != 0, "bar 9 refuses the trace");
+}
+static void c_bad_res(void) {
+  snprintf(g_trace, sizeof(g_trace), "cfgr 0 4 0\nmmiow bar:99999999999 0 4 0\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) != 0, "a resource id past the bound refuses the trace");
+}
+static void c_bad_number(void) {
+  snprintf(g_trace, sizeof(g_trace), "cfgr 0x 4 12abc\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) != 0, "a field that is not a number refuses the trace");
+}
+static void c_short_line(void) {
+  snprintf(g_trace, sizeof(g_trace), "cfgr 0 4 0\nmmior bar:0 0x100 4\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) != 0, "a known operation missing fields refuses the trace (it was skipped, silently)");
+}
+static void c_count_huge(void) {
+  snprintf(g_trace, sizeof(g_trace), "mmior bar:0 0 4 0 0 x99999999999\n");
+  CHECK(r_open(put(g_trace, g_blob, 4)) != 0, "a coalesced count past the bound refuses the trace (macuda: strtol into an int)");
+}
+// a comment longer than macuda's 4096-byte fgets buffer: its tail was read as a line of its own, an operation
+static void c_long_comment(void) {
+  size_t n = 0;
+  g_trace[n++] = '#';
+  while (n < 4095) g_trace[n++] = 'a';
+  n += (size_t)snprintf(g_trace + n, sizeof(g_trace) - n, " cfgw 4 2 0\ncfgr 0 4 0x10de\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) == 0, "opens");
+  CHECK(r_total() == 1, "a long comment stays one comment (%zu operations, want 1)", r_total());
+  r_close();
+}
+// a bare "reset" line: macuda's strtok split on " \t" only, so the word was "reset\n" and matched nothing
+static void c_bare_reset(void) {
+  CHECK(r_open(put("cfgr 0 4 0x10de\nreset\n", NULL, 0)) == 0, "opens");
+  CHECK(r_total() == 2, "a bare reset line is an operation (%zu, want 2)", r_total());
+  uint32_t v;
+  r_cfg(0, &v);
+  r_reset();
+  CHECK(r_div() == 0, "and the recorded reset is matched (%zu divergences)", r_div());
+  r_close();
+}
+static void c_empty(void) {
+  CHECK(r_open(put("# nothing\n\n", NULL, 0)) != 0, "a trace with no operations is refused");
+  char p[600];
+  snprintf(p, sizeof(p), "%s/none", g_dir);
+  CHECK(r_open(p) != 0, "a missing trace is refused");
+}
+
+#ifndef REPLAY_OLD
+// ================= NEW only =================
+static void c_long_line(void) {
+  static char big[200000];
+  size_t n = (size_t)snprintf(big, sizeof(big), "cfgr 0 4 0x10de\nmmiow bar:0 0x200 4 0 ");
+  while (n < sizeof(big) - 2) big[n++] = 'f';
+  big[n++] = '\n';
+  big[n] = 0;
+  CHECK(r_open(put(big, NULL, 0)) == 0 && r_total() == 2, "a 200 KB line is cut at the bound, its whole leading fields kept (%zu)", r_total());
+  r_close();
+  n = (size_t)snprintf(big, sizeof(big), "cfgr 0 4 0x10de\nmmiow bar:0 0x200 4 ");
+  while (n < sizeof(big) - 2) big[n++] = '1';
+  big[n++] = '\n';
+  big[n] = 0;
+  CHECK(r_open(put(big, NULL, 0)) != 0, "a line whose required field is cut refuses the trace");
+}
+static void c_window_env(void) {
+  setenv("TINYNV_REPLAY_WINDOW", "abc", 1);
+  CHECK(r_open(good(1, 2)) == 0, "a bad TINYNV_REPLAY_WINDOW falls back to the default");
+  r_close();
+  setenv("TINYNV_REPLAY_WINDOW", "99999999999999999999", 1);
+  CHECK(r_open(good(1, 2)) == 0, "so does one past the bound");
+  r_close();
+  unsetenv("TINYNV_REPLAY_WINDOW");
+}
+static void c_not_replay(void) {
+  icd_dev_t *d;
+  CHECK(icd_open_null(0, &d) == ICD_OK, "a null device");
+  icd_replay_stats_t s;
+  CHECK(icd_replay_stats(d, &s) == -1 && icd_replay_gap(d, 1, 2, "x") == -1 && icd_replay_expect_write(d, 1, "x") == -1 &&
+        icd_replay_forgiven_table(d, stdout) == -1, "the replay calls refuse a device that is not a replay (L13: macuda cast it)");
+  icd_replay_break_books_for_test(d);
+  CHECK(icd_state(d, NULL, 0) == ICD_ST_OK, "and leave it alone");
+  icd_close(d);
+}
+static void c_selftest(void) {
+  CHECK(icd_replay_selftest(good(1, 2), NULL) == 0, "a trace that agrees with its blob");
+  snprintf(g_trace, sizeof(g_trace), "mmior bar:0 0x100 4 8 0x1234\n");
+  CHECK(icd_replay_selftest(put(g_trace, g_blob, sizeof(g_blob)), NULL) == -1, "a recorded hash its blob does not match");
+}
+static void c_books(void) {
+  CHECK(r_open(good(1, 2)) == 0, "opens");
+  CHECK(icd_replay_expect_write(D, 5, "declared") == 0, "line 5 is a write");
+  CHECK(icd_replay_expect_write(D, 3, "declared") == 1, "line 3 is not");
+  icd_replay_break_books_for_test(D);
+  CHECK(r_div() >= 1, "unrecorded progress shows as a divergence");
+  r_close();
+}
+// gap 23: whole traces from a seeded generator, each opened and, if it opens, driven through every kind of call
+static uint64_t g_rng = 0x9e3779b97f4a7c15ull;
+static uint64_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng; }
+// a number that parses: small, or an edge of the ranges the backend checks
+static const char *vnum(char *b, size_t n) {
+  static const char *edge[] = {"0", "1", "4", "0x1000", "0xffffffff", "0xfffffffffffffffc", "18446744073709551615",
+                               "0x100000000", "0xffffffff00000000", "255", "256", "0x8000000000000000"};
+  if (rnd() % 4 == 0) snprintf(b, n, "%s", edge[rnd() % (sizeof(edge) / sizeof(*edge))]);
+  else snprintf(b, n, "%#llx", (unsigned long long)(rnd() % 0x1100));
+  return b;
+}
+// anything: a number, a near-number, junk
+static const char *anum(char *b, size_t n) {
+  static const char *junk[] = {"18446744073709551616", "-1", "0x", "", "07", "1e3", "9999999999999999999999", "bar:0", "x0"};
+  if (rnd() % 3 == 0) snprintf(b, n, "%s", junk[rnd() % (sizeof(junk) / sizeof(*junk))]);
+  else vnum(b, n);
+  return b;
+}
+static void c_fuzz(void) {
+  // the field count of each kind when well formed: cfgr cfgw bari mmior mmiow memr memw dma reset
+  static const char *kinds[] = {"cfgr", "cfgw", "bari", "mmior", "mmiow", "memr", "memw", "dma", "reset"};
+  static const int nfield[] = {3, 3, 3, 5, 4, 5, 4, 3, 0};
+  static const char *odd[] = {"m", "mmio", "#", "x1", "", "dmaa", "resetx"};
+  static const char *res[] = {"bar:0", "bar:1", "mem:0", "mem:1", "mem:2", "bar:65535"};
+  static const char *badres[] = {"bar:", "bar:65536", "mem:-1", "baz:0", "bar:0x1"};
+  static char tr[1 << 15];
+  uint8_t blob[256];
+  int opened = 0, calls = 0, saved = dup(2), null = open("/dev/null", O_WRONLY);
+  dup2(null, 2);   // the divergence and misuse lines of 1500 random runs
+  close(null);
+  for (int it = 0; it < 1500; it++) {
+    size_t n = 0;
+    int wild = rnd() % 3 == 0;   // a third of the traces have malformed lines (and are mostly refused whole)
+    int lines = 1 + (int)(rnd() % 24);
+    for (int l = 0; l < lines && n < sizeof(tr) - 512; l++) {
+      char b[64];
+      if (wild && rnd() % 6 == 0) {
+        n += (size_t)snprintf(tr + n, sizeof(tr) - n, "%s", rnd() % 2 ? odd[rnd() % (sizeof(odd) / sizeof(*odd))] : kinds[rnd() % 9]);
+        for (int f = 0, nf = (int)(rnd() % 8); f < nf; f++)
+          n += (size_t)snprintf(tr + n, sizeof(tr) - n, " %s", f == 0 && rnd() % 2 ? badres[rnd() % (sizeof(badres) / sizeof(*badres))] : anum(b, sizeof(b)));
+      } else {
+        int k = (int)(rnd() % 9);
+        n += (size_t)snprintf(tr + n, sizeof(tr) - n, "%s", kinds[k]);
+        for (int f = 0; f < nfield[k]; f++) {
+          if (f == 0 && k == 2) n += (size_t)snprintf(tr + n, sizeof(tr) - n, " %d", (int)(rnd() % 6));
+          else if (f == 0 && k >= 3 && k <= 7) n += (size_t)snprintf(tr + n, sizeof(tr) - n, " %s", res[rnd() % (sizeof(res) / sizeof(*res))]);
+          else if (k == 7 && f == 2) n += (size_t)snprintf(tr + n, sizeof(tr) - n, " %d", 1 + (int)(rnd() % 8));
+          else n += (size_t)snprintf(tr + n, sizeof(tr) - n, " %s", vnum(b, sizeof(b)));
+        }
+        if (k == 7 && rnd() % 2) n += (size_t)snprintf(tr + n, sizeof(tr) - n, " %s", vnum(b, sizeof(b)));
+        if ((k == 3 || k == 5) && rnd() % 5 == 0) n += (size_t)snprintf(tr + n, sizeof(tr) - n, " x%d", 1 + (int)(rnd() % 50));
+      }
+      tr[n++] = '\n';
+    }
+    tr[n] = 0;
+    size_t bl = rnd() % sizeof(blob);
+    for (size_t i = 0; i < bl; i++) blob[i] = (uint8_t)rnd();
+    if (r_open(put(tr, rnd() % 4 ? blob : NULL, bl))) continue;
+    opened++;
+    for (int c = 0; c < 40; c++, calls++) {
+      uint8_t buf[64];
+      uint32_t v;
+      switch (rnd() % 6) {
+      case 0: icd_cfg_rd(D, (uint32_t)(rnd() % 64) * 4, 4, &v); break;
+      case 1: if (icd_bar_open(D, (int)(rnd() % 2), 0, 0, &W) == ICD_OK) icd_rd(&W, (rnd() % 0x40) * 4, buf, 4 * (1 + rnd() % 16)); break;
+      case 2: if (W.dev == D) icd_wr(&W, (rnd() % 0x40) * 4, buf, 4); break;
+      case 3: if (icd_dma_alloc(D, 4096 * (1 + rnd() % 4), &DM) == ICD_OK) { icd_wr(&DM.view, rnd() % 4096, buf, 1 + rnd() % 32); icd_dma_free(D, &DM); } break;
+      case 4: icd_reset(D); break;
+      case 5: { icd_replay_stats_t s; icd_replay_stats(D, &s); } break;
+      }
+      if (icd_state(D, NULL, 0) != ICD_ST_OK) break;   // a misuse latch from a random window: the rest would only refuse
+    }
+    memset(&W, 0, sizeof(W));
+    r_close();
+  }
+  dup2(saved, 2);
+  close(saved);
+  printf("  fuzz: 1500 random traces, %d opened, %d calls made on them\n", opened, calls);
+  CHECK(opened > 500, "1500 random traces, %d of them opened and driven, none crashed", opened);
+}
+#endif
+
+// ================= the table =================
+enum { RED, GREEN, NEWONLY };
+typedef struct { const char *name; void (*fn)(void); int old; const char *note; } tcase_t;
+#ifdef REPLAY_OLD
+#define N(f) NULL
+#else
+#define N(f) f
+#endif
+static const tcase_t CASES[] = {
+  {"basic", c_basic, GREEN, "a recorded boot replays"},
+  {"divergence", c_divergence, GREEN, "a different write is counted"},
+  {"blob_wrap", c_blob_wrap, RED, "blob_off + len wraps, memcpy far past the blob"},
+  {"blob_past", c_blob_past, GREEN, "a range past the end without a wrap was caught"},
+  {"dma_huge", c_dma_huge, RED, "count * 4096 overflows, calloc unchecked"},
+  {"dma_wrap", c_dma_wrap, RED, "page addresses wrap"},
+  {"kind_prefix", c_kind_prefix, RED, "\"m\" is an mmior"},
+  {"bad_bar", c_bad_bar, RED, "any bar number is taken"},
+  {"bad_res", c_bad_res, RED, "the resource id overflows an int"},
+  {"bad_number", c_bad_number, RED, "strtoull takes junk as 0"},
+  {"short_line", c_short_line, RED, "a short known line is skipped"},
+  {"count_huge", c_count_huge, RED, "strtol into an int"},
+  {"long_comment", c_long_comment, RED, "fgets(4096) splits a line"},
+  {"bare_reset", c_bare_reset, RED, "the newline stays on the last word"},
+  {"empty", c_empty, GREEN, "no operations, no trace"},
+  {"long_line", N(c_long_line), NEWONLY, "the line bound"},
+  {"window_env", N(c_window_env), NEWONLY, "TINYNV_REPLAY_WINDOW bounded"},
+  {"not_replay", N(c_not_replay), NEWONLY, "the type check (L13)"},
+  {"selftest", N(c_selftest), NEWONLY, "the blob self-check"},
+  {"books", N(c_books), NEWONLY, "declared writes, the books"},
+  {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
+};
+#define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
+
+int main(int argc, char **argv) {
+  int nsel = 0;
+  const char *sel[64];
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "--old")) g_old = 1;
+    else if (nsel < 64) sel[nsel++] = argv[i];
+  }
+#ifdef REPLAY_OLD
+  if (!g_old) { fprintf(stderr, "replaytest-old: built on macuda's replay; run it with --old\n"); return 2; }
+#else
+  if (g_old) { fprintf(stderr, "replaytest: --old needs replaytest-old (make test-xport-red)\n"); return 2; }
+#endif
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  if (tgc_mkdtemp(g_dir, sizeof(g_dir))) { perror("mkdtemp"); return 1; }
+  printf("replaytest (%s): working in %s\n", g_old ? "OLD" : "NEW", g_dir);
+  int total = 0, failed = 0, bad = 0;
+  for (int i = 0; i < NCASES; i++) {
+    const tcase_t *t = &CASES[i];
+    int pick = !nsel;
+    for (int k = 0; k < nsel; k++) pick |= !strcmp(sel[k], t->name);
+    if (!pick) continue;
+    if (g_old && !t->fn) { printf("%-14s skipped on OLD: %s\n", t->name, t->note); continue; }
+    printf("%s\n", t->name);
+    int pp[2];
+    if (pipe(pp)) return 1;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+      close(pp[0]);
+      alarm(60);
+      checks = fails = 0;
+      t->fn();
+      char b[64];
+      int n = snprintf(b, sizeof(b), "%d %d\n", checks, fails);
+      if (write(pp[1], b, (size_t)n) != n) _exit(3);
+      fflush(stdout);
+      _exit(0);
+    }
+    close(pp[1]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    char b[64] = {0};
+    ssize_t n = read(pp[0], b, sizeof(b) - 1);
+    close(pp[0]);
+    int nc = 0, nf = 0;
+    if (!(n > 0 && sscanf(b, "%d %d", &nc, &nf) == 2 && WIFEXITED(st) && WEXITSTATUS(st) == 0)) {
+      printf("  FAIL %s: the case %s\n", t->name, WIFSIGNALED(st) ? "died by a signal" : "did not finish (a sanitizer report?)");
+      nc++;
+      nf++;
+    }
+    total += nc;
+    failed += nf;
+    if (g_old) {
+      int ok = t->old == RED ? nf > 0 : nf == 0;
+      printf("  -> %s on OLD: %d of %d failed; expected %s (%s)%s\n", nf ? "RED" : "green", nf, nc, t->old == RED ? "RED" : "green",
+             t->note, ok ? "" : "  <-- NOT AS EXPECTED");
+      bad += !ok;
+    }
+  }
+  if (g_old) {
+    printf("replaytest --old: %d checks run, %d failed; %d case(s) not as expected\n", total, failed, bad);
+    return bad || !total ? 1 : 0;
+  }
+  printf("replaytest: %d checks run, %d failed\n", total, failed);
+  return failed || !total ? 1 : 0;
+}
