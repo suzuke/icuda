@@ -702,6 +702,53 @@ static void c_tokens_threads(void) {
   stop();
 }
 
+// ===================== tg_resp_check, rule by rule (no mock) =====================
+
+static void c_resp_table(void) {
+  struct { uint8_t cmd; uint64_t a0, a1; uint8_t st; uint64_t r0, r1; int verdict; uint64_t tail; int fd; const char *what; } T[] = {
+    {CMD_CFG_READ, 0, 4, 0, ID, 0, TG_RESP_OK, 0, 0, "CFG_READ 4 bytes"},
+    {CMD_CFG_READ, 4, 2, 0, 0x10000, 0, TG_RESP_BAD, 0, 0, "CFG_READ 2 bytes, 17-bit value"},
+    {CMD_CFG_READ, 4, 1, 0, 0x100, 0, TG_RESP_BAD, 0, 0, "CFG_READ 1 byte, 9-bit value"},
+    {CMD_CFG_READ, 0, 4, 0, 0x100000000ull, 0, TG_RESP_BAD, 0, 0, "CFG_READ 4 bytes, 33-bit value"},
+    {CMD_CFG_READ, 0, 3, 0, 1, 0, TG_RESP_BAD, 0, 0, "CFG_READ size 3 (the dext fills nothing), value 1"},
+    {CMD_CFG_READ, 0, 0x100000002ull, 0, 0xffff, 0, TG_RESP_OK, 0, 0, "CFG_READ size truncated to uint32 as the dext does (2)"},
+    {CMD_CFG_READ, 0, 4, 0, 1, 7, TG_RESP_BAD, 0, 0, "CFG_READ with resp1 set"},
+    {CMD_CFG_WRITE, 4, 2, 0, 0, 0, TG_RESP_OK, 0, 0, "CFG_WRITE"},
+    {CMD_CFG_WRITE, 4, 2, 0, 5, 0, TG_RESP_BAD, 0, 0, "CFG_WRITE with resp0 set"},
+    {CMD_RESET, 0, 0, 0, 0, 1, TG_RESP_BAD, 0, 0, "RESET with resp1 set"},
+    {CMD_RESIZE_BAR, 0, 0, 0, 0, 0, TG_RESP_OK, 0, 0, "RESIZE_BAR"},
+    {CMD_MAP_BAR, 0, 0, 0, 0x100000000ull, 16u << 20, TG_RESP_OK, 0, 0, "MAP_BAR"},
+    {CMD_MAP_SYSMEM_FD, 100, 0, 0, 0x4000, 3, TG_RESP_OK, 0, 1, "MAP_SYSMEM_FD 100 bytes -> 16 KB, one fd"},
+    {CMD_MAP_SYSMEM_FD, 0x5001, 0, 0, 0x6000, 0, TG_RESP_OK, 0, 1, "MAP_SYSMEM_FD rounded up to the page"},
+    {CMD_MAP_SYSMEM_FD, 0x5001, 0, 0, 0x5000, 0, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD short of the size asked"},
+    {CMD_MAP_SYSMEM_FD, 0x5000, 0, 0, 0x8000, 0, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD bigger than server.c allocates"},
+    {CMD_MAP_SYSMEM_FD, 0x5000, 0, 0, 0x5000, TG_MAX_SYSMEM, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD index 128"},
+    {CMD_MAP_SYSMEM_FD, 0x5000, 0, 1, 0, 0, TG_RESP_OK, 0, 0, "MAP_SYSMEM_FD refused: no fd"},
+    {CMD_MMIO_READ, 0, 8, 0, 8, 0, TG_RESP_OK, 8, 0, "MMIO_READ 8"},
+    {CMD_MMIO_READ, 0, 8, 0, 4, 0, TG_RESP_BROKEN, 8, 0, "MMIO_READ 8 answered 4"},
+    {CMD_MMIO_READ, 0, 8, 0, 8, 1, TG_RESP_BAD, 8, 0, "MMIO_READ with resp1 set"},
+    {CMD_MMIO_READ, 0, 8, 1, 0, 0, TG_RESP_OK, 0, 0, "MMIO_READ refused"},
+    {CMD_CFG_READ, 0, 4, 1, 95, 0, TG_RESP_OK, 95, 0, "error with server.c's 95-byte message"},
+    {CMD_CFG_READ, 0, 4, 1, TG_MAX_ERRMSG, 0, TG_RESP_OK, TG_MAX_ERRMSG, 0, "error message of TG_MAX_ERRMSG"},
+    {CMD_CFG_READ, 0, 4, 1, TG_MAX_ERRMSG + 1, 0, TG_RESP_BROKEN, TG_TAIL_UNKNOWN, 0, "error message of TG_MAX_ERRMSG + 1"},
+    {CMD_CFG_READ, 0, 4, 1, 0, 9, TG_RESP_BAD, 0, 0, "error with resp1 set"},
+    {CMD_CFG_READ, 0, 4, 2, 0, 0, TG_RESP_BROKEN, 0, 0, "status 2"},
+    {CMD_MMIO_WRITE, 0, 4, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "a reply to a posted write"},
+    {CMD_SYSMEM_READ, 0, 4, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "status 0 for a command server.c does not handle"},
+    {CMD_SYSMEM_READ, 0, 4, 1, 0, 0, TG_RESP_OK, 0, 0, "status 1 for a command server.c does not handle"},
+  };
+  for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+    tg_req_t q = RQ(T[i].cmd, 0, T[i].a0, T[i].a1, 0);
+    tg_resp_t r = {.status = T[i].st, .resp0 = T[i].r0, .resp1 = T[i].r1};
+    uint64_t tail = 12345;
+    int fd = -1;
+    const char *why = NULL;
+    int v = tg_resp_check(&q, &r, &tail, &fd, &why);
+    CHECK(v == T[i].verdict && tail == T[i].tail && fd == T[i].fd && why && (v == TG_RESP_OK) == !*why,
+          "%s: verdict %d tail %#llx fd %d (%s)", T[i].what, v, (unsigned long long)tail, fd, why ? why : "null");
+  }
+}
+
 // ===================== through icudad: the engine against its real peer =====================
 
 static void v_fd_ok(void) { g_via = 1; c_fd_ok(); }
@@ -773,6 +820,7 @@ static const tcase_t CASES[] = {
   {"two_threads", c_two_threads, RED, "C1 shape 3, gap 3", 0},
   {"tokens", c_tokens, NEWONLY, "L1, gap 21: OLD has one implicit FIFO, no tokens", 0},
   {"tokens_threads", c_tokens_threads, NEWONLY, "the two halves at once: no old API", 0},
+  {"resp_table", c_resp_table, NEWONLY, "tg_resp_check rule by rule: no old function", 0},
   {"via_fd_ok", v_fd_ok, NEWONLY, "through icudad (the engine and icudad together)", 0},
   {"via_split", v_split, NEWONLY, "through icudad", 0},
   {"via_tokens", v_tokens, NEWONLY, "through icudad", 0},
