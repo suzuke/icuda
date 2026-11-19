@@ -839,10 +839,16 @@ static void c_take_after_latch(void) {
 // D2: server.c with no driver (server.c:192-196) answers the session's first request, whatever it is, with
 // send_error's message and ends the session. That is the peer refusing the session: CLOSED, the message kept.
 // The first request a posted write: nothing is owed when the refusal comes, and the next call finds it.
+// The write's header and payload are two sends, and server.c's refusal follows ONE recv of a header, so a server that
+// is scheduled between them closes before the payload: the write then fails itself, with the same refusal (seen under
+// load: 12 of 144 parallel ASan runs, rc TG_E_DEAD, CLOSED, server.c's message). Either order is the peer's to pick;
+// what is checked is that each ends CLOSED with the message.
 static void c_refused_write(void) {
   if (start((const char *[]){"MOCK_TG_NODRIVER=1", NULL})) return;
   uint32_t v = 0x1234;
-  CHECK(C->write(H, 0, 0x100, &v, 4, 1000) == 0, "a 4-byte write goes whole");
+  int wrc = C->write(H, 0, 0x100, &v, 4, 1000);
+  CHECK(wrc == 0 || (wrc == TG_E_DEAD && st() == TG_CONN_CLOSED), "a 4-byte write goes whole, or meets the refusal itself (rc %d, %s)",
+        wrc, sname(st()));
   usleep(100000);   // the refusal is on the socket by now, and the mock gone
   uint64_t c = 0;
   int rc = cfg_read(0, 4, &c, 1000);

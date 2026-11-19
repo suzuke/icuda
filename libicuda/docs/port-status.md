@@ -49,25 +49,58 @@ Verdicts come from the audit headers. "Port" is what this step did. Markers are 
 | drv/gpu_lost.c | src/lost.c (driver half) | A-B: keep, fix M1 L3 L4 | onto `icd_lost_*` (libicuda/src/lost.c); rescue deleted | none | test_open_null (pass) |
 | drv/err.c | src/err.c | A-B read it (H3), no verdict | adds `tinynv_fail_xport` (status + `icd_state` reason) | none | (through every test) |
 | drv/build_id.c, tinynv_internal.h, nv_regs.h, nv_structs.h, arch_compat.h | src/… | **none: no audit read these** | include renames; `tinynv_internal.h` (was `internal.h`) gains `tinynv_cfg_peek`, `tinynv_bar_info` | none | test_arch_compat (pass) |
-| drv/nv_io.h, tensor_cut.h | new | n/a | `nv_rd32`/`nv_wr32` (all ones on failure), `nv_live`, `nv_dead`; the fp8 cut | none | test_open_null |
+| drv/nv_io.h, tensor_cut.h | new | n/a | `nv_rd32`/`nv_wr32`/`nv_rd_block`/`nv_wr_block` check every status and route a failure through `tinynv_io_fail` (below); `nv_live`, `nv_dead`; the fp8 cut | none | test_xport_fail, test_open_null |
 | include/tinynv.h | cuda-shim/include/tinynv.h | E-F: keep | as is | none | test_api, test_fw |
 
 The unreviewed files (`build_id.c`, `tinynv_internal.h`, `nv_regs.h`, `nv_structs.h`, `arch_compat.h`) break the
 owner's rule as it stands. They are imported because nothing compiles without them. They need a reviewer before
 phase 1b closes.
 
+## Transport failures in the driver
+
+transport.md's "keep the void style; the latch is the contract" assumed every failed access latches. It does not: by
+the transport's contract a `ICD_REFUSED` (TinyGPU's status 1) or `ICD_EFULL` leaves the session intact, so a refused
+doorbell or register write was silent and `nv_dead` stayed 0. The port now closes that in the driver, not the
+transport:
+
+- **One path.** Every MMIO wrapper (`nv_io.h`), the split read's issue and take (submit.c) send any non-OK status to
+  `tinynv_io_fail` (err.c). If the session is not latched yet it latches it `ICD_ST_LOST` ("the driver's register write
+  of 4 bytes at bar 0 + 0x... was refused by the device side"), so `nv_dead` is true and every poll, wait and doorbell
+  after it stops. The access that ended the session is written to `tinynv_last_error`; later failures are not (they
+  would overwrite the cause). `tinynv_gpu_lost_fail` carries the session's reason too.
+- **Transport unchanged.** Latching REFUSED/EFULL on MMIO inside the transport was considered and not done: the status
+  means "intact" for config ops too, where the driver checks and decides (a refused config read during a reset poll is a
+  failed reset; a refused restore is a failed restore), and xporttest pins that contract. Whether a refused register
+  access is fatal is the driver's policy, so the driver latches. No file under `libicuda/src/*.c` changed.
+- **Propagated.** `tinynv_dev_restore_decode` returns -1 on a config access that failed or a restore that did not
+  take (was: 1, "restored"); gsp.c's two callers propagate it. The reset polls (dev.c, open and `reset_cold`) end on the
+  first refused config read. The MMU invalidate wait (pt.c) and the chain-of-trust unload's halt wait (gpu.c, where
+  all ones read as "halted") stop on `icd_state`. The exit teardown and crash handler are registered before the open,
+  and the open fails if either cannot be.
+- **fp8.** `TINYNV_TENSOR_UNLOCK` set to anything but empty or `0` fails `tinynv_gpu_open` (and `device_boot`) before any
+  device op. The old check sat after FWSEC (WPR2 already up) and the chain-of-trust boot never reached it.
+
+`test_xport_fail` checks each of these on the null device with a wrapper that refuses chosen accesses, and the fp8 cut
+on a mock that counts every device op (0 with the knob on; more than 0 with it `0` or empty, the control). Each check
+was shown to bite by reverting its fix on its own: fp8 at open, the io latch, the doorbell check, the restore's -1 and
+the `reset_cold` poll each turn the test red.
+
 ## AUDIT markers
 
-15 in module C, 5 in module D (`grep -rn "AUDIT [A-F]-" libicuda/src`):
+16 in module C, 7 in module D (`grep -rn "AUDIT [A-F]-" libicuda/src`):
 C-H1 (gsp.c), C-H2 ×3 (dev.c ×2, tinynv.c), C-M4 ×2 (mmu.c, pt.c), C-M7 ×2, C-L4 ×3, C-L5, C-L6 ×2 (dev.c),
-C-L11/D-L16 (pt.c); D-H3 ×2, D-M5 (submit.c), D-H4 ×2 (gpu.c, tinynv.c).
+C-L11/D-L16 (pt.c), **C-L17** (mmu.c: new, not in the audit; macuda mmu.c:250 passes `&base` in `bar_info`'s size slot,
+so in faithful mode every page address after the first is wrong); D-H3 ×2, D-M5 (submit.c), D-H4 ×3 (gpu.c ×2:
+`unmake_boot` frees right after `reset_cold` turns MASTER back on, and `gpu_close`; tinynv.c: `exec_fini` frees DMA
+before the quiesce, even after a failed drain), D-M6 (tinynv.c `booted()`: `g_lock` held across the boot and every
+wait).
 
 ## Cut and deleted
 
 - **fp8 / tensor unlock** (macuda `tensor_unlock.c`, `.h`, `tensor_unlock_state.h`): not imported. The cut sites are
-  listed in `src/drv/tensor_cut.h`: flcn.c:396 (call replaced), gpu.c:46/:163 (cleanup), gpu.c:74-87 (retry), gpu.h:26-31
-  (state). With `TINYNV_TENSOR_UNLOCK` unset the boot is what macuda's was with it unset. With it set, the open fails
-  and says the path is not in libicuda (test_open_null checks this).
+  listed in `src/drv/tensor_cut.h`: flcn.c:396 (call removed), gpu.c:46/:163 (cleanup), gpu.c:74-87 (retry), gpu.h:26-31
+  (state). With `TINYNV_TENSOR_UNLOCK` unset, empty or `0` the boot is what macuda's was with it off. Any other value
+  fails the open before any device op and says the path is not in libicuda (test_xport_fail, test_open_null).
 - **Rescue, watchdog, emergency clear** (`tinynv_gpu_rescue`, the SIGTERM/atexit quiesce chain, `tinynv_bmclear`):
   deleted. Under the accepted design the handler only marks and `_exit`s, icudad clears bus mastering, and teardown
   runs only in the opener through `icd_atexit_teardown`.
@@ -81,7 +114,7 @@ C-L11/D-L16 (pt.c); D-H3 ×2, D-M5 (submit.c), D-H4 ×2 (gpu.c, tinynv.c).
 
 `make test` and `make test-asan` run `libicuda/test/drv/run.sh` (plain build, then ASan/UBSan). Each run is `pass`,
 `xfail <audit id>` (must fail, counted apart, and an unexpected pass fails the run), or a named skip for an input that
-is not in this tree. Currently: **28 test programs built; 24 of them run, in 31 runs: 31 passed, 0 expected-fail, 0 failed, under both builds (ASan/UBSan with -fno-sanitize-recover; no sanitizer output in build-asan/drv-logs). 5 skipped:** test_global,
+is not in this tree. Currently: **29 test programs built; 25 of them run, in 32 runs: 32 passed, 0 expected-fail, 0 failed, under both builds (ASan/UBSan with -fno-sanitize-recover; no sanitizer output in build-asan/drv-logs). 5 skipped:** test_global,
 test_thread_limit (`ICUDA_NV_FIXTURES`), test_fw firmware half (`ICUDA_FW_DIR`), test_image (`ICUDA_NORM_CUBIN`),
 test_dev (`ICUDA_TRACE`).
 
@@ -105,8 +138,10 @@ vecadd.sm86 `bb746d31…af0fec`, vecadd.sm90 `dfc7d69f…4603` (prefixes. `shasu
 
 `make analyze` keeps its zero-finding rule for `common/`, `icudad/` and `libicuda/src/*.c`. The driver has 19 findings
 that the same analyzer reports on macuda's own files, with the same messages. No audit ran the analyzer. They are
-listed, untriaged, as C-SA1..6 and D-SA1..5 in `libicuda/test/drv/analyze-baseline-{C,D}.txt`. `analyze.sh` fails on
-any finding not listed and on a listed one that has gone. Both were checked by negative control. A module fixes a
+listed, untriaged, as C-SA1..7 and D-SA1..5 in `libicuda/test/drv/analyze-baseline-{C,D}.txt`, each keyed by file,
+enclosing function, checker and message. `analyze.sh` fails on any clang error or non-zero exit, on a finding not
+listed, and on a listed one that has gone. Controls: a file that does not compile fails the check; the same message
+attributed to a different function (one fixed, the same added elsewhere) fails it as one new and one gone. A module fixes a
 finding and deletes its line in the same commit. D-SA5 (tlsf.c shift) is the expression D-M1 names.
 
 ## Compiler warnings
