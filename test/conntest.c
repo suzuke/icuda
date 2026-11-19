@@ -54,6 +54,7 @@ typedef struct {
   int (*take)(void *h, tg_tok_t t, void *dst, uint32_t len, int ms);
   int (*drain)(void *h, const void *pl, uint64_t plen, int ms);
   int (*rescue)(void *h, const tg_req_t *q, tg_resp_t *r, int ms);
+  int (*why)(void *h, char *b, size_t n);   // the state and its first cause
 } client_t;
 
 // OLD: tgc_rpc / tgc_post over tg_send_all / tg_recv_all, as phase 0's test client and macuda use them
@@ -77,7 +78,7 @@ static int old_read(void *h, uint32_t bar, uint64_t off, void *dst, uint64_t n, 
   return rc < 0 ? TG_E_DEAD : rc;
 }
 static int old_state(void *h) { (void)h; return TG_CONN_OK; }   // it has none: it never notices anything
-static const client_t OLD = {"OLD", old_wrap, old_call, old_write, old_read, old_state, NULL, NULL, NULL, NULL, NULL};
+static const client_t OLD = {"OLD", old_wrap, old_call, old_write, old_read, old_state, NULL, NULL, NULL, NULL, NULL, NULL};
 
 #ifndef CONNTEST_OLD_ONLY
 static void *new_wrap(int fd) { tg_conn_t *c = malloc(sizeof(*c)); if (c) tg_conn_init(c, fd); return c; }
@@ -92,7 +93,8 @@ static int new_issue(void *h, uint32_t bar, uint64_t off, uint32_t len, tg_tok_t
 static int new_take(void *h, tg_tok_t t, void *dst, uint32_t len, int ms) { return tg_read_take(h, t, dst, len, tg_deadline_ms((uint64_t)ms)); }
 static int new_drain(void *h, const void *pl, uint64_t plen, int ms) { return tg_conn_drain(h, pl, plen, tg_deadline_ms((uint64_t)ms)); }
 static int new_rescue(void *h, const tg_req_t *q, tg_resp_t *r, int ms) { return tg_rescue_call(h, q, r, tg_deadline_ms((uint64_t)ms)); }
-static const client_t NEW = {"NEW", new_wrap, new_call, new_write, new_read, new_state, new_progress, new_issue, new_take, new_drain, new_rescue};
+static int new_why(void *h, char *b, size_t n) { return tg_conn_state(h, b, n); }
+static const client_t NEW = {"NEW", new_wrap, new_call, new_write, new_read, new_state, new_progress, new_issue, new_take, new_drain, new_rescue, new_why};
 static const char *sname(int s) { return tg_conn_state_name(s); }
 #else
 static const char *sname(int s) { static char b[16]; snprintf(b, sizeof(b), "%d", s); return b; }
@@ -161,6 +163,12 @@ static int cfg_read(uint64_t off, uint64_t size, uint64_t *v, int ms) {
   return rc;
 }
 static int st(void) { return C->state(H); }
+static const char *why(void) {   // the first cause ("" on OLD, which has none)
+  static char b[256];
+  b[0] = 0;
+  if (C->why) C->why(H, b, sizeof(b));
+  return b;
+}
 static int prog(tg_progress_t *p) {
   memset(p, 0, sizeof(*p));
   return C->progress ? C->progress(H, p) : -100;   // OLD: no report at all
@@ -734,6 +742,150 @@ static void c_tokens_threads(void) {
   stop();
 }
 
+// ===================== the follow-up: latch per chunk, the refused session, O_NONBLOCK =====================
+
+// D1: a latch from the other half lands while a multi-chunk write is inside its first chunk. No later chunk may
+// start, and the write must not report success. Thread B takes a split read the mock answers with status 7
+// (BROKEN) 50 ms in; the mock holds the first 64 MB chunk open for 300 ms (MOCK_TG_WRITE_LAG_MS).
+static tg_tok_t g_wl_tok;
+static volatile int g_wl_go, g_wl_rc = 99;
+static void *wl_taker(void *a) {
+  (void)a;
+  while (!__atomic_load_n(&g_wl_go, __ATOMIC_ACQUIRE)) usleep(100);
+  usleep(50000);
+  uint32_t v = 0;
+  g_wl_rc = C->take(H, g_wl_tok, &v, 4, 5000);
+  return NULL;
+}
+static void c_write_after_latch(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=badstatus", "MOCK_TG_FAULT_AT=1", "MOCK_TG_BAR1_MB=160", "MOCK_TG_WRITE_LAG_MS=300", NULL})) return;
+  const uint64_t N = (64ull << 20) + 4096, OFF = 0x100000;
+  uint8_t *w = malloc(N);
+  if (!w) { CHECK(0, "memory"); stop(); return; }
+  fill(w, N, 21);
+  CHECK(C->issue(H, 1, 0, 4, &g_wl_tok, 1000) == 0, "a split read issued (the mock will answer it status 7)");
+  pthread_t th;
+  pthread_create(&th, NULL, wl_taker, NULL);
+  __atomic_store_n(&g_wl_go, 1, __ATOMIC_RELEASE);
+  int rc = C->write(H, 1, OFF, w, N, 20000);
+  pthread_join(th, NULL);
+  CHECK(g_wl_rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "the other thread's take got status 7: BROKEN (rc %d, %s)", g_wl_rc, sname(st()));
+  usleep(500000);   // whatever the write sent has reached the mock's log by now
+  CHECK(mock_has("mock: req cmd=7 bar=1 off=0x100000 len=67108864"), "the first chunk went: its send began before the latch");
+  CHECK(!mock_has("off=0x4100000 len=4096"), "the second chunk's header never went out after the latch");
+  CHECK(rc == TG_E_DEAD, "the write reports the latch, not success (rc %d)", rc);
+  free(w);
+  stop();
+}
+
+// D2: server.c with no driver (server.c:192-196) answers the session's first request, whatever it is, with
+// send_error's message and ends the session. That is the peer refusing the session: CLOSED, the message kept.
+// The first request a posted write: nothing is owed when the refusal comes, and the next call finds it.
+static void c_refused_write(void) {
+  if (start((const char *[]){"MOCK_TG_NODRIVER=1", NULL})) return;
+  uint32_t v = 0x1234;
+  CHECK(C->write(H, 0, 0x100, &v, 4, 1000) == 0, "a 4-byte write goes whole");
+  usleep(100000);   // the refusal is on the socket by now, and the mock gone
+  uint64_t c = 0;
+  int rc = cfg_read(0, 4, &c, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_CLOSED, "the next call finds the refusal: CLOSED (rc %d, %s)", rc, sname(st()));
+  CHECK(strstr(why(), "refused the session") && strstr(why(), "Driver not available."), "the cause keeps server.c's message (%s)", why());
+  tg_progress_t p;
+  CHECK(prog(&p) == 0 && !p.drainable, "not drainable: the session is over");
+  stop();
+}
+// ...the same with a split read issued behind the write before the refusal came: it is at the head of the stream
+// with a request owed, and must not be taken as that request's reply (MOCK_TG_NODRIVER_MS holds the reply back)
+static void c_refused_race(void) {
+  if (start((const char *[]){"MOCK_TG_NODRIVER=1", "MOCK_TG_NODRIVER_MS=150", NULL})) return;
+  uint32_t v = 0x1234;
+  tg_tok_t t = {0};
+  CHECK(C->write(H, 0, 0x100, &v, 4, 1000) == 0 && C->issue(H, 0, 0x100, 4, &t, 1000) == 0, "a write, then a split read behind it");
+  int rc = C->take(H, t, &v, 4, 1000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_CLOSED, "the take finds the refusal, not its reply: CLOSED (rc %d, %s)", rc, sname(st()));
+  CHECK(strstr(why(), "refused the session") && strstr(why(), "Driver not available."), "the cause keeps server.c's message (%s)", why());
+  stop();
+}
+// The first request a call: its reply IS the refusal. Status 1 with the message as its tail, and CLOSED.
+static void c_refused_call(void) {
+  if (start((const char *[]){"MOCK_TG_NODRIVER=1", NULL})) return;
+  char msg[300] = {0};
+  size_t tl = 0;
+  tg_req_t q = RQ(CMD_MAP_BAR, 0, 0, 0, 0);
+  tg_resp_t r;
+  int rc = C->call(H, &q, &r, msg, sizeof(msg), &tl, NULL, 1000);
+  CHECK(rc == 1 && r.status == 1 && tl == r.resp0 && tl > 20 && !strncmp(msg, "Driver not available.", 21), "status 1, the message as the tail (rc %d, %zu bytes)", rc, tl);
+  CHECK(st() == TG_CONN_CLOSED && strstr(why(), "Driver not available."), "and CLOSED, with the message (%s: %s)", sname(st()), why());
+  uint64_t c = 0;
+  CHECK(cfg_read(0, 4, &c, 1000) == TG_E_DEAD, "the next call is refused");
+  stop();
+}
+// A first write bigger than the socket holds: its send fails (EPIPE) once the server has gone, with the refusal
+// waiting in the receive buffer. It is read there, so the cause is the refusal, not the broken pipe.
+static void c_refused_big_write(void) {
+  if (start((const char *[]){"MOCK_TG_NODRIVER=1", NULL})) return;
+  static uint8_t w[24 << 20];
+  fill(w, sizeof(w), 23);
+  int rc = C->write(H, 1, 0, w, sizeof(w), 3000);
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_CLOSED, "the write fails: CLOSED (rc %d, %s)", rc, sname(st()));
+  CHECK(strstr(why(), "refused the session") && strstr(why(), "Driver not available."), "the cause is the refusal (%s)", why());
+  stop();
+}
+
+// D3: O_NONBLOCK is on the open file description, shared with dups. Cleared through a dup, every call is refused
+// before any I/O (a blocking send cannot be bounded); nothing latches, and once it is back calls work.
+static void c_nonblock_lost(void) {
+  if (start(NULL)) return;
+  int d = dup(g_fd);
+  int fl = fcntl(d, F_GETFL);
+  CHECK(d >= 0 && fl != -1 && (fl & O_NONBLOCK) && fcntl(d, F_SETFL, fl & ~O_NONBLOCK) == 0, "O_NONBLOCK cleared through a dup");
+  uint64_t v = 0;
+  uint32_t x = 1;
+  tg_tok_t t;
+  CHECK(cfg_read(0, 4, &v, 1000) == TG_E_INVAL, "a call is refused");
+  CHECK(C->write(H, 0, 0x100, &x, 4, 1000) == TG_E_INVAL, "a write is refused");
+  CHECK(C->read(H, 0, 0x100, &x, 4, 1000) == TG_E_INVAL, "a read is refused");
+  CHECK(C->issue(H, 0, 0x100, 4, &t, 1000) == TG_E_INVAL, "a split read is refused");
+  CHECK(C->drain(H, NULL, 0, 1000) == TG_E_INVAL, "a drain is refused");
+  CHECK(st() == TG_CONN_OK && mock_reqs() == 0, "nothing latched, nothing sent (%s, %d requests)", sname(st()), mock_reqs());
+  CHECK(fcntl(d, F_SETFL, fl) == 0 && cfg_read(0, 4, &v, 1000) == 0 && v == ID, "with O_NONBLOCK back, calls work");
+  close(d);
+  stop();
+}
+
+// A write cut in a LATER chunk: progress names that chunk (send_req.arg0 = off + the bytes before it), the drain
+// takes that chunk's payload, src + (send_req.arg0 - off), and the chunks after it are never sent. Three chunks:
+// 64 MB, 64 MB (cut: the mock stops reading after its header), 4 KB (never sent).
+static void c_drain_chunk2(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=noread", "MOCK_TG_FAULT_AT=3", "MOCK_TG_FAULT_ARG=4000", "MOCK_TG_BAR1_MB=160", NULL})) return;
+  const uint64_t CH = 64ull << 20, N = 2 * CH + 4096, OFF = 0x100000, PIECE = 16ull << 20;
+  uint8_t *w = malloc(N), *rd = malloc(PIECE);
+  static uint8_t before[4096], after[4096];
+  if (!w || !rd) { CHECK(0, "memory"); free(w); free(rd); stop(); return; }
+  fill(w, N, 29);
+  CHECK(C->read(H, 1, OFF + 2 * CH, before, sizeof(before), 2000) == 0, "the third chunk's range, before (request 1)");
+  int rc = C->write(H, 1, OFF, w, N, 2500);   // requests 2 and 3: the mock stops reading after the second header
+  tg_progress_t p;
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_DESYNC, "the write is cut: DESYNC (rc %d, %s)", rc, sname(st()));
+  CHECK(prog(&p) == 0 && p.send_partial && p.send_req.arg0 == OFF + CH && p.send_req.arg1 == CH && p.send_payload_left > 0 && p.send_payload_left < CH,
+        "progress names the second chunk: off %#llx len %llu, %llu bytes of it left", (unsigned long long)p.send_req.arg0, (unsigned long long)p.send_req.arg1,
+        (unsigned long long)p.send_payload_left);
+  CHECK(C->drain(H, w + (p.send_req.arg0 - OFF), p.send_req.arg1, 20000) == 0, "the drain finishes it from src + (send_req.arg0 - off)");
+  close(g_fd);
+  g_fd = tgc_connect_wait(g_sock, 3000);
+  H = C->wrap(g_fd);
+  int ok = 1;
+  for (uint64_t o = 0; o < 2 * CH; o += PIECE) ok &= C->read(H, 1, OFF + o, rd, PIECE, 10000) == 0 && !memcmp(w + o, rd, PIECE);
+  CHECK(ok, "both 64 MB chunks landed, byte for byte");
+  CHECK(C->read(H, 1, OFF + 2 * CH, after, sizeof(after), 2000) == 0 && !memcmp(before, after, sizeof(after)), "the third chunk never went: its range is unchanged");
+  char s[96];
+  snprintf(s, sizeof(s), "cmd=7 bar=1 off=%#llx len=4096", (unsigned long long)(OFF + 2 * CH));
+  CHECK(!mock_has(s), "and no request for it reached the mock");
+  free(w);
+  free(rd);
+  stop();
+}
+
 // ===================== tg_resp_check, rule by rule (no mock) =====================
 
 static void c_resp_table(void) {
@@ -853,6 +1005,13 @@ static const tcase_t CASES[] = {
   {"tokens", c_tokens, NEWONLY, "L1, gap 21: OLD has one implicit FIFO, no tokens", 0},
   {"tokens_threads", c_tokens_threads, NEWONLY, "the two halves at once: no old API", 0},
   {"resp_table", c_resp_table, NEWONLY, "tg_resp_check rule by rule: no old function", 0},
+  {"write_after_latch", c_write_after_latch, NEWONLY, "a latch mid-write stops the next chunk: split reads, no old API", 60000},
+  {"refused_write", c_refused_write, NEWONLY, "server.c:192-196 after a posted write: OLD has no state", 0},
+  {"refused_race", c_refused_race, NEWONLY, "server.c:192-196 with a split read behind: no old API", 0},
+  {"refused_call", c_refused_call, NEWONLY, "server.c:192-196 answering a call: OLD has no state", 0},
+  {"refused_big_write", c_refused_big_write, NEWONLY, "server.c:192-196 under a big write: OLD has no state", 0},
+  {"nonblock_lost", c_nonblock_lost, NEWONLY, "the O_NONBLOCK contract: OLD blocks by design", 0},
+  {"drain_chunk2", c_drain_chunk2, NEWONLY, "finishing a cut later chunk: no old API", 60000},
   {"via_fd_ok", v_fd_ok, NEWONLY, "through icudad (the engine and icudad together)", 0},
   {"via_split", v_split, NEWONLY, "through icudad", 0},
   {"via_tokens", v_tokens, NEWONLY, "through icudad", 0},

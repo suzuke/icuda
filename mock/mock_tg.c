@@ -39,6 +39,10 @@ static int g_trace;
 // flips by itself, as if something else changed the card mid-run. Both are for robench's exit 3 and exit 4.
 static unsigned long g_flip_after, g_nreq;
 // MOCK_TG_BAR1_MB=N: BAR1 is N MB instead of 32 (test/conntest.c writes past 64 MB and reads it back)
+// MOCK_TG_WRITE_LAG_MS=N: wait N ms before reading each MMIO_WRITE payload, so a client stays inside that send
+// MOCK_TG_NODRIVER=1: every session is server.c's with no driver (server.c:192-196): ONE recv of a request header,
+// send_error's reply (status 1, resp0 = strlen, then the message, :84-88), and the session ends, anything else the
+// client sent unread. MOCK_TG_NODRIVER_MS=N waits N ms between that recv and the reply.
 // FAULT INJECTION, for test/conntest.c: MOCK_TG_FAULT=KIND acts on the MOCK_TG_FAULT_AT'th request of each session
 // (1-based, every request counted; default 1), with MOCK_TG_FAULT_ARG as its number. None of these is something
 // server.c does; each is a peer that breaks the contract, or a server that stalls, in one named way:
@@ -63,6 +67,9 @@ static const char *const FAULT_NAMES[] = {"", "longerr", "hugeerr", "short", "st
 static int g_fault;
 static unsigned long g_fault_at = 1, g_fault_arg, g_sreq;
 static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
+static unsigned long g_write_lag_ms, g_nodriver_ms;
+static int g_nodriver;
+#define NODRIVER_MSG "Driver not available. Check: System Report > PCI for GPU, System Settings > Privacy & Security."
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
 
@@ -149,6 +156,13 @@ static void serve(int fd) {
   tg_sockbuf(fd);
   tg_req_t q;
   g_sreq = 0;
+  if (g_nodriver) {   // server.c:192-196, as written: one recv, whatever it got, then send_error and return
+    ssize_t n = recv(fd, &q, sizeof(q), 0);
+    fprintf(stderr, "mock: NODRIVER: read %zd bytes of a request, refusing the session\n", n);
+    if (g_nodriver_ms) usleep((useconds_t)(g_nodriver_ms * 1000));
+    if (send_resp(fd, 1, strlen(NODRIVER_MSG), 0, -1) == 0) (void)!send(fd, NODRIVER_MSG, strlen(NODRIVER_MSG), 0);
+    return;
+  }
   for (;;) {
     ssize_t n = recv(fd, &q, sizeof(q), 0);   // ONE recv, as server.c does
     if (n == 0) break;
@@ -220,6 +234,7 @@ static void serve(int fd) {
         else if (f == F_SLOWTAIL || f == F_SLOWREAD) rc = send_resp(fd, 0, q.arg1, 0, -1) || send_slow(fd, src, q.arg1, g_fault_arg ? g_fault_arg : 4096, 0, 1000);
         else rc = send_resp(fd, 0, q.arg1, 0, -1) || tg_send_all(fd, src, q.arg1);
       } else {
+        if (g_write_lag_ms) usleep((useconds_t)(g_write_lag_ms * 1000));
         if (f == F_SLOWREAD) {
           for (uint64_t got = 0; got < q.arg1;) {
             size_t piece = g_fault_arg ? g_fault_arg : 4096;
@@ -257,6 +272,9 @@ int main(int argc, char **argv) {
   memset(g_cfg, 0, sizeof(g_cfg));
   uint32_t id = 0x250410de, cmd = getenv("MOCK_TG_PCI_COMMAND") ? (uint32_t)strtoul(getenv("MOCK_TG_PCI_COMMAND"), NULL, 0) : 0x0002;
   g_flip_after = getenv("MOCK_TG_FLIP_AFTER") ? strtoul(getenv("MOCK_TG_FLIP_AFTER"), NULL, 0) : 0;
+  g_write_lag_ms = getenv("MOCK_TG_WRITE_LAG_MS") ? strtoul(getenv("MOCK_TG_WRITE_LAG_MS"), NULL, 0) : 0;
+  g_nodriver = getenv("MOCK_TG_NODRIVER") && !strcmp(getenv("MOCK_TG_NODRIVER"), "1");
+  g_nodriver_ms = getenv("MOCK_TG_NODRIVER_MS") ? strtoul(getenv("MOCK_TG_NODRIVER_MS"), NULL, 0) : 0;
   if (getenv("MOCK_TG_BAR1_MB")) g_bar_size[1] = (uint64_t)strtoul(getenv("MOCK_TG_BAR1_MB"), NULL, 0) << 20;
   const char *fk = getenv("MOCK_TG_FAULT");
   if (fk && *fk) {
