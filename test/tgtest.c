@@ -188,6 +188,7 @@ static pid_t victim(void (*fn)(int)) {
   if (pipe(pp)) return -1;
   pid_t pid = fork();
   if (!pid) {
+    signal(SIGTERM, SIG_DFL);   // the harness ignores it; the victim must not
     close(pp[0]);
     int fd = tgc_connect_wait(sock_p, 2000);
     if (fd < 0) _exit(3);
@@ -462,6 +463,7 @@ int main(int argc, char **argv) {
   signal(SIGTERM, SIG_IGN);
   signal(SIGALRM, on_alarm);
   alarm(120);
+  tgc_rcvtimeo_ms = 5000;   // a read that hangs fails its own check instead of the whole run
   if (tgc_mkdtemp(g_dir, sizeof(g_dir))) { perror("mkdtemp"); return 1; }
   snprintf(g_mock, sizeof(g_mock), "%s/mock_tg", argv[1]);
   snprintf(g_icudad, sizeof(g_icudad), "%s/icudad", argv[1]);

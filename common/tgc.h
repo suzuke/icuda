@@ -16,7 +16,9 @@ int tgc_post(int fd, uint8_t cmd, uint32_t bar, uint64_t off, const void *data, 
 // The split read: send the request now, take the reply later (tgc_take).
 int tgc_send_req(int fd, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1, uint64_t a2);
 int tgc_take(int fd, uint8_t cmd, uint64_t a1, tg_resp_t *r, void *tail, size_t cap, size_t *tail_len);
-// connect, retrying for up to ms while the socket is not there yet
+// connect, retrying for up to ms while the socket is not there yet; with tgc_rcvtimeo_ms set, a read that waits
+// longer than that fails (the test uses it so a hang fails a named check)
+extern int tgc_rcvtimeo_ms;
 int tgc_connect_wait(const char *path, int ms);
 
 uint64_t tgc_now_ns(void);

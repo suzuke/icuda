@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -61,11 +62,16 @@ int tgc_rpc(int fd, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1, uint64_
   return r->status ? 1 : 0;
 }
 
+int tgc_rcvtimeo_ms;
 int tgc_connect_wait(const char *path, int ms) {
   for (int waited = 0;; waited += 10) {
     struct stat st;
     if (stat(path, &st) == 0) {
       int fd = tg_connect(path);
+      if (fd >= 0 && tgc_rcvtimeo_ms) {
+        struct timeval tv = {.tv_sec = tgc_rcvtimeo_ms / 1000, .tv_usec = (tgc_rcvtimeo_ms % 1000) * 1000};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+      }
       if (fd >= 0) return fd;
     }
     if (waited >= ms) return -1;
