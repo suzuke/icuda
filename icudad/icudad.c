@@ -51,7 +51,9 @@ static int g_readonly;   // --readonly: forward tg_cmd_readonly commands only
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static struct { uint8_t cmd; uint64_t arg0, arg1; } g_fifo[FIFO_CAP];   // what tg_resp_check needs of each request
+// what tg_resp_check needs of each request; `first`: the first request forwarded on the upstream connection (the
+// only one server.c may answer with its refusal, server.c:192-196)
+static struct { uint8_t cmd, first; uint32_t bar; uint64_t arg0, arg1; } g_fifo[FIFO_CAP];
 static uint64_t g_fifo_head, g_fifo_tail;   // entries [head, tail)
 static int g_client = -1, g_client_alive;
 static unsigned g_session;
@@ -95,7 +97,7 @@ static void stage_flush(void) {
 }
 static void stage_put(const void *p, size_t n) { memcpy(g_stage + g_stage_len, p, n); g_stage_len += n; }
 
-static void fifo_push(const tg_req_t *q) {
+static void fifo_push(const tg_req_t *q, int first) {
   pthread_mutex_lock(&g_mu);
   if (g_fifo_tail - g_fifo_head == FIFO_CAP) {
     // the requests behind the oldest entries may still be staged: send them, or their replies never come
@@ -105,6 +107,8 @@ static void fifo_push(const tg_req_t *q) {
     while (g_fifo_tail - g_fifo_head == FIFO_CAP) pthread_cond_wait(&g_cv, &g_mu);
   }
   g_fifo[g_fifo_tail % FIFO_CAP].cmd = q->cmd;
+  g_fifo[g_fifo_tail % FIFO_CAP].first = (uint8_t)first;
+  g_fifo[g_fifo_tail % FIFO_CAP].bar = q->bar;
   g_fifo[g_fifo_tail % FIFO_CAP].arg0 = q->arg0;
   g_fifo[g_fifo_tail % FIFO_CAP].arg1 = q->arg1;
   g_fifo_tail++;
@@ -128,8 +132,11 @@ static void note_request(const tg_req_t *q) {
 // One whole, validated request goes upstream: header (always from hdr) and payload (pay bytes at payload). Small
 // ones are coalesced into the stage; a large one goes header alone, then its payload, so no header ends a large send.
 static void forward_whole(const tg_req_t *q, const uint8_t *payload, size_t pay) {
+  static int forwarded;   // main thread only: anything forwarded upstream yet
+  int first = !forwarded;
+  forwarded = 1;
   note_request(q);
-  if (tg_req_answered(q->cmd)) fifo_push(q);
+  if (tg_req_answered(q->cmd)) fifo_push(q, first);
   if (sizeof(*q) + pay <= STAGE) {
     if (g_stage_len + sizeof(*q) + pay > STAGE) stage_flush();
     stage_put(q, sizeof(*q));
@@ -291,7 +298,8 @@ static void *upstream_main(void *arg) {
   uint8_t rhdr[sizeof(tg_resp_t)];
   size_t rhave = 0;
   int in_frame = 0;          // an entry is being answered: cmd/arg1 below are its
-  uint8_t cmd = 0;
+  uint8_t cmd = 0, first = 0;
+  uint32_t bar = 0;
   uint64_t arg0 = 0, arg1 = 0, tail_left = 0;
   for (;;) {
     char cbuf[CMSG_SPACE(MAX_FDS * sizeof(int))];
@@ -319,7 +327,13 @@ static void *upstream_main(void *arg) {
         pthread_mutex_lock(&g_mu);
         uint64_t at = g_fifo_head + done;
         int have_entry = at < g_fifo_tail;
-        if (have_entry) { cmd = g_fifo[at % FIFO_CAP].cmd; arg0 = g_fifo[at % FIFO_CAP].arg0; arg1 = g_fifo[at % FIFO_CAP].arg1; }
+        if (have_entry) {
+          cmd = g_fifo[at % FIFO_CAP].cmd;
+          first = g_fifo[at % FIFO_CAP].first;
+          bar = g_fifo[at % FIFO_CAP].bar;
+          arg0 = g_fifo[at % FIFO_CAP].arg0;
+          arg1 = g_fifo[at % FIFO_CAP].arg1;
+        }
         pthread_mutex_unlock(&g_mu);
         if (!have_entry) upstream_lost("a reply came that no request asked for (the stream is out of step)");
         in_frame = 1;
@@ -342,11 +356,11 @@ static void *upstream_main(void *arg) {
         // above. Anything else out of contract is logged and forwarded as framed; the client's own tg_resp_check
         // refuses it. Ending on more would close the upstream, which may have bus mastering on: that policy is
         // phase 1's (design.zh-TW.md, decided 2).
-        tg_req_t aq = {.cmd = cmd, .arg0 = arg0, .arg1 = arg1};
+        tg_req_t aq = {.cmd = cmd, .bar = bar, .arg0 = arg0, .arg1 = arg1};
         uint64_t tl;
         int want_fd;
         const char *why;
-        int verdict = tg_resp_check(&aq, &r, &tl, &want_fd, &why);
+        int verdict = tg_resp_check(&aq, &r, first, &tl, &want_fd, &why);
         if (want_fd) {
           if (!straddles) to_client(seg, (size_t)(p - sizeof(rhdr) - seg));
           int pass = -1;
@@ -360,7 +374,9 @@ static void *upstream_main(void *arg) {
           say("%s -> status %u, %llu bytes, index %llu", cmd == CMD_MAP_SYSMEM_FD ? "MAP_SYSMEM_FD" : "MAP_SYSMEM", r.status,
               (unsigned long long)r.resp0, (unsigned long long)r.resp1);
         if (tl == TG_TAIL_UNKNOWN) upstream_lost("an error reply with an implausible message length (the stream is out of step)");
-        if (verdict != TG_RESP_OK)
+        if (verdict == TG_RESP_REFUSED)
+          say("upstream refused the session (server.c:192-196, no driver): its message is forwarded to the client as framed");
+        else if (verdict != TG_RESP_OK)
           say("upstream reply to command %u is out of contract (%s; status %u resp0 %#llx); forwarded as framed", cmd, why, r.status,
               (unsigned long long)r.resp0);
         tail_left = tl;

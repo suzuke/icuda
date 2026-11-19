@@ -27,6 +27,11 @@
 //     another receives: a sender issuing split reads and posting writes beside a receiver taking them, as icudad's
 //     two directions do. The queue of owed replies between them is single-producer, single-consumer and lock-free,
 //     so no lock is held across a blocking call and nothing can deadlock a signal handler.
+//   - THE FD IS THE ENGINE'S. tg_conn_init sets O_NONBLOCK, which lives on the open file description: every dup and
+//     forked copy shares it. Nothing else may read, write or change flags on the fd or any copy of it. Clearing
+//     O_NONBLOCK would let a send block past every deadline (macOS ignores MSG_DONTWAIT on a unix socket's send), so
+//     each call checks it on entry (one fcntl) and is refused with TG_E_INVAL, nothing sent and nothing latched, while
+//     it is clear. That is a cheap tripwire for the contract, not a guarantee: a flag cleared mid-call is not seen.
 //   - Never call into it from a signal handler. If one does, the busy flags make that fail safely while a transfer
 //     is in flight. They do not make it async-signal-safe when nothing is.
 #ifndef ICUDA_TG_CONN_H
@@ -47,16 +52,19 @@ enum {
                     // missing, extra or cut. The stream is on a boundary, but the peer is not server.c
   TG_CONN_BROKEN,   // framing lost for good: a header server.c never sends (tg_resp_check BROKEN), an error message with
                     // no plausible length, or a reply no request asked for. Nothing more can be read in step
-  TG_CONN_CLOSED,   // end of file, or a socket error (ECONNRESET, EPIPE, EBADF): the peer is gone
+  TG_CONN_CLOSED,   // end of file, or a socket error (ECONNRESET, EPIPE, EBADF): the peer is gone. Also server.c
+                    // refusing the session (no driver, server.c:192-196): its one error message answers the first
+                    // request, whatever it was, and the session ends. The cause then keeps that message.
 };
 const char *tg_conn_state_name(int state);
 
 // What a call returns: 0 a status-0 reply (or a posted write sent whole), 1 a status-1 reply (the server said no;
-// the stream is fine), or one of these:
+// the stream is fine, unless the reply was server.c refusing the session: then the state is CLOSED), or one of these:
 enum {
   TG_E_DEAD = -1,    // the connection is latched, now or before: tg_conn_state says why
   TG_E_INVAL = -2,   // refused here, nothing sent, not latched: a request tg_req_check does not pass, a buffer too
-                     // small for the reply, a stale or reused token, a drain payload that is not the one cut
+                     // small for the reply, a stale or reused token, a drain payload that is not the one cut, or
+                     // the fd no longer O_NONBLOCK (see "THE FD IS THE ENGINE'S" above)
   TG_E_BUSY = -3,    // another thread, or a signal handler, is inside this half of the connection; nothing done
   TG_E_FULL = -4,    // too many replies owed, or too many split reads untaken; nothing sent
 };
@@ -75,9 +83,10 @@ uint64_t tg_deadline_ms(uint64_t ms);
 
 // Wrap a connected stream socket. The fd stays the caller's: the engine never closes it. It sets SO_NOSIGPIPE,
 // FD_CLOEXEC, a send low-water mark of 2048 bytes and O_NONBLOCK on it. O_NONBLOCK is on the open file description, so
-// dups and forked copies share it, and from then on every read and write on the fd goes through the engine. macOS
-// ignores MSG_DONTWAIT on a unix socket's send: a full socket blocks the send (measured), which a deadline cannot
-// bound. The struct is large (the owed queue); allocate it statically or on the heap.
+// dups and forked copies share it: from then on the fd and every copy of it belong to the engine (the contract in
+// the header comment). macOS ignores MSG_DONTWAIT on a unix socket's send: a full socket blocks the send (measured),
+// which a deadline cannot bound, so the flag cannot be avoided. The struct is large (the owed queue); allocate it
+// statically or on the heap.
 void tg_conn_init(tg_conn_t *c, int fd);
 int tg_conn_fd(const tg_conn_t *c);
 
@@ -108,14 +117,24 @@ int tg_conn_progress(tg_conn_t *c, tg_progress_t *p);
 //               message (truncated to cap; the rest is read and dropped). *tail_len gets the bytes stored.
 //   fd_out      required for MAP_SYSMEM_FD, NULL otherwise: the one descriptor of a status-0 reply, close-on-exec.
 //               -1 on anything else.
+// The first call of a session may be answered by server.c's refusal (no driver, server.c:192-196): it returns 1 with
+// the message as the tail, as any status-1 reply, and the state is CLOSED from then on, the message in its cause.
 int tg_call(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tail_len, int *fd_out,
             uint64_t deadline);
 
 // MMIO_WRITE of any length, posted (no reply). Split into messages of at most TG_MAX_PAYLOAD bytes (server.c's 64 MB
 // g_bulk_buf, filled by recvall before any check, server.c:244: audit H4). The chunk size is a multiple of 4, so
 // server.c's 32-bit mmio_copy stays word-wise across chunks. bar >= TG_MAX_BARS, or off + len wrapping, is refused
-// before anything is sent. Takes only the send half.
-int tg_mmio_write(tg_conn_t *c, uint32_t bar, uint64_t off, const void *src, uint64_t len, uint64_t deadline);
+// before anything is sent. Takes only the send half, so the receive half (another thread's tg_read_take) can latch
+// the connection while a write is in flight. The latch is checked before EVERY chunk: once latched, no further
+// chunk starts. A chunk whose send began before the latch is finished, to keep the stream on a message boundary
+// (that window cannot be closed without a lock across both halves). 0 only when every chunk went whole and nothing
+// had latched by the end; otherwise TG_E_DEAD (or TG_E_INVAL / TG_E_BUSY with nothing sent).
+//   *sent (may be NULL)  bytes of src that went out in WHOLE chunks: the next chunk starts at src + *sent. If a chunk
+//                        was cut (progress.send_partial), it is that one: progress.send_req.arg0 == off + *sent, and
+//                        tg_conn_drain needs its payload, src + *sent with plen == progress.send_req.arg1. The
+//                        chunks after a cut or a latch are never sent; resending them is the owner's decision.
+int tg_mmio_write(tg_conn_t *c, uint32_t bar, uint64_t off, const void *src, uint64_t len, uint64_t *sent, uint64_t deadline);
 // MMIO_READ of any length into dst, in the same chunks, one round trip each. 0, 1 (a chunk was refused), or TG_E_*.
 int tg_mmio_read(tg_conn_t *c, uint32_t bar, uint64_t off, void *dst, uint64_t len, uint64_t deadline);
 
@@ -123,7 +142,8 @@ int tg_mmio_read(tg_conn_t *c, uint32_t bar, uint64_t off, void *dst, uint64_t l
 // of 1 to 8 bytes now and returns its token. Writes posted after it run after it on the server, so its value is as of
 // its send. tg_read_take returns that token's value, reading any earlier replies into their own slots first, in order.
 // Each token is taken once: a second take, or a token never issued, is TG_E_INVAL. The issue takes the send half,
-// the take the receive half.
+// the take the receive half. A take checks the latch before each reply it reads, so a latch from the send half on
+// another thread stops it at the next reply boundary (TG_E_DEAD) instead of reading on.
 int tg_read_issue(tg_conn_t *c, uint32_t bar, uint64_t off, uint32_t len, tg_tok_t *tok, uint64_t deadline);
 int tg_read_take(tg_conn_t *c, tg_tok_t tok, void *dst, uint32_t len, uint64_t deadline);
 
@@ -131,7 +151,9 @@ int tg_read_take(tg_conn_t *c, tg_tok_t tok, void *dst, uint32_t len, uint64_t d
 // and drops every owed reply, closing any descriptors, until the stream is on a message boundary with nothing owed.
 // That is 0, and the sticky state stays what it was. A cut request's header is the engine's own copy. A payload
 // still owed must be that message's payload again: payload, plen are the whole payload of progress.send_req
-// (plen == its arg1), or TG_E_INVAL. TG_E_DEAD when the stream is not drainable, or another deadline passes:
+// (plen == its arg1), or TG_E_INVAL. Only the length is checked: for a write cut in a later chunk, the owner must
+// pass that chunk's bytes, src + (send_req.arg0 - off), which is src + *sent from tg_mmio_write; the chunks after it
+// are never sent by the drain. TG_E_DEAD when the stream is not drainable, or another deadline passes:
 // progress then says how far it got, and it may be called again. It never sends a request of its own.
 int tg_conn_drain(tg_conn_t *c, const void *payload, uint64_t plen, uint64_t deadline);
 
@@ -142,7 +164,7 @@ int tg_conn_drain(tg_conn_t *c, const void *payload, uint64_t plen, uint64_t dea
 int tg_rescue_call(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, uint64_t deadline);
 
 // ---- the struct: fields are the engine's ----
-struct tg_owed { tg_req_t q; uint64_t seq; uint8_t kind; _Atomic int dead; };
+struct tg_owed { tg_req_t q; uint64_t seq; uint8_t kind, first; _Atomic int dead; };
 struct tg_slot { _Atomic int st; uint64_t seq; uint32_t len; uint8_t status; uint8_t val[8]; };
 struct tg_conn {
   int fd;
@@ -157,6 +179,8 @@ struct tg_conn {
   // the send half's (the sender only)
   uint64_t next_seq, next_rd;   // owed-queue sequence; split-read sequence (a token is next_rd << 6 | slot)
   _Atomic int tx_partial;
+  _Atomic int first_cmd;   // the command of the session's first message (-1: none sent yet), for the refusal
+  int tx_holds_rx;         // the sender holds the receive half too (tg_call and the like)
   tg_req_t tx_q;
   uint64_t tx_hdr_sent, tx_pay_len, tx_pay_sent;
   // the receive half's (the receiver only)
@@ -166,6 +190,10 @@ struct tg_conn {
   const char *rx_why;
   uint64_t rx_tail, rx_stored;   // the tail's length, bytes of it stored for the caller
   uint64_t rx_idx;               // the owed entry it answers
+  int rx_any;                    // a reply header has been read: the session's first reply is behind us
+  int rx_refused, rx_noentry;    // the reply is server.c's refusal; it answers a posted write, no owed entry
+  uint8_t rx_cmd;                // the command it answers
+  uint8_t rx_msg[TG_MAX_ERRMSG]; // the refusal's message
   // the call being answered (tg_call / tg_rescue_call), while it waits
   int call_on, call_done, call_ok;
   uint64_t call_seq, call_stored;

@@ -97,7 +97,8 @@ static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_res
 
 // THE ONE VALIDATION every reply goes through, the counterpart of tg_req_check. Derived from server.c only
 // (handle_client, server.c:185-253; the dext lines where server.c passes a value through). q is the request the reply
-// answers, as it was sent (it passed tg_req_check with TG_FORWARD); r is the 17-byte header.
+// answers, as it was sent (it passed tg_req_check with TG_FORWARD); r is the 17-byte header. `first` is nonzero when
+// q is the session's first request: the first message sent on the connection, posted or answered.
 //   *tail     the bytes after the header, as server.c's framing implies them: an error's message (resp0 bytes,
 //             send_error server.c:84-88), MMIO_READ's data (arg1 bytes, :240), otherwise none. TG_TAIL_UNKNOWN when
 //             nothing implies a length: an error message longer than TG_MAX_ERRMSG. The next reply's start is lost.
@@ -105,39 +106,57 @@ static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_res
 //             only on success, :157). 0 when it must carry none: every other send_response passes -1 (:86; :212 with
 //             shm_fd still -1 on failure; :239; :252). The descriptor arrives outside the bytes: the caller counts it.
 // Returns:
-//   TG_RESP_OK      in contract.
-//   TG_RESP_BAD     framed (*tail is known) but not what server.c sends for this request: the peer is not server.c.
-//                   The stream is back on a message boundary once the tail is consumed.
-//   TG_RESP_BROKEN  a header server.c never sends at all, or a tail whose length nothing implies: the reader is most
-//                   likely not at a reply boundary. *tail is still what today's framing implies, or TG_TAIL_UNKNOWN.
-// *why names the rule, for the log.
+//   TG_RESP_OK       in contract.
+//   TG_RESP_REFUSED  server.c refusing the session (tg_resp_refusal, on the first request): the message is the tail,
+//                    and the server ends the session after it. In contract, but nothing more will be answered.
+//   TG_RESP_BAD      framed (*tail is known) but not what server.c sends for this request: the peer is not server.c.
+//                    The stream is back on a message boundary once the tail is consumed.
+//   TG_RESP_BROKEN   a header server.c never sends at all, or a tail whose length nothing implies: the reader is most
+//                    likely not at a reply boundary. *tail is still what today's framing implies, or TG_TAIL_UNKNOWN.
+// *why names the rule, for the log ("" only for TG_RESP_OK).
 #define TG_TAIL_UNKNOWN UINT64_MAX
 #define TG_MAX_SYSMEM 128       // server.c MAX_SYSMEM: map_sysmem_fd refuses past it (:130), so an index is below it
-enum { TG_RESP_OK = 0, TG_RESP_BAD = 1, TG_RESP_BROKEN = -1 };
+enum { TG_RESP_OK = 0, TG_RESP_BAD = 1, TG_RESP_BROKEN = -1, TG_RESP_REFUSED = 2 };
 // server.c's allocation for a MAP_SYSMEM_FD of `size` bytes: page-aligned, at least 16 KB (server.c:136-138).
 // Needs size <= UINT64_MAX - 0xfff, which tg_req_check guarantees.
 static inline uint64_t tg_sysmem_size(uint64_t size) {
   uint64_t a = (size + 0xfff) & ~(uint64_t)0xfff;
   return a < 0x4000 ? 0x4000 : a;
 }
-static inline int tg_resp_check(const tg_req_t *q, const tg_resp_t *r, uint64_t *tail, int *want_fd, const char **why) {
+// The shape of server.c's one error with a message. send_error (:84-88) is called once, at :192-196: when the
+// driver cannot be opened, server.c does ONE recv of a request header (whatever its command, a posted MMIO_WRITE
+// included, whose payload it never reads), sends status RESP_ERR = 1 (:32) with resp0 = strlen(msg) > 0 and resp1
+// 0 (:85), then the message, and returns: the session ends. No other reply has status 1 and resp0 != 0 (below).
+static inline int tg_resp_refusal(const tg_resp_t *r) {
+  return r->status == 1 && r->resp0 != 0 && r->resp0 <= TG_MAX_ERRMSG && r->resp1 == 0;
+}
+static inline int tg_resp_check(const tg_req_t *q, const tg_resp_t *r, int first, uint64_t *tail, int *want_fd, const char **why) {
   *want_fd = 0;
   *why = "";
   // today's framing, whatever the verdict: status != 0 -> resp0 bytes of message (bounded), MMIO_READ -> arg1 bytes
   if (r->status != 0) *tail = r->resp0 <= TG_MAX_ERRMSG ? r->resp0 : TG_TAIL_UNKNOWN;
   else *tail = q->cmd == CMD_MMIO_READ ? q->arg1 : 0;
   if (*tail == TG_TAIL_UNKNOWN) { *why = "an error message longer than TG_MAX_ERRMSG (server.c's one message is under 100 bytes, :195)"; return TG_RESP_BROKEN; }
+  // :192-196 answers the first request this way whatever its command, before the switch that tells them apart
+  if (first && tg_resp_refusal(r)) { *why = "server.c refused the session: its one error message, on the first request (:192-196)"; return TG_RESP_REFUSED; }
   if (!tg_req_answered(q->cmd)) { *why = "a reply to a posted MMIO_WRITE (server.c:243-247 answers none)"; return TG_RESP_BROKEN; }
   // every status server.c sets is 0 or 1: :206, :211, :218, :224, :232, :236, :250, and send_error's RESP_ERR (:85)
   if (r->status > 1) { *why = "a status other than 0 or 1 (server.c sends no other)"; return TG_RESP_BROKEN; }
   if (r->status == 1) {
-    // resp is zeroed per request (:202) and no failure path writes resp1 (map_bar :122-123 and map_sysmem_fd
-    // :160-164 return before touching resp; dext_rpc writes only resp0, and only on success, :116-117)
+    // resp is zeroed per request (:202) and no failure path writes resp0 or resp1 (map_bar :122-123 and
+    // map_sysmem_fd :130-164 return before touching resp; dext_rpc writes only resp0, and only on success, :116-117;
+    // MMIO_READ's validate_bar failure and `default` set status alone, :236, :250). A message, resp0 != 0, comes only
+    // from send_error, which answers only the first request (:192-196).
+    if (r->resp0 != 0 && !first) { *why = "an error message on a request other than the session's first (server.c sends one only at :192-196)"; return TG_RESP_BROKEN; }
     if (r->resp1 != 0) { *why = "an error reply with resp1 set (server.c leaves it 0)"; return TG_RESP_BAD; }
+    // RESIZE_BAR's case is a bare `break` (:228-229): resp stays zeroed, status 0, always
+    if (q->cmd == CMD_RESIZE_BAR) { *why = "status 1 for RESIZE_BAR (server.c:228-229 always answers status 0)"; return TG_RESP_BAD; }
     return TG_RESP_OK;
   }
   switch (q->cmd) {
-  case CMD_MAP_BAR:   // :205-207, map_bar :124-125: resp0 is the server's own mapping address, resp1 the BAR size
+  case CMD_MAP_BAR:   // :205-207, map_bar :121-127: resp0 is the server's own mapping address, resp1 the BAR size
+    // map_bar returns -1 for bar >= MAX_BARS (:122) before mapping anything, which :206 turns into status 1
+    if (q->bar >= TG_MAX_BARS) { *why = "status 0 for MAP_BAR of a BAR >= 6 (map_bar fails it, server.c:122, :206)"; return TG_RESP_BAD; }
     return TG_RESP_OK;
   case CMD_MAP_SYSMEM_FD:   // :209-214, map_sysmem_fd :156: resp0 the allocation size, resp1 its index; one fd
     *want_fd = 1;

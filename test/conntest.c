@@ -55,6 +55,7 @@ typedef struct {
   int (*drain)(void *h, const void *pl, uint64_t plen, int ms);
   int (*rescue)(void *h, const tg_req_t *q, tg_resp_t *r, int ms);
   int (*why)(void *h, char *b, size_t n);   // the state and its first cause
+  int (*writes)(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, uint64_t *sent, int ms);   // write, with bytes sent
 } client_t;
 
 // OLD: tgc_rpc / tgc_post over tg_send_all / tg_recv_all, as phase 0's test client and macuda use them
@@ -78,14 +79,17 @@ static int old_read(void *h, uint32_t bar, uint64_t off, void *dst, uint64_t n, 
   return rc < 0 ? TG_E_DEAD : rc;
 }
 static int old_state(void *h) { (void)h; return TG_CONN_OK; }   // it has none: it never notices anything
-static const client_t OLD = {"OLD", old_wrap, old_call, old_write, old_read, old_state, NULL, NULL, NULL, NULL, NULL, NULL};
+static const client_t OLD = {"OLD", old_wrap, old_call, old_write, old_read, old_state, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 #ifndef CONNTEST_OLD_ONLY
 static void *new_wrap(int fd) { tg_conn_t *c = malloc(sizeof(*c)); if (c) tg_conn_init(c, fd); return c; }
 static int new_call(void *h, const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tl, int *fd_out, int ms) {
   return tg_call(h, q, r, tail, cap, tl, fd_out, tg_deadline_ms((uint64_t)ms));
 }
-static int new_write(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, int ms) { return tg_mmio_write(h, bar, off, src, n, tg_deadline_ms((uint64_t)ms)); }
+static int new_write(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, int ms) { return tg_mmio_write(h, bar, off, src, n, NULL, tg_deadline_ms((uint64_t)ms)); }
+static int new_writes(void *h, uint32_t bar, uint64_t off, const void *src, uint64_t n, uint64_t *sent, int ms) {
+  return tg_mmio_write(h, bar, off, src, n, sent, tg_deadline_ms((uint64_t)ms));
+}
 static int new_read(void *h, uint32_t bar, uint64_t off, void *dst, uint64_t n, int ms) { return tg_mmio_read(h, bar, off, dst, n, tg_deadline_ms((uint64_t)ms)); }
 static int new_state(void *h) { return tg_conn_state(h, NULL, 0); }
 static int new_progress(void *h, tg_progress_t *p) { return tg_conn_progress(h, p); }
@@ -94,7 +98,7 @@ static int new_take(void *h, tg_tok_t t, void *dst, uint32_t len, int ms) { retu
 static int new_drain(void *h, const void *pl, uint64_t plen, int ms) { return tg_conn_drain(h, pl, plen, tg_deadline_ms((uint64_t)ms)); }
 static int new_rescue(void *h, const tg_req_t *q, tg_resp_t *r, int ms) { return tg_rescue_call(h, q, r, tg_deadline_ms((uint64_t)ms)); }
 static int new_why(void *h, char *b, size_t n) { return tg_conn_state(h, b, n); }
-static const client_t NEW = {"NEW", new_wrap, new_call, new_write, new_read, new_state, new_progress, new_issue, new_take, new_drain, new_rescue, new_why};
+static const client_t NEW = {"NEW", new_wrap, new_call, new_write, new_read, new_state, new_progress, new_issue, new_take, new_drain, new_rescue, new_why, new_writes};
 static const char *sname(int s) { return tg_conn_state_name(s); }
 #else
 static const char *sname(int s) { static char b[16]; snprintf(b, sizeof(b), "%d", s); return b; }
@@ -192,8 +196,10 @@ static void c_long_error(void) {
   CHECK(mock_reqs() == 2, "nothing after it reached the mock (%d requests)", mock_reqs());
   stop();
 }
-// the audit probe's 300-byte message: plausible, so it is read whole and the stream stays in step (red only in
-// macuda, pci_tinygpu.c:256-258, which read 255 and left the rest)
+// the audit probe's 300-byte message: plausible, so it is read whole and none of it is taken as the next reply (red
+// only in macuda, pci_tinygpu.c:256-258, which read 255 and left the rest). On the first request a message is
+// server.c's refusal of the session (server.c:192-196): NEW also latches CLOSED with it, and refuses what follows;
+// OLD, with no state, goes on, and its next reply must be in step.
 static void c_error_300(void) {
   if (start((const char *[]){"MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=300", NULL})) return;
   char msg[255];
@@ -203,7 +209,12 @@ static void c_error_300(void) {
   int rc = C->call(H, &q, &r, msg, sizeof(msg), &tl, NULL, 1000);
   CHECK(rc == 1 && tl == 255 && msg[0] == 'x' && msg[254] == 'x', "a 300-byte error message: status 1, 255 bytes kept (rc %d, %zu)", rc, tl);
   uint64_t v = 0;
-  CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID && st() == TG_CONN_OK, "the rest of it was read: the next reply is in step (%#llx)", (unsigned long long)v);
+  tg_progress_t p;
+  if (C->progress)
+    CHECK(prog(&p) == 0 && p.recv_have == 0 && st() == TG_CONN_CLOSED && strstr(why(), "refused the session") && cfg_read(0, 4, &v, 1000) == TG_E_DEAD,
+          "all of it was read (on a boundary), the session is CLOSED as refused, the next call refused (%s: %s)", sname(st()), why());
+  else
+    CHECK(cfg_read(0, 4, &v, 1000) == 0 && v == ID, "the rest of it was read: the next reply is in step (%#llx)", (unsigned long long)v);
   stop();
 }
 // resp0 = 2^40 with 64 bytes behind it: no deadline-free client survives that (gap 6/8)
@@ -767,13 +778,15 @@ static void c_write_after_latch(void) {
   pthread_t th;
   pthread_create(&th, NULL, wl_taker, NULL);
   __atomic_store_n(&g_wl_go, 1, __ATOMIC_RELEASE);
-  int rc = C->write(H, 1, OFF, w, N, 20000);
+  uint64_t sent = 12345;
+  int rc = C->writes(H, 1, OFF, w, N, &sent, 20000);
   pthread_join(th, NULL);
   CHECK(g_wl_rc == TG_E_DEAD && st() == TG_CONN_BROKEN, "the other thread's take got status 7: BROKEN (rc %d, %s)", g_wl_rc, sname(st()));
   usleep(500000);   // whatever the write sent has reached the mock's log by now
   CHECK(mock_has("mock: req cmd=7 bar=1 off=0x100000 len=67108864"), "the first chunk went: its send began before the latch");
   CHECK(!mock_has("off=0x4100000 len=4096"), "the second chunk's header never went out after the latch");
-  CHECK(rc == TG_E_DEAD, "the write reports the latch, not success (rc %d)", rc);
+  CHECK(rc == TG_E_DEAD && sent == 64ull << 20, "the write reports the latch, not success, and the bytes that went: the first chunk (rc %d, %llu sent)", rc,
+        (unsigned long long)sent);
   free(w);
   stop();
 }
@@ -864,13 +877,14 @@ static void c_drain_chunk2(void) {
   if (!w || !rd) { CHECK(0, "memory"); free(w); free(rd); stop(); return; }
   fill(w, N, 29);
   CHECK(C->read(H, 1, OFF + 2 * CH, before, sizeof(before), 2000) == 0, "the third chunk's range, before (request 1)");
-  int rc = C->write(H, 1, OFF, w, N, 2500);   // requests 2 and 3: the mock stops reading after the second header
+  uint64_t sent = 0;
+  int rc = C->writes(H, 1, OFF, w, N, &sent, 2500);   // requests 2 and 3: the mock stops reading after the second header
   tg_progress_t p;
-  CHECK(rc == TG_E_DEAD && st() == TG_CONN_DESYNC, "the write is cut: DESYNC (rc %d, %s)", rc, sname(st()));
+  CHECK(rc == TG_E_DEAD && st() == TG_CONN_DESYNC && sent == CH, "the write is cut: DESYNC, one whole chunk sent (rc %d, %s, %llu)", rc, sname(st()), (unsigned long long)sent);
   CHECK(prog(&p) == 0 && p.send_partial && p.send_req.arg0 == OFF + CH && p.send_req.arg1 == CH && p.send_payload_left > 0 && p.send_payload_left < CH,
         "progress names the second chunk: off %#llx len %llu, %llu bytes of it left", (unsigned long long)p.send_req.arg0, (unsigned long long)p.send_req.arg1,
         (unsigned long long)p.send_payload_left);
-  CHECK(C->drain(H, w + (p.send_req.arg0 - OFF), p.send_req.arg1, 20000) == 0, "the drain finishes it from src + (send_req.arg0 - off)");
+  CHECK(p.send_req.arg0 - OFF == sent && C->drain(H, w + sent, p.send_req.arg1, 20000) == 0, "the drain finishes it from src + sent (= src + send_req.arg0 - off)");
   close(g_fd);
   g_fd = tgc_connect_wait(g_sock, 3000);
   H = C->wrap(g_fd);
@@ -889,45 +903,59 @@ static void c_drain_chunk2(void) {
 // ===================== tg_resp_check, rule by rule (no mock) =====================
 
 static void c_resp_table(void) {
-  struct { uint8_t cmd; uint64_t a0, a1; uint8_t st; uint64_t r0, r1; int verdict; uint64_t tail; int fd; const char *what; } T[] = {
-    {CMD_CFG_READ, 0, 4, 0, ID, 0, TG_RESP_OK, 0, 0, "CFG_READ 4 bytes"},
-    {CMD_CFG_READ, 4, 2, 0, 0x10000, 0, TG_RESP_BAD, 0, 0, "CFG_READ 2 bytes, 17-bit value"},
-    {CMD_CFG_READ, 4, 1, 0, 0x100, 0, TG_RESP_BAD, 0, 0, "CFG_READ 1 byte, 9-bit value"},
-    {CMD_CFG_READ, 0, 4, 0, 0x100000000ull, 0, TG_RESP_BAD, 0, 0, "CFG_READ 4 bytes, 33-bit value"},
-    {CMD_CFG_READ, 0, 3, 0, 1, 0, TG_RESP_BAD, 0, 0, "CFG_READ size 3 (the dext fills nothing), value 1"},
-    {CMD_CFG_READ, 0, 0x100000002ull, 0, 0xffff, 0, TG_RESP_OK, 0, 0, "CFG_READ size truncated to uint32 as the dext does (2)"},
-    {CMD_CFG_READ, 0, 4, 0, 1, 7, TG_RESP_BAD, 0, 0, "CFG_READ with resp1 set"},
-    {CMD_CFG_WRITE, 4, 2, 0, 0, 0, TG_RESP_OK, 0, 0, "CFG_WRITE"},
-    {CMD_CFG_WRITE, 4, 2, 0, 5, 0, TG_RESP_BAD, 0, 0, "CFG_WRITE with resp0 set"},
-    {CMD_RESET, 0, 0, 0, 0, 1, TG_RESP_BAD, 0, 0, "RESET with resp1 set"},
-    {CMD_RESIZE_BAR, 0, 0, 0, 0, 0, TG_RESP_OK, 0, 0, "RESIZE_BAR"},
-    {CMD_MAP_BAR, 0, 0, 0, 0x100000000ull, 16u << 20, TG_RESP_OK, 0, 0, "MAP_BAR"},
-    {CMD_MAP_SYSMEM_FD, 100, 0, 0, 0x4000, 3, TG_RESP_OK, 0, 1, "MAP_SYSMEM_FD 100 bytes -> 16 KB, one fd"},
-    {CMD_MAP_SYSMEM_FD, 0x5001, 0, 0, 0x6000, 0, TG_RESP_OK, 0, 1, "MAP_SYSMEM_FD rounded up to the page"},
-    {CMD_MAP_SYSMEM_FD, 0x5001, 0, 0, 0x5000, 0, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD short of the size asked"},
-    {CMD_MAP_SYSMEM_FD, 0x5000, 0, 0, 0x8000, 0, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD bigger than server.c allocates"},
-    {CMD_MAP_SYSMEM_FD, 0x5000, 0, 0, 0x5000, TG_MAX_SYSMEM, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD index 128"},
-    {CMD_MAP_SYSMEM_FD, 0x5000, 0, 1, 0, 0, TG_RESP_OK, 0, 0, "MAP_SYSMEM_FD refused: no fd"},
-    {CMD_MMIO_READ, 0, 8, 0, 8, 0, TG_RESP_OK, 8, 0, "MMIO_READ 8"},
-    {CMD_MMIO_READ, 0, 8, 0, 4, 0, TG_RESP_BROKEN, 8, 0, "MMIO_READ 8 answered 4"},
-    {CMD_MMIO_READ, 0, 8, 0, 8, 1, TG_RESP_BAD, 8, 0, "MMIO_READ with resp1 set"},
-    {CMD_MMIO_READ, 0, 8, 1, 0, 0, TG_RESP_OK, 0, 0, "MMIO_READ refused"},
-    {CMD_CFG_READ, 0, 4, 1, 95, 0, TG_RESP_OK, 95, 0, "error with server.c's 95-byte message"},
-    {CMD_CFG_READ, 0, 4, 1, TG_MAX_ERRMSG, 0, TG_RESP_OK, TG_MAX_ERRMSG, 0, "error message of TG_MAX_ERRMSG"},
-    {CMD_CFG_READ, 0, 4, 1, TG_MAX_ERRMSG + 1, 0, TG_RESP_BROKEN, TG_TAIL_UNKNOWN, 0, "error message of TG_MAX_ERRMSG + 1"},
-    {CMD_CFG_READ, 0, 4, 1, 0, 9, TG_RESP_BAD, 0, 0, "error with resp1 set"},
-    {CMD_CFG_READ, 0, 4, 2, 0, 0, TG_RESP_BROKEN, 0, 0, "status 2"},
-    {CMD_MMIO_WRITE, 0, 4, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "a reply to a posted write"},
-    {CMD_SYSMEM_READ, 0, 4, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "status 0 for a command server.c does not handle"},
-    {CMD_SYSMEM_READ, 0, 4, 1, 0, 0, TG_RESP_OK, 0, 0, "status 1 for a command server.c does not handle"},
+  // first: the request is the session's first (the only one server.c's refusal can answer, server.c:192-196)
+  struct { uint8_t cmd; uint32_t bar; uint64_t a0, a1; int first; uint8_t st; uint64_t r0, r1; int verdict; uint64_t tail; int fd; const char *what; } T[] = {
+    {CMD_CFG_READ, 0, 0, 4, 0, 0, ID, 0, TG_RESP_OK, 0, 0, "CFG_READ 4 bytes"},
+    {CMD_CFG_READ, 0, 4, 2, 0, 0, 0x10000, 0, TG_RESP_BAD, 0, 0, "CFG_READ 2 bytes, 17-bit value"},
+    {CMD_CFG_READ, 0, 4, 1, 0, 0, 0x100, 0, TG_RESP_BAD, 0, 0, "CFG_READ 1 byte, 9-bit value"},
+    {CMD_CFG_READ, 0, 0, 4, 0, 0, 0x100000000ull, 0, TG_RESP_BAD, 0, 0, "CFG_READ 4 bytes, 33-bit value"},
+    {CMD_CFG_READ, 0, 0, 3, 0, 0, 1, 0, TG_RESP_BAD, 0, 0, "CFG_READ size 3 (the dext fills nothing), value 1"},
+    {CMD_CFG_READ, 0, 0, 0x100000002ull, 0, 0, 0xffff, 0, TG_RESP_OK, 0, 0, "CFG_READ size truncated to uint32 as the dext does (2)"},
+    {CMD_CFG_READ, 0, 0, 4, 0, 0, 1, 7, TG_RESP_BAD, 0, 0, "CFG_READ with resp1 set"},
+    {CMD_CFG_WRITE, 0, 4, 2, 0, 0, 0, 0, TG_RESP_OK, 0, 0, "CFG_WRITE"},
+    {CMD_CFG_WRITE, 0, 4, 2, 0, 0, 5, 0, TG_RESP_BAD, 0, 0, "CFG_WRITE with resp0 set"},
+    {CMD_RESET, 0, 0, 0, 0, 0, 0, 1, TG_RESP_BAD, 0, 0, "RESET with resp1 set"},
+    {CMD_RESIZE_BAR, 0, 0, 0, 0, 0, 0, 0, TG_RESP_OK, 0, 0, "RESIZE_BAR"},
+    {CMD_RESIZE_BAR, 0, 0, 0, 0, 1, 0, 0, TG_RESP_BAD, 0, 0, "RESIZE_BAR status 1 (server.c:228-229 always answers 0)"},
+    {CMD_RESIZE_BAR, 0, 0, 0, 1, 1, 0, 0, TG_RESP_BAD, 0, 0, "RESIZE_BAR status 1 on the first request, no message"},
+    {CMD_MAP_BAR, 0, 0, 0, 0, 0, 0x100000000ull, 16u << 20, TG_RESP_OK, 0, 0, "MAP_BAR"},
+    {CMD_MAP_BAR, 5, 0, 0, 0, 0, 0x100000000ull, 16u << 20, TG_RESP_OK, 0, 0, "MAP_BAR of BAR 5"},
+    {CMD_MAP_BAR, 6, 0, 0, 0, 0, 0x100000000ull, 16u << 20, TG_RESP_BAD, 0, 0, "MAP_BAR of BAR 6 answered status 0 (map_bar fails it, :122)"},
+    {CMD_MAP_BAR, 6, 0, 0, 0, 1, 0, 0, TG_RESP_OK, 0, 0, "MAP_BAR of BAR 6 answered status 1"},
+    {CMD_MAP_SYSMEM_FD, 0, 100, 0, 0, 0, 0x4000, 3, TG_RESP_OK, 0, 1, "MAP_SYSMEM_FD 100 bytes -> 16 KB, one fd"},
+    {CMD_MAP_SYSMEM_FD, 0, 0x5001, 0, 0, 0, 0x6000, 0, TG_RESP_OK, 0, 1, "MAP_SYSMEM_FD rounded up to the page"},
+    {CMD_MAP_SYSMEM_FD, 0, 0x5001, 0, 0, 0, 0x5000, 0, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD short of the size asked"},
+    {CMD_MAP_SYSMEM_FD, 0, 0x5000, 0, 0, 0, 0x8000, 0, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD bigger than server.c allocates"},
+    {CMD_MAP_SYSMEM_FD, 0, 0x5000, 0, 0, 0, 0x5000, TG_MAX_SYSMEM, TG_RESP_BAD, 0, 1, "MAP_SYSMEM_FD index 128"},
+    {CMD_MAP_SYSMEM_FD, 0, 0x5000, 0, 0, 1, 0, 0, TG_RESP_OK, 0, 0, "MAP_SYSMEM_FD refused: no fd"},
+    {CMD_MMIO_READ, 0, 0, 8, 0, 0, 8, 0, TG_RESP_OK, 8, 0, "MMIO_READ 8"},
+    {CMD_MMIO_READ, 0, 0, 8, 0, 0, 4, 0, TG_RESP_BROKEN, 8, 0, "MMIO_READ 8 answered 4"},
+    {CMD_MMIO_READ, 0, 0, 8, 0, 0, 8, 1, TG_RESP_BAD, 8, 0, "MMIO_READ with resp1 set"},
+    {CMD_MMIO_READ, 0, 0, 8, 0, 1, 0, 0, TG_RESP_OK, 0, 0, "MMIO_READ refused"},
+    {CMD_CFG_READ, 0, 0, 4, 1, 1, 95, 0, TG_RESP_REFUSED, 95, 0, "the first request answered with server.c's 95-byte message: refused"},
+    {CMD_CFG_READ, 0, 0, 4, 0, 1, 95, 0, TG_RESP_BROKEN, 95, 0, "a message on a request other than the first"},
+    {CMD_MAP_BAR, 0, 0, 0, 1, 1, 95, 0, TG_RESP_REFUSED, 95, 0, "refused on a first MAP_BAR"},
+    {CMD_RESIZE_BAR, 0, 0, 0, 1, 1, 95, 0, TG_RESP_REFUSED, 95, 0, "refused on a first RESIZE_BAR (before its status rule)"},
+    {CMD_MMIO_WRITE, 0, 0, 4, 1, 1, 95, 0, TG_RESP_REFUSED, 95, 0, "refused on a first posted write (server.c reads one header whatever it is)"},
+    {CMD_MMIO_WRITE, 0, 0, 4, 0, 1, 95, 0, TG_RESP_BROKEN, 95, 0, "a message answering a posted write that was not first"},
+    {CMD_CFG_READ, 0, 0, 4, 1, 1, TG_MAX_ERRMSG, 0, TG_RESP_REFUSED, TG_MAX_ERRMSG, 0, "refusal message of TG_MAX_ERRMSG"},
+    {CMD_CFG_READ, 0, 0, 4, 1, 1, TG_MAX_ERRMSG + 1, 0, TG_RESP_BROKEN, TG_TAIL_UNKNOWN, 0, "error message of TG_MAX_ERRMSG + 1, even first"},
+    {CMD_CFG_READ, 0, 0, 4, 1, 1, 95, 4, TG_RESP_BAD, 95, 0, "a first-request message with resp1 set (send_error leaves it 0)"},
+    {CMD_CFG_READ, 0, 0, 4, 1, 1, 0, 0, TG_RESP_OK, 0, 0, "the first request refused the ordinary way: status 1, no message"},
+    {CMD_CFG_READ, 0, 0, 4, 0, 1, 0, 9, TG_RESP_BAD, 0, 0, "error with resp1 set"},
+    {CMD_CFG_READ, 0, 0, 4, 0, 2, 0, 0, TG_RESP_BROKEN, 0, 0, "status 2"},
+    {CMD_MMIO_WRITE, 0, 0, 4, 0, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "a reply to a posted write"},
+    {CMD_MMIO_WRITE, 0, 0, 4, 1, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "a status-0 reply to a first posted write"},
+    {CMD_SYSMEM_READ, 0, 0, 4, 0, 0, 0, 0, TG_RESP_BROKEN, 0, 0, "status 0 for a command server.c does not handle"},
+    {CMD_SYSMEM_READ, 0, 0, 4, 0, 1, 0, 0, TG_RESP_OK, 0, 0, "status 1 for a command server.c does not handle"},
   };
   for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
-    tg_req_t q = RQ(T[i].cmd, 0, T[i].a0, T[i].a1, 0);
+    tg_req_t q = RQ(T[i].cmd, T[i].bar, T[i].a0, T[i].a1, 0);
     tg_resp_t r = {.status = T[i].st, .resp0 = T[i].r0, .resp1 = T[i].r1};
     uint64_t tail = 12345;
     int fd = -1;
     const char *why = NULL;
-    int v = tg_resp_check(&q, &r, &tail, &fd, &why);
+    int v = tg_resp_check(&q, &r, T[i].first, &tail, &fd, &why);
     CHECK(v == T[i].verdict && tail == T[i].tail && fd == T[i].fd && why && (v == TG_RESP_OK) == !*why,
           "%s: verdict %d tail %#llx fd %d (%s)", T[i].what, v, (unsigned long long)tail, fd, why ? why : "null");
   }
