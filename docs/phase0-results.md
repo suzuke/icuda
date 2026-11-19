@@ -1,6 +1,6 @@
 # Phase 0: what the icudad hop costs (mock only)
 
-**Result:** on the mock, icudad adds about **5.5 µs at p50 (≈13 µs at p99) to each synchronous round trip**:
+**Result:** on the mock, icudad adds about **5.5 µs at p50 (+12 to +15 µs at p99 in the 3× run; up to +23 µs in a 1× run) to each synchronous round trip**:
 CFG_READ, 4-byte MMIO_READ, a 4 KB read, or a 4 KB write followed by a read. That roughly doubles a direct round
 trip on this machine. Posted writes stay pipelined: a burst of 16 posted writes plus one read costs about 10 µs more
 in total, not 17 × 5.5 µs. Bulk data pays for a second copy, about 60 µs per MB.
@@ -17,15 +17,17 @@ in total, not 17 × 5.5 µs. Bulk data pays for a second copy, about 60 µs per 
   `recvmsg` that must return 17 bytes.
 - MAP_SYSMEM_FD is checked outside the timed span. The client mmaps the fd, writes through it, reads the bytes back
   with SYSMEM_READ and compares them.
-- Socket buffers: like the real client and server, every end asks for 64 MB. The kernel gives 8 MB
-  (`kern.ipc.maxsockbuf` = 8388608), read back with `getsockopt`.
-- Machine: Mac15,9 (Apple M3 Max, 16 cores), macOS 15.5 (24F74). The machine was idle apart from the bench, and no
-  card was used.
+- Socket buffers: like the real client and server, every end asks for 64 MB. On the bench's direct client socket,
+  `getsockopt` reads back 8 MB for both buffers (`kern.ipc.maxsockbuf` = 8388608). The other ends make the same call
+  but were not read back.
+- Machine: Mac15,9 (Apple M3 Max, 16 cores), macOS 15.5 (24F74). The machine's load was not measured, and no card was
+  used.
 
 ## Numbers
 
-`build/tgbench build 3` (3× the default iteration counts). A `make bench` run at 1× agreed within about 1 µs at p50
-for the small ops.
+`build/tgbench build 3` (3× the default iteration counts). A `make bench` run at 1× gave the same
+added p50 within 0.5 µs for CFG_READ, MMIO_READ 4 B and MMIO_READ 4 KB. It gave +9.0 µs for the 4 KB write with a fence
+(5.7 µs here) and +11.7 µs for the burst (10.4 µs here). Its p99s were noisier, for example +22.8 µs for CFG_READ.
 
 | op | n | direct p50 / p99 / max (µs) | via icudad p50 / p99 / max (µs) | added p50 | added p99 |
 |---|---:|---:|---:|---:|---:|
@@ -71,6 +73,9 @@ That is an upper-bound style estimate. It assumes every async read is waited on 
 - The design is two threads, one blocking reader per direction. When a client leaves, icudad waits for and drops the
   replies still owed to it, and closes any orphaned fd, before it accepts the next client.
 - `make test` (`build/tgtest`, 159 checks) covers byte identity on every op, queueing, killed clients, the path
-  guard, headers split across reads, and upstream death. Mutations to fd passing, header holding, padding,
-  owed-reply draining, reply-header reassembly and send ordering each turn it red. Three of them turn it red through
-  the test's 120 s timeout (a hang) rather than through a named check.
+  guard, headers split across reads, and upstream death. It passed 30 runs out of 30 in a row. Mutations to fd
+  passing, header holding, padding, owed-reply draining, reply-header reassembly and send ordering each fail named
+  checks. Client reads time out after 5 s, and the whole run after 120 s.
+- A client that half-closes (shuts down its write side, then waits for replies) loses the replies still in flight
+  through icudad, because icudad treats end of file as the client leaving. `server.c` would have sent those replies
+  before it read the end of file.
