@@ -108,6 +108,8 @@ void tg_conn_init(tg_conn_t *c, int fd) {
   setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &lowat, sizeof(lowat));
 }
 int tg_conn_fd(const tg_conn_t *c) { return c->fd; }
+void tg_conn_set_stop(tg_conn_t *c, const _Atomic int *flag) { c->stop = flag; }
+static int stopped(const tg_conn_t *c) { return c->stop && atomic_load_explicit(c->stop, memory_order_relaxed); }
 
 int tg_conn_state(tg_conn_t *c, char *why, size_t n) {
   int s = atomic_load_explicit(&c->state, memory_order_acquire);
@@ -151,6 +153,8 @@ static void refusal_probe(tg_conn_t *c) {
 // Up to n bytes from p. >0 sent, 0 the deadline passed with nothing more sent, -1 the socket failed (latched CLOSED).
 static ssize_t tx_some(tg_conn_t *c, const void *p, size_t n, uint64_t deadline) {
   for (;;) {
+    // the owner's stop flag (tg_conn_set_stop), before every send: no new header, no further piece of a payload
+    if (stopped(c)) { latch(c, TG_CONN_BROKEN, "the owner's stop flag is set: nothing more is sent"); return -1; }
     ssize_t k = send(c->fd, p, n, MSG_DONTWAIT | MSG_NOSIGNAL);
     if (k > 0) return k;
     if (k < 0 && errno == EINTR) { atomic_fetch_add(&c->n_eintr, 1); continue; }

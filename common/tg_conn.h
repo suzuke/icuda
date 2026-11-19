@@ -92,6 +92,12 @@ uint64_t tg_deadline_ms(uint64_t ms);
 // statically or on the heap.
 void tg_conn_init(tg_conn_t *c, int fd);
 int tg_conn_fd(const tg_conn_t *c);
+// An optional stop flag, owned by the caller (NULL, the default, is none). It is read before EVERY send(2) the engine
+// makes: once it is nonzero no new send starts, so no new message header (and no further piece of a payload) goes
+// out; the connection latches BROKEN and the call returns TG_E_DEAD. A send already inside the kernel finishes. Meant
+// for a crash handler on another thread: it sets the flag (one relaxed store, async-signal-safe) and the engine stops
+// at its next send, without the handler touching the connection. Set it before the connection is shared.
+void tg_conn_set_stop(tg_conn_t *c, const _Atomic int *flag);
 
 // The sticky state (TG_CONN_*), and when why is non-NULL, its first cause (empty while OK).
 int tg_conn_state(tg_conn_t *c, char *why, size_t n);
@@ -205,5 +211,6 @@ struct tg_conn {
   void *call_tail;
   size_t call_cap;
   int *call_fd;
+  const _Atomic int *stop;   // tg_conn_set_stop: the caller's flag, NULL for none
 };
 #endif
