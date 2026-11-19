@@ -43,7 +43,7 @@ Deeper reviews of C-E continue after the first model, before anything is publish
 - Error paths fail closed and release what they took, in the right order (DMA mappings never outlive bus mastering's
   owner).
 - Nothing unsafe in signal handlers (async-signal-safe calls only; no malloc, stdio, locks).
-- Threads: shared state is locked or atomic; no lock held across a blocking call to the card.
+- Threads: shared state is locked or atomic. The transport serialises its own ops (each bounded by a deadline); the driver never holds its own locks while waiting on card completion (fences, semaphores, idle).
 - File descriptors: CLOEXEC, kept at 3 or above where it matters, never leaked across spawn.
 - No undefined behaviour (alignment, aliasing, shifts, signed overflow).
 - A wedged or lost card cannot hang a process forever: every wait has a bound and a message.
