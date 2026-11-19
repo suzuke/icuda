@@ -14,7 +14,8 @@
 //
 // Output: key=value lines on stdout. Exit: 0 ok; 1 a transport error, an error status, or a read whose value
 // changed; 2 usage or refused; 3 bus master on; 4 PCI_COMMAND changed; 5 no reply to the first read in 5 s (another
-// client is connected to the server, or it is not serving).
+// client is connected to the server, or it is not serving; the queued request is then answered later, to a closed
+// socket - so run nothing else against the server while this runs).
 #include "../common/tgc.h"
 #include <errno.h>
 #include <signal.h>
@@ -30,7 +31,21 @@
 #define REPLY_TIMEOUT_S 5
 #define WARMUP 100
 
-static void die(int code, const char *m) { fprintf(stderr, "robench: %s\n", m); printf("result=error\n"); exit(code); }
+// On a failure with requests still owed (a pipelined batch cut short), the socket is not just closed: server.c sends
+// each owed reply with no SIGPIPE handling (server.c:81, :240), so a reply to a closed socket could kill it. Instead
+// the sending side is shut and the replies are read until the server, having answered all, closes its end.
+static int g_fd = -1;
+static void die(int code, const char *m) {
+  fprintf(stderr, "robench: %s\n", m);
+  printf("result=error\n");
+  fflush(stdout);
+  if (g_fd >= 0 && code != 2) {
+    char sink[4096];
+    shutdown(g_fd, SHUT_WR);
+    while (recv(g_fd, sink, sizeof(sink), 0) > 0) {}
+  }
+  exit(code);
+}
 
 // THE SECOND GUARD: only these four exact requests ever leave this process
 static void ro_send(int fd, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1) {
@@ -107,6 +122,7 @@ int main(int argc, char **argv) {
   }
   int fd = real ? tg_connect_unguarded(path) : tg_connect(path);
   if (fd < 0) die(1, "connect failed");
+  g_fd = fd;
   struct timeval tv = {.tv_sec = REPLY_TIMEOUT_S};
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   printf("socket=%s real=%d n=%d k=%d\n", path, real, n, k);

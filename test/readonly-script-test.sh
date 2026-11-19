@@ -81,6 +81,7 @@ rc=$?
 check '[ $rc != 0 ] && grep -q "ABORT in direct-1: BUS MASTER IS ON (robench exit 3)" "$D/bm.out"' "script aborts on exit 3 (rc $rc)"
 check '[ "$(reqs bm)" = 1 ] && grep -q "mock: req cmd=3 bar=0 off=0x4 len=2" "$D/bm.mock.log"' "the mock saw exactly one request, the PCI_COMMAND read ($(reqs bm))"
 check '! grep -q "proxied-1" "$D/bm.out" && [ $(icudads bm) = 0 ]' "no proxied block was started; no icudad running"
+check 'grep -q "^server_pid_after=" "$D/bm.out" && grep -q "^load_after=" "$D/bm.out" && ! grep -q "SERVER PID CHANGED" "$D/bm.out"' "the after record is printed on the abort, pid unchanged"
 
 echo "4: PCI_COMMAND changes mid-block: robench exit 4 stops everything"
 start_mock flip MOCK_TG_FLIP_AFTER=50
@@ -89,6 +90,7 @@ rc=$?
 check '[ $rc != 0 ] && grep -q "ABORT in direct-1: PCI_COMMAND CHANGED during the block (robench exit 4)" "$D/flip.out"' "script aborts on exit 4 (rc $rc)"
 check 'grep -q "PCI_COMMAND CHANGED: 0x0002 at the start, 0x0402 now" "$D/flip.out"' "and says loudly what changed"
 check '! grep -q "proxied-1" "$D/flip.out" && [ $(icudads flip) = 0 ]' "no proxied block after it; no icudad running"
+check 'grep -q "^server_pid_after=" "$D/flip.out" && grep -q "^load_after=" "$D/flip.out"' "the after record is printed on the abort"
 
 echo "5: exit 4 inside a proxied block: the script stops icudad, and nothing runs after"
 # the flip lands 50 requests into proxied-1. A whole robench block with N=200, K=4 is: PCI_COMMAND, MAP_BAR, one
@@ -100,6 +102,24 @@ rc=$?
 check '[ $rc != 0 ] && grep -q "^direct-1: result=ok" "$D/pflip.out" && grep -q "ABORT in proxied-1: PCI_COMMAND CHANGED" "$D/pflip.out"' "direct-1 passes, proxied-1 aborts on exit 4 (rc $rc)"
 check '[ $(icudads pflip) = 0 ]' "icudad was stopped on the abort"
 check '! grep -q "proxied-2\|direct-2" "$D/pflip.out"' "nothing ran after the abort"
+
+echo "5b: the server's pid changes mid-run: the script says so (a stand-in process plays the server's pid)"
+FAKE_SERVER_TAG="fakeserver-$D"
+perl -e 'sleep 600' -- "$FAKE_SERVER_TAG" &
+FAKE=$!
+MOCKS+=($FAKE)
+(
+  env TMPDIR="$D/ok/" ICUDA_BUILD="$B" RO_SERVER_PGREP="$FAKE_SERVER_TAG" ICUDAD_REAL_READONLY_OK=1 \
+    bash "$SCRIPT" "$D/ok/tinygpu.sock" "$D/ok-icudad.sock" 2 3000 4 >"$D/pid.out" 2>&1
+  echo $? >"$D/pid.rc"
+) &
+SUB=$!
+for _ in $(seq 1 3000); do grep -q "^direct-1: result=ok" "$D/pid.out" 2>/dev/null && break; [ -f "$D/pid.rc" ] && break; sleep 0.01; done
+kill -TERM "$FAKE" 2>/dev/null
+wait "$SUB"   # the script's subshell only: the mocks run on until the end
+rc=$(cat "$D/pid.rc" 2>/dev/null || echo missing)
+check '[ "$rc" != 0 ] && grep -q "SERVER PID CHANGED" "$D/pid.out" && grep -q "^server_pid_after=" "$D/pid.out"' "pid change stops the run, after record printed (rc $rc)"
+check '! grep -q "real-readonly: done" "$D/pid.out"' "and the run does not claim to be done"
 
 echo "6: the server's process is not there: the script refuses to start"
 run_script ok ICUDAD_REAL_READONLY_OK=1 RO_SERVER_PGREP="no-such-process-$$-xyz" -- "$D/ok/tinygpu.sock" "$D/ok-icudad.sock" 1 50 4

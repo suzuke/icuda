@@ -165,7 +165,14 @@ failure. It prints the median, over R blocks, of each block's p50 and p99 per op
   its upstream (never as its listen path), and by robench with the same env var. `make test` checks the full matrix
   with a fake TMPDIR. `make test-readonly` runs the whole script against a mock at a fake `${TMPDIR}tinygpu.sock`,
   including the exit-3 and exit-4 aborts.
-- **Expect exit 3 on an idle card.** The dext's `Start_Impl` itself turns on IO space, memory space and **bus
-  master** (`TinyGPUDriver.cpp:57-60`). Unless something cleared bit 2 since the dext started, robench will stop at
-  step 1. That is the designed outcome, not a fault.
+- **Bus master may well be on at the start.** There are two cases, and the script does not decide between them;
+  the owner does:
+  - The dext's `Start_Impl` itself turns on IO space, memory space and bus master (`TinyGPUDriver.cpp:57-60`). If
+    nothing has cleared it since the dext started, robench stops at step 1 with exit 3, and nothing else is sent.
+  - macuda's `tg_quiesce` clears it when a session closes (`cuda-shim/libtinynv/src/pci_tinygpu.c:489-497`). After
+    a clean macuda run it should read off, and the measurement runs.
+
+  There is deliberately no way to proceed with bus master on.
+- **Precondition: no other client on the server.** If another client is connected, robench gets no reply and exits
+  5 after 5 s. Its queued request is then answered later, to a closed socket, and server.c has no SIGPIPE handling.
 - If memory decode (bit 1) is off, robench maps no BAR and skips the MMIO rows (`mmio=skipped`).

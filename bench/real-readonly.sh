@@ -39,10 +39,27 @@ stop_icudad() {
     ICUDAD_PID=
   fi
 }
-trap stop_icudad EXIT
-trap 'stop_icudad; exit 130' INT TERM
-
 server_pids() { pgrep -f "$PAT" | sort -n | tr '\n' ' '; }
+PIDS0=
+RECORDED=
+# the "after" record and the pid compare, on every way out: a normal end, an abort, an interrupt
+after_record() {
+  local now
+  RECORDED=1
+  now=$(server_pids)
+  echo "server_pid_after=$now"
+  echo "load_after=$(uptime)"
+  [ "$now" = "$PIDS0" ] || { echo "real-readonly: SERVER PID CHANGED: \"$PIDS0\" before, \"$now\" after" >&2; return 1; }
+}
+on_exit() {
+  local rc=$?
+  stop_icudad
+  if [ -n "$PIDS0" ] && [ -z "$RECORDED" ]; then after_record || rc=1; fi
+  exit $rc
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM
+
 PIDS0=$(server_pids)
 [ -n "$PIDS0" ] || die "no process matches \"$PAT\": is the server running?"
 LOAD0=$(uptime)
@@ -90,11 +107,7 @@ for r in $(seq 1 "$R"); do
   if [ $((r % 2)) = 1 ]; then direct "$r"; proxied "$r"; else proxied "$r"; direct "$r"; fi
 done
 
-LOAD1=$(uptime)
-PIDS1=$(server_pids)
-echo "server_pid_after=$PIDS1"
-echo "load_after=$LOAD1"
-[ "$PIDS1" = "$PIDS0" ] || die "SERVER PID CHANGED: \"$PIDS0\" before, \"$PIDS1\" after"
+after_record || exit 1
 
 # the summary: per op, the median over the R blocks of each block's p50 and p99
 echo
