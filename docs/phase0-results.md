@@ -1,29 +1,59 @@
 # Phase 0: what the icudad hop costs (mock only)
 
-**Result:** on the mock, icudad adds about **+5.5 µs at p50, and +12 to +15 µs at p99, to each synchronous round
-trip**. That covers CFG_READ, a 4-byte MMIO_READ and a 4 KB read; a 4 KB write followed by a read adds about +7 µs.
-This roughly doubles a direct round trip on this machine. Posted writes stay pipelined: a burst of 16 posted writes
-plus one read costs about +7 µs in total, not 17 × 5.5 µs. Bulk data pays for a second copy, about +55 µs per MB read
-and +70 µs per MB written.
+**Result:** on the mock, icudad adds about **+5 µs at p50, and +11 to +15 µs at p99, to each synchronous round
+trip**: CFG_READ, a 4-byte MMIO_READ, a 4 KB read, or a 4 KB write followed by a read. That roughly doubles a direct
+round trip on this machine. Posted writes stay pipelined: a burst of 16 posted writes plus one read costs about
++7 µs in total, not 17 × 5 µs. Bulk data pays for a second copy, about +63 µs per MB read and +73 µs per MB written.
 
-## The forwarding rule
+## The forwarding rules
 
-**A request goes upstream only once it has arrived at icudad whole, header and entire payload.** A message still
-arriving is held in icudad. If its client dies first, the partial message is dropped, and not one byte of it reaches
-the server, so the stream stays framed without padding.
+These rules come first, in this order, and performance comes after them:
 
-- **The limit** is server.c's `BULK_BUF_SIZE`, 64 MB (`server.c:40`). Its MMIO_WRITE `recvall`s into that buffer
-  without a bound check, and macuda's `tg_wr_block` does not chunk (`pci_tinygpu.c:410`).
-- **An oversized payload** is a request whose payload is over 64 MB. icudad refuses it and drops the client, and
-  forwards none of it.
-- **Small messages** are whole almost at once, so posted writes stay pipelined. Whole messages are coalesced into
-  sends of at most 2 KB.
-- **Bulk writes** become store-and-forward. Compared with the earlier build, which streamed the payload as it came,
-  the 3× runs show +7.0 µs against +5.7 µs for a 4 KB write and +69.9 µs against +63.1 µs for 1 MB. Both
-  differences are about the size of the run-to-run spread; an earlier 1× run of the streaming build showed +9.0 µs
-  and +70.3 µs.
-- **Half-close:** a client that ends its sending side (end of file) is still sent the replies it is owed, as
-  server.c would send them. To a client that has died the send fails, and the rest is dropped.
+1. **Nothing reaches upstream unless it is a whole, valid, allowlisted request.**
+2. **icudad never rewrites content.**
+3. **When in doubt, icudad drops the client and never guesses.**
+
+**Allowlist and framing, from server.c only** (`common/tg.h`, which cites a server.c line for every entry):
+
+| command | request payload | reply |
+|---|---|---|
+| MAP_BAR | none | 17 bytes |
+| MAP_SYSMEM_FD | none | 17 bytes, plus an fd on status 0 |
+| CFG_READ | none | 17 bytes |
+| CFG_WRITE | none | 17 bytes |
+| RESET | none | 17 bytes |
+| MMIO_READ | none | 17 bytes, plus arg1 bytes on status 0 |
+| MMIO_WRITE | arg1 bytes | none (posted) |
+| RESIZE_BAR | none | 17 bytes |
+
+- **Any other command** (PROBE, MAP_SYSMEM, SYSMEM_READ/WRITE, PING and the rest) is answered by icudad itself.
+  It sends what server.c's `default` sends: status 1, resp0 0, and no payload consumed (server.c:249-252). Nothing
+  is forwarded, and the answer goes in its place in the reply stream. The bytes that follow are parsed as the next
+  request, as server.c would read them. So a CFG_WRITE hidden behind a "SYSMEM_WRITE" is seen, logged, validated
+  and forwarded as the CFG_WRITE it is.
+- **One validation.** Every request passes `tg_req_check` once, as soon as its 33-byte header is in hand and before
+  any arithmetic on its fields. No path goes around it. It refuses:
+  - an MMIO length over 64 MB, which is server.c's `BULK_BUF_SIZE` (`server.c:40`); MMIO_WRITE `recvall`s into that
+    buffer unchecked, and macuda's `tg_wr_block` does not chunk;
+  - a BAR index of 6 or more (`validate_bar` takes a `uint8_t`, `server.c:167`, but `g_bars` is indexed with the full
+    u32);
+  - an offset + length that wraps (it would pass `validate_bar`);
+  - a MAP_SYSMEM_FD size whose page rounding wraps (`server.c:137`).
+  
+  A refused request means the client is dropped, and nothing of that request is forwarded. All size comparisons
+  are written so that they cannot overflow.
+- **Whole messages only.** A request goes upstream only once it has arrived whole, header and entire payload. If a
+  client dies mid-message, the partial message is dropped and not one byte of it reaches the server. Small
+  requests are whole almost at once, so posted writes stay pipelined; whole small requests are coalesced into
+  sends of at most 2 KB. Bulk writes are store-and-forward: about +1 µs at 4 KB and +7 µs at 1 MB against the
+  earlier streaming build, which is about the size of the run-to-run spread.
+- **The guard.** `${TMPDIR}tinygpu.sock` and the same name in the Darwin temp directory are refused as spelled,
+  fully resolved (symlinks in every component, the last one included), and by device and inode (hard links).
+- **Half-close.** A client that ends its sending side is still sent the replies it is owed, as server.c would send
+  them.
+- **The mock matches server.c.** It handles the same eight commands. Errors are status 1 with resp0 0 and no
+  message, and every other command gets status 1. It logs DANGER and ends the session on anything that would hurt
+  server.c: a BAR index of 6 or more, a length over 64 MB, or an offset + length that wraps.
 
 ## Method
 
@@ -35,8 +65,8 @@ the server, so the stream stays framed without padding.
   has no reply, so the write rows end with a 4-byte read that acts as a fence.
 - The client follows macuda's `pci_tinygpu.c`: the header and the payload go in separate sends. An fd reply is one
   `recvmsg` that must return 17 bytes.
-- MAP_SYSMEM_FD is checked outside the timed span. The client mmaps the fd, writes through it, reads the bytes back
-  with SYSMEM_READ and compares them.
+- MAP_SYSMEM_FD is checked outside the timed span. The client mmaps the fd and finds the server's (iova, length)
+  table at its head. SYSMEM_READ is not used, because server.c does not handle it.
 - Socket buffers: like the real client and server, every end asks for 64 MB. On the bench's direct client socket,
   `getsockopt` reads back 8 MB for both buffers (`kern.ipc.maxsockbuf` = 8388608). The other ends make the same call
   but were not read back.
@@ -45,20 +75,21 @@ the server, so the stream stays framed without padding.
 
 ## Numbers
 
-`build/tgbench build 3` (3× the default iteration counts), store-and-forward build. The `make bench` run at 1×
-gave the same added p50 within 0.4 µs for the small ops, within 1.6 µs for the 1 MB write and within 0.9 µs for
-MAP_SYSMEM_FD.
+These are from `make bench` (1× iteration counts) on the final build: server.c-only allowlist, one validation,
+whole-message forwarding. **The machine was not idle.** The load average was 5.8 on 16 cores, from other users'
+jobs (about 3 cores of Python) that I could not stop. An earlier 3× run of the store-and-forward build, at a similar
+load, agreed within 0.6 µs at p50 on the small ops.
 
 | op | n | direct p50 / p99 / max (µs) | via icudad p50 / p99 / max (µs) | added p50 | added p99 |
 |---|---:|---:|---:|---:|---:|
-| CFG_READ (sync) | 60000 | 4.5 / 12.3 / 54.2 | 9.2 / 24.0 / 325.7 | +4.7 µs (+105%) | +11.7 µs (+95%) |
-| MMIO_READ 4 B (sync) | 60000 | 6.0 / 13.1 / 53.5 | 11.5 / 25.0 / 64.2 | +5.6 µs (+94%) | +11.8 µs (+90%) |
-| 16 posted MMIO_WRITE 4 B + 1 read | 15000 | 24.8 / 43.2 / 71.2 | 32.0 / 49.5 / 90.8 | +7.2 µs (+29%) | +6.3 µs (+15%) |
-| MMIO_WRITE 4 KB + read fence | 15000 | 8.8 / 15.8 / 62.3 | 15.7 / 28.4 / 62.6 | +7.0 µs (+80%) | +12.7 µs (+80%) |
-| MMIO_READ 4 KB | 15000 | 6.2 / 15.7 / 38.8 | 12.1 / 30.5 / 66.5 | +5.9 µs (+94%) | +14.8 µs (+94%) |
-| MMIO_WRITE 1 MB + read fence | 900 | 71.1 / 153.6 / 208.5 | 141.0 / 269.2 / 317.3 | +69.9 µs (+98%) | +115.6 µs (+75%) |
-| MMIO_READ 1 MB | 900 | 53.9 / 142.0 / 226.2 | 108.4 / 256.2 / 366.0 | +54.5 µs (+101%) | +114.2 µs (+80%) |
-| MAP_SYSMEM_FD 64 KB | 100 | 8.8 / 27.0 / 48.2 | 21.9 / 73.5 / 83.9 | +13.1 µs (+149%) | +46.4 µs (+172%) |
+| CFG_READ (sync) | 20000 | 4.3 / 11.8 / 18.7 | 8.9 / 23.3 / 52.3 | +4.6 µs (+108%) | +11.5 µs (+98%) |
+| MMIO_READ 4 B (sync) | 20000 | 5.8 / 15.5 / 79.6 | 11.0 / 30.2 / 8684.8 | +5.3 µs (+92%) | +14.7 µs (+95%) |
+| 16 posted MMIO_WRITE 4 B + 1 read | 5000 | 25.3 / 37.5 / 86.7 | 32.0 / 47.1 / 91.9 | +6.7 µs (+26%) | +9.5 µs (+25%) |
+| MMIO_WRITE 4 KB + read fence | 5000 | 6.0 / 13.8 / 36.2 | 11.6 / 24.9 / 59.0 | +5.6 µs (+92%) | +11.1 µs (+80%) |
+| MMIO_READ 4 KB | 5000 | 5.7 / 14.2 / 40.3 | 10.9 / 25.6 / 62.9 | +5.2 µs (+91%) | +11.5 µs (+81%) |
+| MMIO_WRITE 1 MB + read fence | 300 | 82.0 / 159.6 / 170.2 | 155.0 / 293.8 / 309.3 | +73.0 µs (+89%) | +134.2 µs (+84%) |
+| MMIO_READ 1 MB | 300 | 72.5 / 143.8 / 154.5 | 135.9 / 256.3 / 288.4 | +63.4 µs (+87%) | +112.5 µs (+78%) |
+| MAP_SYSMEM_FD 64 KB | 100 | 11.2 / 18.8 / 31.0 | 25.1 / 53.0 / 69.0 | +14.0 µs (+125%) | +34.3 µs (+183%) |
 
 The max column is a single sample and is sensitive to scheduling, so judge by p50 and p99.
 
@@ -83,17 +114,33 @@ That is an upper-bound style estimate. It assumes every async read is waited on 
   goes through IOKit and the card. The relative figures (+100%) therefore overstate the cost against real round
   trips, which are much slower. A polling read that waits on the card pays the hop once per poll, not once per
   wait. The go / no-go decision needs the next step: the read-only measurement against the real server.
-- The mock follows tinygrad's `serve.py` for PROBE, MAP_SYSMEM, SYSMEM_READ/WRITE and PING. The real `server.c`
-  rejects these with status 1 and does **not** consume PROBE's payload. SYSMEM_READ is only a test convenience here.
-  macuda never sends any of them.
-- The design is two threads, one blocking reader per direction. When a client leaves, icudad waits for and drops the
-  replies still owed to it, and closes any orphaned fd, before it accepts the next client.
-- `make test` (`build/tgtest`, 171 checks) covers byte identity on every op, queueing, and killed clients. For a
-  cut message, the mock behind icudad traces every request it reads, and the test checks that nothing of the cut
-  message reached it: neither its header nor any byte of its payload in the BAR. The test also covers the oversized
-  refusal (header and payload in one send, and header first), half-close, the path guard, headers split across
-  reads, and upstream death. It passed 30 runs out of 30 in a row.
-- **Mutations** each fail named checks. On this build: restoring partial forwarding plus zero-fill, the half-close
-  delivery, and the payload limit. On the earlier streaming build: fd passing, header holding, owed-reply draining,
-  reply-header reassembly and send ordering. Client
-  reads time out after 5 s, and the whole run after 120 s.
+- The design is two threads, one blocking reader per direction. When a client leaves, icudad delivers the replies
+  still owed to it if it is still reading, or drops them and closes any orphaned fd if it is gone, before it accepts
+  the next client.
+- **Deviations from server.c, all deliberate (rule 3).** An MMIO_READ over 64 MB, or one with BAR 6 or more, would
+  get status 1 from server.c (or, for the BAR, an out-of-bounds read inside server.c). icudad drops the client
+  instead. An offset + length that wraps would pass server.c's check, and icudad refuses it.
+- `make test` (`build/tgtest`, 230 checks) covers:
+  - byte identity on every allowlisted op;
+  - the unknown commands 0, 8, 9, 10, 12 and 200, answered by icudad, with the mock seeing nothing of them;
+  - a CFG_WRITE smuggled behind a SYSMEM_WRITE;
+  - queueing, killed clients and half-close;
+  - 15 adversarial headers: the wrap values k = 0, 1, 32 and 33 (k = 33 is a valid zero-length write and is
+    forwarded); lengths of 64 MB + 1, 2^63 and 2^64-1 for MMIO_WRITE and MMIO_READ; BAR 6 and 256; offset wraps;
+    a MAP_SYSMEM_FD rounding wrap. For each, the mock sees nothing, the next client is served at once, and icudad
+    then uses under 50 ms of CPU in 500 ms;
+  - 200 random cuts of a mixed stream, sent in 1 to 65536-byte chunks: the mock's trace must equal exactly the whole
+    messages before each cut;
+  - the guard through a symlink, a hard link and a symlinked directory;
+  - headers split across reads, and upstream death.
+  
+  It passed 30 runs out of 30 in a row. The verifier's ovf.py, ovf2.py and fuzz.py (200 trials, 0 bad) also pass
+  against this build.
+- **Mutations** each fail named checks:
+  - the three verifier defects put back: the wrapping length arithmetic without the checks; directory-only path
+    resolution without the inode compare; serve.py framing for SYSMEM_WRITE;
+  - each length check alone: the 64 MB limit and the offset wrap;
+  - partial forwarding plus zero-fill, and the half-close delivery;
+  - on earlier builds: fd passing, owed-reply draining, reply-header reassembly and send ordering.
+  
+  Client reads time out after 5 s, and the whole run after 300 s.
