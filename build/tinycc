@@ -1,0 +1,96 @@
+#!/bin/bash
+# build/tinycc - the split CUDA compiler for ggml-cuda: device code through nvcc in the digest-pinned CUDA container,
+# host code through Homebrew clang --cuda-host-only with the fatbin embedded. One Mach-O .o per .cu.
+# Origin: macuda cuda-shim/build/tinycc @ 4dfe821. Audit E/F row "build/tinycc": fix (H6, M13, L21; M14, M16).
+# Changes:
+#   H6   the image is build/pins.env's repo@digest (lib.sh), run with --pull=never; no TINYCC_CUDA_IMAGE tag default
+#   M13  fatbins are written under the per-tree output directory (ICUDA_FATBIN_DIR, inside ICUDA_OUT) through a
+#        mktemp -d staging directory, never /tmp/tinycc_<base>.fatbin; TINYCC_REUSE_FATBIN is gone: every run compiles
+#        the device half, so nothing stale or planted is ever embedded
+#   L21  the ssh backend (TINYCC_HOST) is gone: a remote nvcc cannot be pinned by digest, and its single-quoted remote
+#        command line was the quoting bug
+#   M14  clang from ICUDA_LLVM_PREFIX, major version checked against the pin; M16 -ffile-prefix-map, no /opt/homebrew
+#   every argument travels as an array element: no word splitting of paths or flags
+#
+# Usage: tinycc <src.cu> -o <out.o> [-I<dir>]... [-D<macro>]... [-std=<std>] [--dry-run]
+# Environment (build-ggml-cuda.sh sets all of these):
+#   ICUDA_GGML_DIR     the ggml tree (mounted read-only at /ggml for nvcc; <src.cu> must be inside it)
+#   ICUDA_TINYCC_ARCH  nvcc targets, comma list: sm_86 | sm_89 | sm_120a | sm_86,sm_120a
+#   ICUDA_FATBIN_DIR   where the fatbin of each TU is kept (inside ICUDA_OUT)
+#   ICUDA_CUDA_HOME    the CUDA header tree from fetch-cuda-headers.sh (include/, version.txt)
+#   ICUDA_COMPAT_H     the classic-launch-ABI header force-included into every host compile
+#   ICUDA_SYSROOT      the macOS SDK (sdk.sh)          ICUDA_LLVM_PREFIX  Homebrew LLVM
+#   ICUDA_HOST_OPT     host optimisation level (default -O2)
+#   ICUDA_IMAGE_CHECKED=1  skip the per-TU image check (the caller did it once)
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+src="" out="" std="-std=c++17"
+hostI=() devI=() defs=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0;;
+    --dry-run) ICB_DRY=1;;
+    -o) [ $# -ge 2 ] || icb_die "-o needs a path"; out=$2; shift;;
+    -I*) hostI+=("$1");;
+    -D*) defs+=("$1");;
+    -std=*) std=$1;;
+    *.cu) [ -z "$src" ] || icb_die "more than one source: $src, $1"; src=$1;;
+    *) icb_die "unknown argument: $1 (see --help)";;
+  esac
+  shift
+done
+[ -n "$src" ] && [ -n "$out" ] || { usage >&2; exit 2; }
+icb_not_root
+
+: "${ICUDA_GGML_DIR:?set ICUDA_GGML_DIR (build-ggml-cuda.sh does)}" "${ICUDA_TINYCC_ARCH:?set ICUDA_TINYCC_ARCH}"
+: "${ICUDA_FATBIN_DIR:?set ICUDA_FATBIN_DIR}" "${ICUDA_CUDA_HOME:?set ICUDA_CUDA_HOME}" "${ICUDA_COMPAT_H:?set ICUDA_COMPAT_H}"
+GMAC=$ICUDA_GGML_DIR
+icb_mountable "$GMAC"; icb_mountable "$ICUDA_FATBIN_DIR"
+case "$src" in "$GMAC"/*) rel=${src#"$GMAC"/};; *) icb_die "$src is not inside ICUDA_GGML_DIR=$GMAC (the only tree nvcc sees)";; esac
+case "/$rel/" in */../*) icb_die "source path with ..: $src";; esac
+base=$(basename "$src" .cu)
+
+# nvcc's -I list: the host -I's that lie inside the ggml tree, as seen through the /ggml mount
+for i in ${hostI[@]+"${hostI[@]}"}; do
+  d=${i#-I}
+  case "$d" in "$GMAC") devI+=("-I/ggml");; "$GMAC"/*) devI+=("-I/ggml/${d#"$GMAC"/}");; esac
+done
+# SASS only, one -gencode per target (no compute_XX PTX pass: see macuda tinycc's note on sm_120a's feature macro)
+gen=() off=()
+IFS=, read -r -a archs <<< "$ICUDA_TINYCC_ARCH"
+for a in "${archs[@]}"; do
+  case "$a" in sm_86|sm_89|sm_120a) ;; *) icb_die "ICUDA_TINYCC_ARCH: unknown target '$a'";; esac
+  gen+=(-gencode "arch=compute_${a#sm_},code=$a"); off+=("--offload-arch=$a")
+done
+
+# 1) device half: nvcc in the pinned container; the tree read-only, output into a fresh staging directory
+icb_image; icb_runtime
+[ "${ICUDA_IMAGE_CHECKED:-0}" = 1 ] || icb_check_image
+fat=$ICUDA_FATBIN_DIR/$base.fatbin
+if [ "$ICB_DRY" = 1 ]; then stage='<mktemp -d>'; else
+  mkdir -p "$ICUDA_FATBIN_DIR"
+  stage=$(mktemp -d "$ICUDA_FATBIN_DIR/.stage.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+fi
+icb_container -v "$GMAC:/ggml:ro" -v "$stage:/out" -- /usr/local/cuda/bin/nvcc \
+  --fatbin "${gen[@]}" --extended-lambda --expt-relaxed-constexpr ${devI[@]+"${devI[@]}"} ${defs[@]+"${defs[@]}"} \
+  -o "/out/$base.fatbin" "/ggml/$rel" >&2
+if [ "$ICB_DRY" != 1 ]; then
+  # a fatbin and nothing else (magic 0xBA55ED50, little-endian), or nothing is embedded
+  [ "$(od -An -tx1 -N4 "$stage/$base.fatbin" 2>/dev/null | tr -d ' \n')" = 50ed55ba ] || icb_die "nvcc produced no fatbin for $rel"
+  mv -f "$stage/$base.fatbin" "$fat"
+fi
+
+# 2) host half: clang, the fatbin embedded
+icb_llvm
+sysroot=${ICUDA_SYSROOT:-}
+if [ -z "$sysroot" ]; then
+  if [ "$ICB_DRY" = 1 ]; then sysroot='<sdk.sh>'; else sysroot=$(bash "$ICB_DIR/sdk.sh"); fi
+fi
+icb_run "$ICB_LLVM/bin/clang++" "$std" "${ICUDA_HOST_OPT:--O2}" -DNDEBUG -isysroot "$sysroot" -x cuda --cuda-host-only \
+  "${off[@]}" "--cuda-path=$ICUDA_CUDA_HOME" -nocudalib -Wno-unknown-cuda-version \
+  "-ffile-prefix-map=$GMAC=ggml" "-ffile-prefix-map=$ICB_ROOT=icuda" \
+  -include "$ICUDA_COMPAT_H" "-I$ICUDA_CUDA_HOME/include/cccl" ${hostI[@]+"${hostI[@]}"} ${defs[@]+"${defs[@]}"} \
+  -Xclang -fcuda-include-gpubinary -Xclang "$fat" -c "$src" -o "$out"

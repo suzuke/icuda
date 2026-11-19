@@ -162,7 +162,9 @@ analyze:
 	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
 	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
 
+# build/ also holds the tracked CUDA build pipeline (build/*.sh, docs/build.md), so clean removes only what git
+# ignores there (with the default B, that includes the pipeline's own output, build/out)
 clean:
-	rm -rf $(B)
+	git ls-files -z --others --ignored --exclude-standard --directory -- $(B) | xargs -0 rm -rf --
 
 .PHONY: all test test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
