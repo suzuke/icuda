@@ -353,5 +353,26 @@ eval "$(grep '^NOSIG=' "$SCRIPT")"
 OUT=$("${NOSIG[@]}" sh -c 'kill -INT $$; kill -TERM $$; kill -HUP $$; echo survived' 2>&1)
 check '[ "$OUT" = survived ] && ! grep -Eq "SIG(INT|TERM|HUP)" "$HERE/bench/robench.c"' "a signal cannot cut the direct read short ($OUT)"
 
+echo "19: the detached child refusing before its run's traps (emulated: KC_DETACHED=1 KC_RUN_DIR): run.pid and DONE with the reason"
+mkdir -p "$D/early1" "$D/early2"
+env TMPDIR="$D/early/" KC_DETACHED=1 KC_RUN_DIR="$D/early1" KC_KILL_MIN_MS=abc bash "$SCRIPT" --owner-present --foreground >"$D/early1.out" 2>&1 & EP=$!
+wait $EP; rc=$?
+check '[ $rc = 1 ] && [ "$(cat "$D/early1/run.pid" 2>/dev/null)" = "$EP" ] && has "$D/early1/DONE" "exit=1" && has "$D/early1/DONE" "VERDICT: REFUSED (KILL_MIN must be a whole number (got .abc.))"' \
+  "a knob refused at the top: run.pid is the child's pid, DONE says exit 1 and why (rc $rc)"
+env -u ICUDAD_REAL_CARD_OK TMPDIR="$D/early/" KC_DETACHED=1 KC_RUN_DIR="$D/early2" ICUDA_BUILD="$B" KC_FAKE_CLIENT="$B/card_fakeclient" bash "$SCRIPT" --owner-present --foreground >"$D/early2.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && [ -s "$D/early2/run.pid" ] && has "$D/early2/DONE" "VERDICT: REFUSED (refusing: ICUDAD_REAL_CARD_OK=1"' "the opt-in missing in the child: DONE says so (rc $rc)"
+
+echo "20: the watch command: no run.pid ever, a dead pid without DONE, a pid that comes late and then DONE"
+eval "$(grep '^watch_cmd()' "$SCRIPT")"
+mkdir -p "$D/w1" "$D/w2" "$D/w3"
+( eval "$(watch_cmd "$D/w1" 2)" ) > "$D/w1.out" 2>&1
+check 'has "$D/w1.out" "NO RUN PID: the detached run wrote no run.pid in 2 s" && ! has "$D/w1.out" "RUN DIED"' "no run.pid: says so, not that the run died"
+sh -c 'exit 0' & DP=$!; wait $DP; echo $DP > "$D/w2/run.pid"
+( eval "$(watch_cmd "$D/w2" 2)" ) > "$D/w2.out" 2>&1
+check 'has "$D/w2.out" "THE RUN DIED WITHOUT DONE"' "a dead pid and no DONE: the run died"
+( sleep 1; sh -c 'echo $$ > "$1/run.pid"; sleep 2; printf "exit=0\nVERDICT: PASS (late)\n" > "$1/DONE"' sh "$D/w3" ) &
+( eval "$(watch_cmd "$D/w3" 10)" ) > "$D/w3.out" 2>&1
+check 'has "$D/w3.out" "VERDICT: PASS (late)" && ! has "$D/w3.out" "RUN DIED" && ! has "$D/w3.out" "NO RUN PID"' "a pid that appears late, then DONE: DONE is printed"
+
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]

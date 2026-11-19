@@ -105,6 +105,15 @@ die0() {
   [ "$DETACHED" != 1 ] && [ -n "$D" ] && [ -d "$D" ] && echo "$(date +%H:%M:%S) kill-client: REFUSED: $*" >> "$D/run.log"
   exit 1
 }
+# THE DETACHED CHILD, FROM ITS FIRST LINE: run.pid at once, and DONE at every exit (the reason in VERDICT_LINE), so the
+# watch command and the operator always have both. on_exit takes over below, once the run's own state exists. Nothing
+# has been started yet here, so an INT or TERM simply ends it (HUP is ignored from the launch).
+if [ "$DETACHED" = 1 ] && [ -n "${KC_RUN_DIR:-}" ] && [ -d "$KC_RUN_DIR" ]; then
+  echo $$ > "$KC_RUN_DIR/run.pid"
+  early_done() { local rc=$?; printf 'exit=%s\n%s\n' "$rc" "${VERDICT_LINE:-no verdict (see run.log)}" > "$KC_RUN_DIR/DONE"; sync; exit $rc; }
+  trap early_done EXIT
+  trap 'VERDICT_LINE="VERDICT: FAIL (STOPPED: interrupted before anything was started)"; exit 130' INT TERM
+fi
 [ -n "${TMPDIR:-}" ] || die0 "TMPDIR is not set: the server's socket is \${TMPDIR}tinygpu.sock"
 SOCK=${TMPDIR%/}/tinygpu.sock
 
@@ -212,7 +221,8 @@ build_cmds
 FAULT_RE='DART exception|_dartErrorHandler|InvalidPTE|PTE invalid|Read Response'
 faults() { grep -E 'kernel\[0\]' "$1" 2>/dev/null | grep -E -- "$FAULT_RE"; }
 q() { local s= a; for a in "$@"; do s="$s $(printf '%q' "$a")"; done; printf '%s' "${s# }"; }
-watch_cmd() { printf 'D=%s; while [ ! -f "$D/DONE" ] && kill -0 "$(cat "$D/run.pid" 2>/dev/null)" 2>/dev/null; do sleep 5; done; sleep 1; if [ -f "$D/DONE" ]; then cat "$D/DONE"; else echo "THE RUN DIED WITHOUT DONE: read run.log, the operator steps in the runbook apply"; fi; tail -n 80 "$D/run.log"' "$(printf '%q' "$1")"; }
+# the watch command for a run directory: waits (at most $2 s, default 120) for run.pid, then for DONE or the pid's end
+watch_cmd() { printf 'D=%s; i=0; while [ ! -s "$D/run.pid" ] && [ ! -f "$D/DONE" ] && [ $i -lt %s ]; do sleep 1; i=$((i + 1)); done; if [ ! -s "$D/run.pid" ] && [ ! -f "$D/DONE" ]; then echo "NO RUN PID: the detached run wrote no run.pid in %s s; it may never have started, or may still be starting: pgrep -fl kill-client.sh; do not launch again before you know"; else while [ ! -f "$D/DONE" ] && kill -0 "$(cat "$D/run.pid" 2>/dev/null)" 2>/dev/null; do sleep 5; done; sleep 1; if [ -f "$D/DONE" ]; then cat "$D/DONE"; else echo "THE RUN DIED WITHOUT DONE: read run.log; the runbook section for this line applies"; fi; fi; tail -n 80 "$D/run.log" 2>/dev/null' "$(printf '%q' "$1")" "${2:-120}" "${2:-120}"; }
 
 # ---------------------------------------------------------------- --dry-run: the plan, nothing run
 if [ "$DRY" = 1 ]; then
