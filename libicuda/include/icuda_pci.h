@@ -8,13 +8,17 @@
 //   - Every op is bounds-checked before anything is sent, with overflow-safe arithmetic.
 //   - Every blocking op has a deadline (the device's timeout_ms, plus time per MB for bulk transfers).
 //   - LOST is latched and sticky, with its first cause: a timeout, a broken or out-of-contract stream, a peer that
-//     went away, and also a driver bug caught here (an access outside its window, a misaligned device access,
-//     concurrent use of the transport). Once latched, every op fails at once and touches nothing. The latch is how a
+//     went away, and also a driver bug caught here (an access outside its window, a misaligned device access, a
+//     stale token, a signal handler re-entering the transport). Once latched, every op fails at once and touches nothing. The latch is how a
 //     call site that ignores a status (the ~270 register accessors of libtinynv) still cannot carry on unnoticed.
+//   - The transport is thread-safe: a session's ops are serialised by its own lock, held by each op for its own
+//     duration only, which the op's deadline bounds. So the driver must not hold a lock of its own while it waits on
+//     the card to finish something (a fence, a semaphore); transport calls themselves are bounded.
 //   - A session never survives fork. A forked child's ops fail with ICD_EFORK without touching anything; the child's
 //     copy of the session descriptor is closed in the child at fork (pthread_atfork), and its exit runs no teardown.
 //   - The transport is never used from a signal handler. The crash path (icd_crash_install) only marks the process
-//     crashed and exits; the session's owner outside the process (icudad) clears bus mastering when the session ends.
+//     crashed (which also stops any send in flight on another thread before its next send(2), so no new message
+//     header leaves) and exits; the session's owner outside the process (icudad) clears bus mastering when the session ends.
 //   - Recovery (rescue, watchdog) is NOT a device op: it belongs to the session's owner (icudad for TinyGPU).
 #ifndef ICUDA_PCI_H
 #define ICUDA_PCI_H
@@ -39,8 +43,9 @@ enum {
                      // it is a driver bug and also latches ICD_ST_MISUSE; on setup (open, bar_open, dma_alloc) it does not
   ICD_EFORK = -3,    // this process is a forked child of the session's opener: nothing touched, nothing latched
   ICD_EFULL = -4,    // a fixed limit (DMA buffers per session, split reads in flight): nothing sent, nothing latched
-  ICD_EBUSY = -5,    // another thread (or a handler) was inside the transport: nothing sent by this call; latches
-                     // ICD_ST_MISUSE, because the driver serialises its calls and a dropped write must not go unseen
+  ICD_EBUSY = -5,    // a signal handler re-entered the transport on the thread inside it (other threads wait for the
+                     // session lock instead): nothing sent by this call; latches ICD_ST_MISUSE, a dropped write must
+                     // not go unseen
 };
 // icd_quiesce's result
 enum { ICD_BM_OFF = 0,       // PCI_COMMAND read back with bus mastering clear
@@ -252,8 +257,9 @@ int icd_rd_take(icd_bar_t *b, icd_tok_t *t, void *dst, uint32_t len);
 int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg);
 // The crash path: for each of SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP, SIGINT, SIGTERM, SIGHUP and SIGQUIT
 // whose disposition is SIG_DFL (an inherited SIG_IGN and a host's handler are left alone, audit M6), a handler that
-// marks the process crashed, writes one preformatted line to fd 2 if it can within 100 ms, and _exits with 128 + the
-// signal. It never touches a session: the owner outside (icudad) sees the session end and clears bus mastering.
+// marks the process crashed, writes one preformatted line to fd 2 only if fd 2 can take it at once (no waiting), and
+// _exits with 128 + the signal. The mark is TinyGPU's stop flag (tg_conn_set_stop): a write running on another thread
+// sends nothing more after its current send(2), so no new message header reaches the session. It never touches a session: the owner outside (icudad) sees the session end and clears bus mastering.
 // All signals are blocked while it runs; it runs on an alternate stack on the installing thread. libicuda/src/
 // crash_handler.c holds the handler alone, and test/handler_reach.sh checks every function it can reach.
 int icd_crash_install(void);

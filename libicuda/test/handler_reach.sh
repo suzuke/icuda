@@ -9,6 +9,7 @@
 #      whole unit holds only the handler's needs.
 # usage: handler_reach.sh [--tu] SOURCE ROOT [CFLAGS...]
 #   default: --tu libicuda/src/crash_handler.c icd_crash_handler
+#   4. every write(2) in the unit has the constant 2 as its descriptor (the LLVM IR at -O1).
 # Exit 0 when every check passes. Run on macuda's tinynv.c with ROOT quiesce_and_continue, it fails (the red run).
 set -u
 ALLOW="write poll _exit"
@@ -57,6 +58,19 @@ for f in $reach; do
     echo "  $f makes an indirect call or jump: the call graph cannot see where it goes"; fail=1
   fi
 done
+
+# every write(2) reachable in the unit writes to fd 2 and nothing else: in the LLVM IR at -O1, where the descriptor is
+# a constant when it is one, each call of @write must pass i32 2 as its first argument (a variable or another
+# number, write(3, ...) or write(fd, ...), fails). The unit is the handler's alone (check 3 below), so its calls are
+# the handler's.
+clang "${cflags[@]}" -O1 -S -emit-llvm -o "$work/o1.ll" "$src" 2>"$work/errll" || { echo "handler_reach: cannot emit IR for $src"; cat "$work/errll"; exit 2; }
+# (on Darwin the callee is @"\01_write", the C name behind an asm label; elsewhere @write)
+wcall='call [^@]*@("\\01_)?write"?\('
+nwrite=$(grep -cE "$wcall" "$work/o1.ll")
+bad=$(grep -E "$wcall" "$work/o1.ll" | grep -vE '@("\\01_)?write"?\(i32( noundef)? 2,')
+echo "handler_reach: $nwrite call(s) of write in the IR, every one to fd 2 unless listed below"
+if [ "$nwrite" = 0 ] && grep -qx write <<<"$reach"; then echo "  the call graph reaches write but no call of it was found in the IR: the pattern is stale"; fail=1; fi
+if [ -n "$bad" ]; then echo "$bad" | sed 's/^/  NOT fd 2: /'; fail=1; fi
 
 if [ $tu = 1 ]; then
   clang "${cflags[@]}" -O2 -c "$src" -o "$work/o2.o" 2>"$work/err2" || { echo "handler_reach: cannot compile $src at -O2"; cat "$work/err2"; exit 2; }

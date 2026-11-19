@@ -7,7 +7,8 @@
 //   - pending split reads drained in order before a call (tg_conn's owed queue, by token).
 // What changed (audit C1, H1, H2, H4, M3, M4, M5, L1, L2): every wait has a deadline; every reply is checked against
 // server.c's framing (tg_resp_check), a DMA reply's size and descriptor included; MMIO_WRITE and MMIO_READ are chunked
-// under server.c's 64 MB buffer; a second entrant (another thread, a handler) touches nothing (TG_E_BUSY); a status-1
+// under server.c's 64 MB buffer; callers on several threads are serialised by the session lock, one op at a time (a
+// signal handler re-entering on the thread inside an op touches nothing: MISUSE); a status-1
 // reply reaches the caller (ICD_REFUSED) on every op. Gone: transport_dead (now icd_state), rescue and the watchdog
 // (recovery belongs to the session's owner, icudad), the rpc statistics (TINYNV_RPC_STATS: not ported yet).
 // On a latch the session is shut down at once (design.zh-TW.md, decided 2: "逾時就標記遺失、斷線，由 icudad 收尾"), so
@@ -34,6 +35,7 @@ typedef struct {
   int fd, slot;
   uint32_t ndma;
   struct { void *va; size_t size; } dma[TG_MAX_SYSMEM];
+  icd_lock_t lock;  // every op holds it for its own duration (the transport serialises its callers)
   tg_conn_t conn;   // large (the owed queue): the struct is on the heap
 } tgb_t;
 
@@ -53,7 +55,8 @@ static int rc_of(tgb_t *t, int rc, const char *what) {
     return ICD_ELOST;
   }
   case TG_E_BUSY:
-    icd_latch(&t->dev, ICD_ST_MISUSE, "tinygpu: %s: another thread or a signal handler was inside the transport", what);
+    // behind the session lock this is never another thread: only the stop flag's latch path or a bug gets here
+    icd_latch(&t->dev, ICD_ST_MISUSE, "tinygpu: %s: the engine found another caller inside the transport", what);
     return ICD_EBUSY;
   case TG_E_FULL: return icd_fail(ICD_EFULL, "tinygpu: %s: too many replies owed or split reads untaken", what);
   default:
@@ -81,34 +84,34 @@ static int call(tgb_t *t, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1, u
   return rc_of(t, rc, what);
 }
 
-static int tgb_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
+static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   tg_resp_t r;
   int rc = call(d->ctx, CMD_CFG_READ, 0, off, size, 0, &r, NULL, "config read");
   if (rc == ICD_OK) *v = (uint32_t)r.resp0;   // tg_resp_check: it fits the size read
   return rc;
 }
-static int tgb_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
+static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
   tg_resp_t r;
   return call(d->ctx, CMD_CFG_WRITE, 0, off, size, v, &r, NULL, "config write");
 }
-static int tgb_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
+static int u_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   tg_resp_t r;
   int rc = call(d->ctx, CMD_MAP_BAR, (uint32_t)bar, 0, 0, 0, &r, NULL, "bar query");
   if (rc == ICD_OK) { *base = r.resp0; *size = r.resp1; }   // resp0: the server's own mapping address, not a bus address
   return rc;
 }
 
-static int tgb_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+static int u_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
   tgb_t *t = b->dev->ctx;
   OWN_OR_EFORK(t);
   return rc_of(t, tg_mmio_read(&t->conn, (uint32_t)b->index, b->base + off, dst, n, deadline(t, n)), "MMIO read");
 }
-static int tgb_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
+static int u_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   tgb_t *t = b->dev->ctx;
   OWN_OR_EFORK(t);
   return rc_of(t, tg_mmio_write(&t->conn, (uint32_t)b->index, b->base + off, src, n, NULL, deadline(t, n)), "MMIO write");
 }
-static int tgb_issue(const icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *tok) {
+static int u_issue(const icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *tok) {
   tgb_t *t = b->dev->ctx;
   OWN_OR_EFORK(t);
   tg_tok_t k = {0};
@@ -116,11 +119,19 @@ static int tgb_issue(const icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *
   tok->seq = k.seq;
   return rc;
 }
-static int tgb_take(const icd_bar_t *b, icd_tok_t *tok, void *dst, uint32_t len) {
+static int u_take(const icd_bar_t *b, icd_tok_t *tok, void *dst, uint32_t len) {
   tgb_t *t = b->dev->ctx;
   OWN_OR_EFORK(t);
   return rc_of(t, tg_read_take(&t->conn, (tg_tok_t){.seq = tok->seq}, dst, len, deadline(t, 0)), "split read take");
 }
+// The locked entry points. The pid check comes before the lock: a child that skipped the atfork handlers may hold a
+// copy of a lock some other thread of the parent held at fork, and must not wait on it.
+#define LOCKED(t, what, body) do { OWN_OR_EFORK(t); if (!icd_lock(&(t)->lock)) return icd_reentered(&(t)->dev, "tinygpu: " what); \
+                                   int rc_ = (body); icd_unlock(&(t)->lock); return rc_; } while (0)
+static int tgb_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) { tgb_t *t = b->dev->ctx; LOCKED(t, "MMIO read", u_rd(b, off, dst, n)); }
+static int tgb_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) { tgb_t *t = b->dev->ctx; LOCKED(t, "MMIO write", u_wr(b, off, src, n)); }
+static int tgb_issue(const icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *tok) { tgb_t *t = b->dev->ctx; LOCKED(t, "split read", u_issue(b, off, len, tok)); }
+static int tgb_take(const icd_bar_t *b, icd_tok_t *tok, void *dst, uint32_t len) { tgb_t *t = b->dev->ctx; LOCKED(t, "split read take", u_take(b, tok, dst, len)); }
 static const struct icd_bar_ops tgb_bar_ops = {tgb_rd, tgb_wr, tgb_issue, tgb_take};
 
 static int tgb_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_bar_t *out) {
@@ -135,7 +146,7 @@ static int tgb_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_
 // resp1 an index under MAX_SYSMEM, exactly one descriptor on status 0 and none otherwise, MSG_CTRUNC, close-on-exec.
 // Here: the descriptor really holds that many bytes, the page list the dext leaves at the head of the mapping is
 // walked with bounds (at most 32 segments, inside the mapping, page-aligned, no wrap), and every allocation is checked.
-static int tgb_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
+static int u_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
   tgb_t *t = d->ctx;
   OWN_OR_EFORK(t);
   if (t->ndma >= TG_MAX_SYSMEM) return icd_fail(ICD_EFULL, "tinygpu: the server allows %d DMA buffers per session", TG_MAX_SYSMEM);
@@ -192,17 +203,23 @@ static void tgb_dma_free(icd_dev_t *d, icd_dma_t *dma) {
   dma->npages = 0;
 }
 
-static int tgb_fence(icd_dev_t *d) {
+static int u_fence(icd_dev_t *d) {
   // server.c executes in arrival order, so any round trip lands every write posted before it; this one reads the
   // vendor id and changes nothing
   uint32_t v;
-  return tgb_cfg_rd(d, 0, 2, &v);
+  return u_cfg_rd(d, 0, 2, &v);
 }
-static int tgb_quiesce(icd_dev_t *d) { return icd_quiesce_cfg(d); }
-static int tgb_reset(icd_dev_t *d) {
+static int tgb_quiesce(icd_dev_t *d) { return icd_quiesce_cfg(d); }   // its config ops lock, one at a time
+static int u_reset(icd_dev_t *d) {
   tg_resp_t r;
   return call(d->ctx, CMD_RESET, 0, 0, 0, 0, &r, NULL, "reset");
 }
+static int tgb_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) { tgb_t *t = d->ctx; LOCKED(t, "config read", u_cfg_rd(d, off, size, v)); }
+static int tgb_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) { tgb_t *t = d->ctx; LOCKED(t, "config write", u_cfg_wr(d, off, size, v)); }
+static int tgb_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) { tgb_t *t = d->ctx; LOCKED(t, "bar query", u_bar_info(d, bar, base, size)); }
+static int tgb_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) { tgb_t *t = d->ctx; LOCKED(t, "DMA allocation", u_dma_alloc(d, size, out)); }
+static int tgb_fence(icd_dev_t *d) { tgb_t *t = d->ctx; LOCKED(t, "fence", u_fence(d)); }
+static int tgb_reset(icd_dev_t *d) { tgb_t *t = d->ctx; LOCKED(t, "reset", u_reset(d)); }
 static void tgb_on_lost(icd_dev_t *d) {
   tgb_t *t = d->ctx;
   shutdown(t->fd, SHUT_RDWR);   // the session ends for its owner now; the descriptor itself stays until close
@@ -214,6 +231,7 @@ static void tgb_close(icd_dev_t *d) {
   if (!icd_foreign(d)) {
     icd_session_fd_del(t->slot);
     close(t->fd);
+    icd_lock_fini(&t->lock);   // not in a child: a copy some other thread held at fork is never destroyed there
   }
   free(t);
 }
@@ -295,6 +313,9 @@ int icd_open_tinygpu(const char *path, icd_dev_t **out) {
   }
   t->fd = fd;
   tg_conn_init(&t->conn, fd);
+  // once the crash handler has run (on any thread) no new send starts: no header, no further piece of a payload
+  tg_conn_set_stop(&t->conn, &icd_crashed);
+  icd_lock_init(&t->lock);
   *out = &t->dev;
   return ICD_OK;
 }

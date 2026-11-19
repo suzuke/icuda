@@ -162,7 +162,7 @@ static int start_open(const char *const env[]) {
 
 // ================= the peer: a stand-in server inside this test, every byte counted =================
 enum { P_NORMAL, P_HOLD_READ, P_HOLD_CFG, P_SLOW_WRITE, P_CFGW_ERR, P_DELAY_CFG, P_ABSENT, P_WINDOW, P_CARD, P_SEGS33, P_UNTERM,
-       P_UNALIGNED };
+       P_UNALIGNED, P_GO };
 typedef struct {
   char path[300];
   int lis, fd, mode;
@@ -171,7 +171,9 @@ typedef struct {
   int sig;
   pthread_t th;
   _Atomic uint64_t rx, rx_mark, pay_ok, pay_bad, t_eof, t_mark;
-  _Atomic int marked, eof, nreq, ncfgw;
+  _Atomic int marked, eof, nreq, ncfgw, nreq_mark;
+  _Atomic uint64_t pay_total;   // P_GO: payload bytes read, counted in bulk
+  int go_fd;                    // P_GO: the write end of the client's go pipe
   _Atomic uint32_t pcicmd;
 } peer_t;
 static peer_t PEER;
@@ -245,7 +247,7 @@ static void *peer_main(void *a) {
     atomic_fetch_add(&PEER.nreq, 1);
     uint32_t cmd = atomic_load(&PEER.pcicmd);
     switch (q.cmd) {
-    case CMD_MAP_BAR: q.bar < 2 ? preply(0, 0x100000000ull * (q.bar + 1), q.bar ? 64u << 20 : 16u << 20) : preply(1, 0, 0); break;
+    case CMD_MAP_BAR: q.bar < 2 ? preply(0, 0x100000000ull * (q.bar + 1), q.bar ? 512u << 20 : 16u << 20) : preply(1, 0, 0); break;
     case CMD_CFG_READ: {
       if (PEER.mode == P_HOLD_CFG && !atomic_load(&PEER.marked) && q.arg0 == 0x40) { peer_trigger(); hold = 1; break; }
       if (PEER.mode == P_DELAY_CFG) sleep_ms((int)PEER.arg);
@@ -269,6 +271,24 @@ static void *peer_main(void *a) {
       tg_send_all(PEER.fd, buf, q.arg1);
       break;
     case CMD_MMIO_WRITE:
+      if (PEER.mode == P_GO) {   // full speed; at arg payload bytes, tell the client to raise its signal
+        for (uint64_t got = 0; got < q.arg1;) {
+          size_t k = q.arg1 - got < sizeof(buf) ? (size_t)(q.arg1 - got) : sizeof(buf);
+          size_t r = prd(buf, k);
+          uint64_t tot = atomic_fetch_add(&PEER.pay_total, r) + r;
+          if (!atomic_load(&PEER.marked) && tot >= (uint64_t)PEER.arg) {
+            atomic_store(&PEER.nreq_mark, atomic_load(&PEER.nreq));
+            peer_trigger();
+            (void)!write(PEER.go_fd, "g", 1);
+            // read nothing for 30 ms: the writer fills the socket and waits, so the signal is delivered (microseconds)
+            // before it could reach the next header; then read on (well inside the 100 ms an old handler waited)
+            sleep_ms(30);
+          }
+          if (r < k) goto out;
+          got += k;
+        }
+        break;
+      }
       for (uint64_t got = 0; got < q.arg1;) {
         size_t k = q.arg1 - got < 65536 ? (size_t)(q.arg1 - got) : 65536;
         size_t r = prd(buf, k);
@@ -300,6 +320,7 @@ static int peer_start(int mode, long arg) {
   snprintf(PEER.path, sizeof(PEER.path), "%s/p%d.sock", g_dir, (int)getpid());
   PEER.lis = tg_listen(PEER.path, 1);
   if (PEER.lis < 0 || pthread_create(&PEER.th, NULL, peer_main, NULL)) { CHECK(0, "the peer started"); return -1; }
+  pthread_detach(PEER.th);   // it ends with the session, or with the case's process
   return 0;
 }
 static int peer_wait_eof(int ms) { for (int i = 0; i < ms && !atomic_load(&PEER.eof); i += 5) sleep_ms(5); return atomic_load(&PEER.eof); }
@@ -632,6 +653,109 @@ static void c_sig_mid_payload(void) {
   CHECK(nreq == 2 && rx == 2 * sizeof(tg_req_t) + pay, "nothing reached the session but the two headers and the payload (%d headers, %llu bytes beside the payload)",
         nreq, (unsigned long long)(rx - pay));
 }
+// The crash path stops a write running on ANOTHER thread (the verifier's repro): a 448 MB write, seven 64 MB messages,
+// is under way on the main thread when the signal arrives on a different thread. From then on no new message header
+// may reach the session: the chunk being sent may finish or be cut (icudad forwards only whole messages). stderr is a
+// full pipe, so a handler that waited on it would let the write run on. The peer reads at full speed and, 72 MB in
+// (mid second message), tells the client through a pipe to raise the signal, then reads nothing for 30 ms:
+//   other    pthread_kill on an idle thread; the writer does not block SIGTERM
+//   blocked  the writer blocks SIGTERM; kill() to the process, which only the idle thread can take
+static int g_gopipe[2] = {-1, -1}, g_wvariant;
+static pthread_t g_idle_th;
+static void full_stderr(void) {
+  int p[2];
+  if (pipe(p)) _exit(89);
+  fcntl(p[1], F_SETFL, O_NONBLOCK);
+  char junk[4096];
+  memset(junk, 'j', sizeof(junk));
+  while (write(p[1], junk, sizeof(junk)) > 0) {}
+  fcntl(p[1], F_SETFL, 0);   // blocking again, and full; the read end stays open, so it is full, not broken
+  dup2(p[1], 2);
+}
+static void *idle_main(void *a) { (void)a; for (;;) pause(); return NULL; }
+static void *killer_main(void *a) {
+  (void)a;
+  char b;
+  while (read(g_gopipe[0], &b, 1) < 0 && errno == EINTR) {}
+  if (g_wvariant == 0) pthread_kill(g_idle_th, SIGTERM);
+  else kill(getpid(), SIGTERM);
+  for (;;) pause();
+  return NULL;
+}
+#define WRITER_TOTAL (448ull << 20)
+static void cl_writer_sig(void) {
+  full_stderr();
+  C->crash_install();
+  if (C->open(PEER.path) || C->win(1, 1, 0, 0)) _exit(90);
+  uint8_t *src = calloc(1, WRITER_TOTAL);
+  if (!src) _exit(91);
+  sigset_t term;
+  sigemptyset(&term);
+  sigaddset(&term, SIGTERM);
+  pthread_t k;
+  pthread_create(&g_idle_th, NULL, idle_main, NULL);   // SIGTERM open: the only thread that may take it
+  pthread_sigmask(SIG_BLOCK, &term, NULL);
+  pthread_create(&k, NULL, killer_main, NULL);         // inherits the block
+  if (g_wvariant == 0) pthread_sigmask(SIG_UNBLOCK, &term, NULL);
+  C->wr(1, 0, src, WRITER_TOTAL);
+  _exit(92);   // never: the signal ends the process inside the write
+}
+static void writer_sig(int variant) {
+  if (pipe(g_gopipe)) { CHECK(0, "pipe"); return; }
+  if (peer_start(P_GO, 72 << 20)) return;
+  PEER.go_fd = g_gopipe[1];
+  g_wvariant = variant;
+  cl_log(variant ? "wsb" : "wso");
+  result_t r;
+  int st = run_client(cl_writer_sig, g_clog, 8000, &r);
+  CHECK(exited(st, 128 + SIGTERM), "the client ended by the handler's _exit(143) (status %#x)", st);
+  peer_wait_eof(2000);
+  int before = atomic_load(&PEER.nreq_mark), after = atomic_load(&PEER.nreq);
+  uint64_t pay = atomic_load(&PEER.pay_total);
+  printf("  %llu of %llu MB arrived; %d headers at the signal, %d at the end\n", (unsigned long long)(pay >> 20),
+         (unsigned long long)(WRITER_TOTAL >> 20), before, after);
+  CHECK(atomic_load(&PEER.marked), "the signal was raised mid-write (%llu MB in)", (unsigned long long)(pay >> 20));
+  CHECK(after == before, "no new message header reached the session after the signal (%d headers at the signal, %d at the end)", before, after);
+  CHECK(pay < WRITER_TOTAL, "and the write did not run to its end (%llu of %llu MB arrived)", (unsigned long long)(pay >> 20),
+        (unsigned long long)(WRITER_TOTAL >> 20));
+}
+static void c_sig_writer_other(void) { writer_sig(0); }
+static void c_sig_writer_blocked(void) { writer_sig(1); }
+
+// The transport serialises its callers: eight threads at once, each its own places in BAR0 and BAR1, config reads,
+// split reads and DMA buffers. Nothing latches and every value comes back as written.
+#define NTHR 8
+static _Atomic int g_bad, g_done;
+static void *mixed_main(void *a) {
+  int id = (int)(intptr_t)a;
+  uint8_t blk[256], back[256];
+  for (int i = 0; i < 200; i++) {
+    uint32_t v = 0;
+    if (C->cfg_rd(0, 2, &v) || v != 0x10de) atomic_fetch_add(&g_bad, 1);
+    for (int k = 0; k < 256; k++) blk[k] = (uint8_t)(id * 31 + i * 7 + k);
+    uint64_t at = (uint64_t)id * 0x10000 + (uint64_t)(i % 16) * 256;
+    C->wr(1, at, blk, sizeof(blk));
+    memset(back, 0, sizeof(back));
+    if (C->rd(1, at, back, sizeof(back)) || memcmp(blk, back, sizeof(back))) atomic_fetch_add(&g_bad, 1);
+    uint32_t w = 0xa5000000u | (uint32_t)(id << 16) | (uint32_t)i, t = 0;
+    C->wr(0, (uint64_t)id * 0x1000, &w, 4);
+    C->issue(0, (uint64_t)id * 0x1000, id);
+    if (C->take(0, id, &t) || t != w) atomic_fetch_add(&g_bad, 1);
+    if (i % 50 == 0) { size_t got = 0, np = 0; if (C->dma(4096 * (1 + id % 3), &got, &np)) atomic_fetch_add(&g_bad, 1); }
+  }
+  atomic_fetch_add(&g_done, 1);
+  return NULL;
+}
+static void c_threads(void) {
+  if (start_open(NULL)) return;
+  CHECK(C->win(0, 0, 0, 0) == 0 && C->win(1, 1, 0, 0) == 0, "BAR0 and BAR1");
+  pthread_t th[NTHR];
+  for (int i = 0; i < NTHR; i++) pthread_create(&th[i], NULL, mixed_main, (void *)(intptr_t)i);
+  for (int i = 0; i < NTHR; i++) pthread_join(th[i], NULL);
+  CHECK(atomic_load(&g_done) == NTHR && atomic_load(&g_bad) == 0, "%d threads x 200 mixed calls: %d wrong or failed", NTHR, atomic_load(&g_bad));
+  CHECK(!C->lost(), "and nothing latched");
+}
+
 // gap 3 teardown_vs_thread: atexit runs while another thread waits in a call. The teardown sends nothing.
 static void *cl_waiter(void *a) { (void)a; uint32_t v; C->cfg_rd(0x40, 4, &v); return NULL; }
 static void cl_teardown_thread(void) {
@@ -985,6 +1109,54 @@ static void c_null_rules(void) {
   CHECK(icd_wr32(&b0, 0, 1) == ICD_OK, "and the parent's still works");
   icd_close(d);
 }
+// the null device's ops through RPC windows, eight threads at once: serialised, nothing latches, every count right
+static icd_dev_t *g_nd;
+static void *null_main(void *a) {
+  int id = (int)(intptr_t)a;
+  icd_bar_t b1;
+  if (icd_bar_open(g_nd, 1, (uint64_t)id << 20, 1 << 20, &b1)) { atomic_fetch_add(&g_bad, 1); return NULL; }
+  for (int i = 0; i < 500; i++) {
+    uint32_t v = 0, w = (uint32_t)(id << 24 | i), back = 0;
+    if (icd_cfg_rd(g_nd, 0, 2, &v) || v != 0x10de) atomic_fetch_add(&g_bad, 1);
+    if (icd_wr32(&b1, (uint64_t)(i % 64) * 4, w) || icd_rd32(&b1, (uint64_t)(i % 64) * 4, &back) || back != w) atomic_fetch_add(&g_bad, 1);
+    if (icd_fence(g_nd)) atomic_fetch_add(&g_bad, 1);
+    if (i % 100 == 0) { icd_dma_t m; if (icd_dma_alloc(g_nd, 8192, &m)) atomic_fetch_add(&g_bad, 1); else icd_dma_free(g_nd, &m); }
+  }
+  return NULL;
+}
+static void c_null_threads(void) {
+  CHECK(icd_open_null(ICD_NULL_RPC, &g_nd) == ICD_OK, "the null device, RPC windows");
+  pthread_t th[NTHR];
+  for (int i = 0; i < NTHR; i++) pthread_create(&th[i], NULL, null_main, (void *)(intptr_t)i);
+  for (int i = 0; i < NTHR; i++) pthread_join(th[i], NULL);
+  unsigned long fences = 0;
+  icd_null_counts(g_nd, NULL, &fences);
+  CHECK(atomic_load(&g_bad) == 0 && icd_state(g_nd, NULL, 0) == ICD_ST_OK, "%d threads x 500 calls: %d wrong, state %d", NTHR,
+        atomic_load(&g_bad), icd_state(g_nd, NULL, 0));
+  CHECK(fences == NTHR * 500ul, "every fence counted (%lu)", fences);
+  icd_close(g_nd);
+}
+// a signal handler that re-enters the transport on the thread inside it: refused (MISUSE), never a deadlock
+static volatile sig_atomic_t g_reent_rc = 99;
+static void reent_handler(int s) { (void)s; uint32_t v; g_reent_rc = icd_cfg_rd(D, 0, 2, &v); }
+static void *usr1_later(void *a) { (void)a; sleep_ms(100); pthread_kill(g_main, SIGUSR1); return NULL; }
+static void c_reenter(void) {
+  if (peer_start(P_DELAY_CFG, 300)) return;
+  if (icd_open_tinygpu(PEER.path, &D)) { CHECK(0, "open"); return; }
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = reent_handler;
+  sigaction(SIGUSR1, &sa, NULL);
+  g_main = pthread_self();
+  pthread_t t;
+  pthread_create(&t, NULL, usr1_later, NULL);
+  uint32_t v;
+  uint64_t t0 = now_ns();
+  icd_cfg_rd(D, 0, 2, &v);   // the handler lands inside this, re-enters, and is refused
+  pthread_join(t, NULL);
+  CHECK(g_reent_rc == ICD_EBUSY && ms_since(t0) < 2000, "the re-entering call is refused at once (rc %d)", (int)g_reent_rc);
+  CHECK(icd_state(D, NULL, 0) == ICD_ST_MISUSE, "and latches MISUSE: the transport is not async-signal-safe");
+}
 // TinyGPU quiesce on a healthy session; a reset; ops after the server goes
 static void c_quiesce_ok(void) {
   if (start_open((const char *[]){"MOCK_TG_PCI_COMMAND=0x0406", NULL})) return;
@@ -1019,7 +1191,7 @@ static void c_fork_pid(void) {
   D->owner = real;
   CHECK(icd_state(D, NULL, 0) == ICD_ST_OK && icd_cfg_rd(D, 0, 2, &v) == ICD_OK && v == 0x10de, "the opener's session goes on");
 }
-// two threads: one inside a call; the other's call is refused with nothing sent, and latches (EBUSY)
+// two threads: the second waits for the first's call (the session lock), bounded by the first's deadline
 static void c_busy(void) {
   if (peer_start(P_HOLD_CFG, 0)) return;
   if (icd_open_tinygpu(PEER.path, &D)) { CHECK(0, "open"); return; }
@@ -1028,8 +1200,12 @@ static void c_busy(void) {
   pthread_create(&t, NULL, cl_waiter, NULL);
   for (int i = 0; i < 200 && !atomic_load(&PEER.marked); i++) sleep_ms(5);
   uint32_t v;
-  CHECK(icd_cfg_rd(D, 0, 2, &v) == ICD_EBUSY, "a second thread's call is refused while the first waits");
-  CHECK(icd_state(D, NULL, 0) == ICD_ST_MISUSE && peer_after() == 0, "it latched and sent nothing");
+  uint64_t t0 = now_ns();
+  int rc = icd_cfg_rd(D, 0, 2, &v);   // waits behind the held call, which then misses its deadline
+  uint64_t el = ms_since(t0);
+  CHECK(rc == ICD_ELOST && el >= 1000 && el < 3000, "a second thread waits behind the first, as long as the first's deadline (%llu ms, rc %d)",
+        (unsigned long long)el, rc);
+  CHECK(icd_state(D, NULL, 0) == ICD_ST_LOST && peer_after() == 0, "the first's loss is what latched; the second sent nothing");
   pthread_join(t, NULL);
 }
 // the lost classification (lost.c), the three kinds, and L4: a lost window has bus mastering cleared at the latch
@@ -1106,6 +1282,9 @@ static const tcase_t CASES[] = {
   {"sig_rt_thread", c_sig_rt_thread, RED, "gap 1, shape 3: the crash on another thread", 0},
   {"sig_rt_nostdio", c_sig_rt_nostdio, RED, "gap 1 with stdio closed", 0},
   {"sig_mid_payload", c_sig_mid_payload, RED, "gap 2: the handler's header lands in the payload", 15000},
+  {"sig_writer_other", c_sig_writer_other, RED, "the handler on another thread: macuda's quiesces on the session and hangs", 20000},
+  {"sig_writer_blocked", c_sig_writer_blocked, RED, "the same, the writer blocking SIGTERM", 20000},
+  {"threads", c_threads, RED, "eight threads at once: macuda has no exclusion", 20000},
   {"teardown_thread", c_teardown_thread, RED, "gap 3: atexit beside a call in flight", 0},
   {"fork_child", c_fork_child, RED, "gap 12: the child's teardown runs on the parent's session", 0},
   {"broken_stderr", c_broken_stderr, RED, "gap 13: tg_lose's fprintf raises SIGPIPE", 0},
@@ -1119,7 +1298,9 @@ static const tcase_t CASES[] = {
   {"null_rules", N(c_null_rules), NEWONLY, "bounds, alignment, config, tokens, quiesce, fork on the mapped path", 0},
   {"quiesce_ok", N(c_quiesce_ok), NEWONLY, "quiesce, reset, fence; the server gone", 0},
   {"fork_pid", N(c_fork_pid), NEWONLY, "gap 12: the pid check, without the atfork handler", 0},
-  {"busy", N(c_busy), NEWONLY, "a second thread inside the transport", 0},
+  {"null_threads", N(c_null_threads), NEWONLY, "the null device's ops from eight threads", 0},
+  {"reenter", N(c_reenter), NEWONLY, "a handler re-entering on the thread inside the transport", 0},
+  {"waits_behind", N(c_busy), NEWONLY, "a second thread waits behind a held call, bounded by its deadline", 0},
   {"lost_window", N(c_lost_window), NEWONLY, "lost.c: window, and L4", 0},
   {"lost_card", N(c_lost_card), NEWONLY, "lost.c: card", 0},
   {"lost_transport", N(c_lost_transport), NEWONLY, "lost.c: transport", 0},

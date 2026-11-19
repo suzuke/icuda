@@ -17,6 +17,7 @@ typedef struct {
   uint8_t *bar[2];
   uint64_t next_iova;
   unsigned long resets, fences;
+  icd_lock_t lock;   // the ops (not the mapped pointers: those are memory, as a card's BAR is) one at a time
 } nul_t;
 
 static void cfg_defaults(nul_t *n) {
@@ -26,13 +27,13 @@ static void cfg_defaults(nul_t *n) {
   memcpy(n->cfg, &id, 4);
   memcpy(n->cfg + ICD_PCI_COMMAND, &cmd, 2);
 }
-static int nul_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
+static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   nul_t *n = d->ctx;
   *v = 0;
   memcpy(v, n->cfg + off, size);   // little endian, as config space is
   return ICD_OK;
 }
-static int nul_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
+static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
   nul_t *n = d->ctx;
   memcpy(n->cfg + off, &v, size);
   return ICD_OK;
@@ -44,16 +45,20 @@ static int nul_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   *size = g_bar_size[bar];
   return ICD_OK;
 }
-static int nul_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+static int u_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
   nul_t *u = b->dev->ctx;
   memcpy(dst, u->bar[b->index] + b->base + off, n);
   return ICD_OK;
 }
-static int nul_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
+static int u_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   nul_t *u = b->dev->ctx;
   memcpy(u->bar[b->index] + b->base + off, src, n);
   return ICD_OK;
 }
+#define LOCKED(n, what, body) do { if (!icd_lock(&(n)->lock)) return icd_reentered(&(n)->dev, "null: " what); \
+                                   int rc_ = (body); icd_unlock(&(n)->lock); return rc_; } while (0)
+static int nul_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) { nul_t *u = b->dev->ctx; LOCKED(u, "read", u_rd(b, off, dst, n)); }
+static int nul_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) { nul_t *u = b->dev->ctx; LOCKED(u, "write", u_wr(b, off, src, n)); }
 static const struct icd_bar_ops nul_bar_ops = {nul_rd, nul_wr, NULL, NULL};
 static int nul_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_bar_t *out) {
   nul_t *n = d->ctx;
@@ -63,7 +68,7 @@ static int nul_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_
   out->ptr = (n->flags & ICD_NULL_RPC) ? NULL : n->bar[bar] + off;
   return ICD_OK;
 }
-static int nul_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
+static int u_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
   nul_t *n = d->ctx;
   size_t mapped = (size + 0xfff) & ~(size_t)0xfff, npages = mapped / 0x1000;
   void *va = mmap(NULL, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -81,9 +86,13 @@ static void nul_dma_free(icd_dev_t *d, icd_dma_t *dma) {
   if (dma->va) munmap(dma->va, dma->size);
   free(dma->pages);
 }
-static int nul_fence(icd_dev_t *d) { ((nul_t *)d->ctx)->fences++; return ICD_OK; }
+static int u_fence(icd_dev_t *d) { ((nul_t *)d->ctx)->fences++; return ICD_OK; }
 static int nul_quiesce(icd_dev_t *d) { return icd_quiesce_cfg(d); }
-static int nul_reset(icd_dev_t *d) {
+static int nul_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) { nul_t *n = d->ctx; LOCKED(n, "config read", u_cfg_rd(d, off, size, v)); }
+static int nul_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) { nul_t *n = d->ctx; LOCKED(n, "config write", u_cfg_wr(d, off, size, v)); }
+static int nul_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) { nul_t *n = d->ctx; LOCKED(n, "DMA allocation", u_dma_alloc(d, size, out)); }
+static int nul_fence(icd_dev_t *d) { nul_t *n = d->ctx; LOCKED(n, "fence", u_fence(d)); }
+static int u_reset(icd_dev_t *d) {
   nul_t *n = d->ctx;
   n->resets++;
   uint32_t bars[6];
@@ -94,9 +103,11 @@ static int nul_reset(icd_dev_t *d) {
   memcpy(n->cfg + 0x10, bars, sizeof(bars));
   return ICD_OK;
 }
+static int nul_reset(icd_dev_t *d) { nul_t *n = d->ctx; LOCKED(n, "reset", u_reset(d)); }
 static void nul_close(icd_dev_t *d) {
   nul_t *n = d->ctx;
   for (int b = 0; b < 2; b++) if (n->bar[b]) munmap(n->bar[b], g_bar_size[b]);
+  if (!icd_foreign(d)) icd_lock_fini(&n->lock);
   free(n);
 }
 static const struct icd_dev_ops nul_ops = {nul_cfg_rd, nul_cfg_wr, nul_bar_info, nul_bar_open, nul_dma_alloc, nul_dma_free,
@@ -110,6 +121,7 @@ int icd_open_null(unsigned flags, icd_dev_t **out) {
   // not ICD_CAP_NO_DEVICE: its config space is real enough for icd_quiesce to clear and read back
   icd_dev_init(&n->dev, &nul_ops, n, "null", (flags & ICD_NULL_RPC) ? 0 : ICD_CAP_MAPPED);
   n->flags = flags;
+  icd_lock_init(&n->lock);
   n->next_iova = 0x800000000ull;
   cfg_defaults(n);
   for (int b = 0; b < 2; b++) {
@@ -124,6 +136,8 @@ int icd_open_null(unsigned flags, icd_dev_t **out) {
 // test hook: what the null device saw
 void icd_null_counts(icd_dev_t *d, unsigned long *resets, unsigned long *fences) {
   nul_t *n = d && d->ops == &nul_ops ? d->ctx : NULL;
+  if (n) icd_lock(&n->lock);
   if (resets) *resets = n ? n->resets : 0;
   if (fences) *fences = n ? n->fences : 0;
+  if (n) icd_unlock(&n->lock);
 }

@@ -2,6 +2,8 @@
 #ifndef ICUDA_INTERNAL_H
 #define ICUDA_INTERNAL_H
 #include "../include/icuda_pci.h"
+#include <pthread.h>
+#include <stdint.h>
 
 #define ICD_PCI_COMMAND 0x04
 #define ICD_PCI_COMMAND_MASTER 0x4
@@ -33,4 +35,15 @@ void icd_crash_atfork_child(void);
 extern char icd_crash_msg[ICD_NSIG][ICD_CRASH_MSG];
 extern _Atomic unsigned long icd_crash_len[ICD_NSIG];
 void icd_crash_handler(int sig);
+
+// A session's lock: the transport serialises its own callers. Every backend op holds it for its own duration only,
+// which its deadline bounds. icd_lock returns 1 with the lock held, or 0 when this very thread holds it already: a
+// signal handler that interrupted an op on its own thread and called into the transport. That is misuse (the
+// transport is not async-signal-safe), and waiting would deadlock, so the caller refuses with icd_reentered.
+typedef struct { pthread_mutex_t mu; _Atomic uintptr_t holder; } icd_lock_t;
+void icd_lock_init(icd_lock_t *l);
+void icd_lock_fini(icd_lock_t *l);
+int icd_lock(icd_lock_t *l);
+void icd_unlock(icd_lock_t *l);
+int icd_reentered(icd_dev_t *d, const char *what);   // latches MISUSE, returns ICD_EBUSY
 #endif

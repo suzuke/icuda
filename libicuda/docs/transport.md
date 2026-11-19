@@ -19,7 +19,8 @@ design decisions it cites are in `docs/design.zh-TW.md`.
    - `ICD_EBUSY`.
 
    An access outside its window or misaligned in it (device windows start on 4 bytes, because server.c's word copy
-   faults otherwise) **latches MISUSE and sends nothing**. So does a second thread inside the transport. A deadline that
+   faults otherwise) **latches MISUSE and sends nothing**. So does a signal handler that re-enters the transport on the
+   thread inside it (`ICD_EBUSY`). Other threads wait instead (see Threads below). A deadline that
    passes latches LOST: `ICD_TIMEOUT_DEFAULT_MS`, or `ICUDA_TIMEOUT_MS`, plus 50 ms per MB of bulk.
 3. **The loss latch is sticky.** The first cause is kept (`icd_state`). After it, every op fails at once without
    touching the session, and a failed read fills its buffer with all ones. At the latch the session is shut down, so its
@@ -44,6 +45,61 @@ design decisions it cites are in `docs/design.zh-TW.md`.
 
      The child's copies of the session descriptors are closed at fork, so a long-lived child cannot keep the parent's
      session open after the parent closes it.
+
+## Threads
+
+**The transport is thread-safe.**
+- Each session has one lock, and every op holds it for its own duration only. That covers config, window, split
+  read, DMA, fence and reset, on the TinyGPU, null and replay backends, and the replay's `icd_replay_*` calls.
+- Every op has a deadline, so a hold is bounded. A waiting thread waits for at most the ops queued ahead of it, each
+  of them bounded.
+- Mapped windows (`ptr != NULL`) are memory, as a card's BAR is, and take no lock.
+
+**Rule for the driver: it must not hold a lock of its own while it waits for the card to finish something** (a
+fence, a semaphore, a GSP reply polled in a loop). Transport calls themselves are bounded and take their own lock, so
+the driver's lock only needs to cover its own state.
+
+macuda held a global lock across card calls. Once that lock stops covering waits, llama.cpp's threads may call in
+concurrently, and the transport serialises them. Before this change a second thread inside the transport latched
+MISUSE and ended the session.
+
+**Misuse is still latched:**
+- a stale token or one never issued;
+- an access outside its window or misaligned in it;
+- a signal handler that re-enters the transport on the thread inside it. The transport is not async-signal-safe, and
+  waiting there would deadlock. The re-entry is detected (the lock records its holder) and refused with `ICD_EBUSY`.
+
+**Crash path across threads.**
+- The handler's first act is the store that marks the process crashed.
+- For TinyGPU that store is also tg_conn's stop flag (`tg_conn_set_stop`, read before every `send(2)`). A write
+  running on another thread therefore sends nothing more after its current `send(2)`: no new message header, and no
+  further piece of its payload.
+- The message being sent may arrive cut. icudad forwards only whole client messages and drops a cut one.
+- The handler then writes its line only if fd 2 can take it at once, and `_exit`s. It no longer polls stderr for
+  100 ms. `test/handler_reach.sh` also checks that every `write` in the handler's unit has the constant 2 as its
+  descriptor.
+- Residual window: a send that read the flag just before the store still goes out. It is one `send(2)` of the message
+  already started (at most what the socket buffer takes), never a new header.
+
+## Known limits (documented, not fixed)
+
+- **A raw-fork child keeps its copy of the descriptor.** A child made without the atfork handlers (`syscall(SYS_fork)`,
+  or a fork from code that bypasses libc) is refused every op by the pid check, but its copy of the session fd is not
+  closed. While that child lives the session stays open after the opener closes it, and icudad does not see it end.
+  `fork()` and `posix_spawn` are not affected.
+- **Between `socket()` and `icd_session_fd_add` the descriptor is not yet registered.** A `fork()` on another thread
+  in that window gives the child a copy the atfork handler does not close (it is made close-on-exec right after
+  `socket()`, so an exec drops it). The child cannot use it, since the device does not exist yet in either process, but it can
+  hold the connection open.
+- **The real-socket guard is a path check.** `tg_is_real_socket` compares the path with `${TMPDIR}tinygpu.sock` before
+  `connect()`.
+  - It is not atomic with the connect: a path swapped between the check and the connect is not caught.
+  - There is no peer check: it does not ask who listens (no `LOCAL_PEERCRED` or `LOCAL_PEERPID`).
+  - It covers only this process's `TMPDIR`: a server of another user, under another `TMPDIR`, or reached through a
+    link of another name, is not recognised.
+
+  It keeps the tests and libicuda from opening the real server by accident. It is not a defence against a hostile
+  local path.
 
 ## Where macuda's call sites go
 
@@ -71,7 +127,7 @@ Call-site counts are `grep -F -o` substring hits over macuda's `src/*.c` outside
 |---|---|---|---|
 | `icd_open_tinygpu(path)` | RPC | `LIVE` | **Always guarded**: the real `${TMPDIR}tinygpu.sock` is refused (`tg_is_real_socket`); icudad owns that session. `path == NULL` reads `TINYNV_SOCKET`. The descriptor is never 0-2 and is close-on-exec, with `SO_NOSIGPIPE` and `O_NONBLOCK`, on common/tg_conn. |
 | `icd_open_null(flags)` | mapped, or RPC with `ICD_NULL_RPC` | `MAPPED` unless RPC | Has no device. Config space and BARs are in memory, so both access paths run offline. |
-| `icd_open_replay(prefix)` | RPC | `NO_DEVICE` | Replays macuda's recorded traces. Parsing is bounded (`ICD_REPLAY_MAX_*`), and a malformed known operation refuses the whole trace. A divergence is counted and the op still returns `ICD_OK`, as in macuda. |
+| `icd_open_replay(prefix)` | RPC | `NO_DEVICE` | Replays macuda's recorded traces. Parsing is bounded (`ICD_REPLAY_MAX_*`), and a malformed known operation refuses the whole trace. A number is digits only: no white space, no sign. A dma line's size must fit its page count, and a recorded buffer smaller than the size asked for is refused (`ICD_REFUSED`), never handed out short. Any other divergence is counted and the op still returns `ICD_OK`, as in macuda. |
 
 `pci_sysfs.c` (Linux) is not ported. `exe_path.h` is kept verbatim.
 
@@ -81,7 +137,14 @@ Call-site counts are `grep -F -o` substring hits over macuda's `src/*.c` outside
 |---|---|
 | `test/xporttest.c` | Fault injection through mock_tg and through a peer inside the test that counts every byte that reaches it. |
 | `test/replaytest.c` | The parser, with a 1500-trace seeded fuzz. |
-| `test/handler_reach.sh` | Reachability from the handler. |
+| `test/handler_reach.sh` | Reachability from the handler, and that every `write` in its unit goes to fd 2. |
 
 `make test-xport-red` builds macuda's files from a scratch copy, runs the same cases against them, and requires every
-case marked RED to fail there.
+case marked RED to fail there. It also runs the cases added after review against libicuda at `PREV` (9a7671f), and
+requires each to fail there.
+
+`make test-tsan` runs the concurrency cases under ThreadSanitizer:
+- xporttest `threads`, `null_threads` and `waits_behind`;
+- replaytest `threads`.
+
+The signal cases are not run under TSan, because TSan defers asynchronous signals.

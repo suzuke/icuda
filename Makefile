@@ -66,7 +66,26 @@ $(B)/xporttest-old: libicuda/test/xporttest.c $(MOLD)/.copied common/tgc.c $(COM
 $(B)/replaytest-old: libicuda/test/replaytest.c $(MOLD)/.copied common/tgc.c $(COMMON) $(COMMON_H)
 	$(CC) $(MFLAGS) -fsanitize=address -fno-omit-frame-pointer -DREPLAY_OLD -o $@ libicuda/test/replaytest.c \
 	  $(MOLD)/src/pci_replay.c $(MOLD)/src/err.c $(MOLD)/src/sha256.c common/tgc.c $(COMMON)
-test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
+# The cases added for the review of 9a7671f, run on libicuda as it was at PREV (git archive into $(B)/prev): each must
+# fail there on its own.
+PREV ?= 9a7671f
+PREV_XPORT := sig_writer_other sig_writer_blocked threads null_threads waits_behind
+PREV_REPLAY := dma_small num_space threads
+$(B)/prev/.copied: | $(B)
+	rm -rf $(B)/prev && mkdir -p $(B)/prev && git archive $(PREV) libicuda common | tar -x -C $(B)/prev
+	git log -1 --format='libicuda %h %s' $(PREV) > $@
+$(B)/xporttest-prev: libicuda/test/xporttest.c $(B)/prev/.copied
+	$(CC) $(CFLAGS) -o $@ libicuda/test/xporttest.c $(B)/prev/libicuda/src/*.c $(B)/prev/common/tgc.c $(B)/prev/common/tg_conn.c \
+	  $(B)/prev/common/tg.c -lpthread
+$(B)/replaytest-prev: libicuda/test/replaytest.c $(B)/prev/.copied
+	$(CC) $(CFLAGS) -o $@ libicuda/test/replaytest.c $(B)/prev/libicuda/src/*.c $(B)/prev/common/tgc.c $(B)/prev/common/tg_conn.c \
+	  $(B)/prev/common/tg.c -lpthread
+test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old $(B)/xporttest-prev $(B)/replaytest-prev
+	@cat $(B)/prev/.copied
+	@for c in $(PREV_XPORT); do if $(B)/xporttest-prev $(B) $$c >$(B)/prev/$$c.txt 2>&1; then \
+	  echo "test-xport-red: $$c PASSED on $(PREV): NOT AS EXPECTED"; exit 1; else echo "test-xport-red: $$c is RED on $(PREV)"; fi; done
+	@for c in $(PREV_REPLAY); do if $(B)/replaytest-prev $$c >$(B)/prev/r-$$c.txt 2>&1; then \
+	  echo "test-xport-red: replay $$c PASSED on $(PREV): NOT AS EXPECTED"; exit 1; else echo "test-xport-red: replay $$c is RED on $(PREV)"; fi; done
 	@cat $(MOLD)/.copied
 	$(B)/xporttest-old $(B) --old
 	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=0 $(B)/replaytest-old --old
@@ -107,6 +126,14 @@ test-asan:
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
 
+# The transport's concurrency cases under ThreadSanitizer, into build/tsan (any report fails the case: halt_on_error).
+# Only these: TSan defers asynchronous signals to its own sync points, which the crash-path cases measure.
+BT := $(B)/tsan
+test-tsan:
+	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/mock_tg $(BT)/xporttest $(BT)/replaytest
+	TSAN_OPTIONS=halt_on_error=1 $(BT)/xporttest $(BT) threads null_threads waits_behind
+	TSAN_OPTIONS=halt_on_error=1 $(BT)/replaytest threads
+
 # clang's static analyzer over common/ and libicuda/src/. It exits 0 on findings, so the target fails on any output instead.
 analyze:
 	@out=$$(for f in common/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
@@ -115,4 +142,4 @@ analyze:
 clean:
 	rm -rf $(B)
 
-.PHONY: all test test-red test-xport-red test-asan analyze test-readonly bench clean
+.PHONY: all test test-red test-xport-red test-tsan test-asan analyze test-readonly bench clean

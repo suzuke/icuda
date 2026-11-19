@@ -63,6 +63,7 @@ typedef struct {
   size_t nheld, held_cap;
   int books_broken, oom;
   char first_divergence[256];
+  icd_lock_t lock;   // the replay's state is one cursor: every op and every icd_replay_* call holds this
   icd_dev_t dev;
 } replay_t;
 
@@ -80,7 +81,7 @@ static opkind_t kind_of(const char *s) {   // exactly: macuda's strncmp(s, name,
 
 // a whole token as an unsigned number (base 0: 0x.., 0.., decimal), no sign, no overflow
 static int num(const char *s, uint64_t *v) {
-  if (!s || !*s || *s == '-' || *s == '+' || *s == ' ') return 0;
+  if (!s || *s < '0' || *s > '9') return 0;   // strtoull would skip any leading white space and take a sign after it
   char *e;
   errno = 0;
   unsigned long long x = strtoull(s, &e, 0);
@@ -142,6 +143,7 @@ static int parse_line(char *line, int lineno, rop_t *op) {
   case OP_DMA:                  // dma mem:<n> <size> <npages> [<p0> ...]
     if (n < 3 || !res_of(f[0], &op->res) || !num(f[1], &op->len) || !num(f[2], &op->arg)) return -1;
     if (op->arg < 1 || op->arg > ICD_DMA_MAX / 0x1000) return -1;   // macuda: unbounded, calloc unchecked
+    if (op->len < 1 || op->len > op->arg * 0x1000) return -1;        // the recorded size must fit its pages
     if (n > 3 && !num(f[3], &op->val)) return -1;
     if (op->val > UINT64_MAX - op->arg * 0x1000) return -1;          // the page addresses would wrap
     return 1;
@@ -278,14 +280,14 @@ static rop_t *take_matching(replay_t *r, opkind_t kind, int res, uint64_t off, i
 static rop_t *take(replay_t *r, opkind_t kind, int res, uint64_t off) { return take_matching(r, kind, res, off, 0); }
 static rop_t *take_next(replay_t *r, opkind_t kind) { return take_matching(r, kind, -1, 0, 1); }
 
-static int rp_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
+static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   replay_t *r = d->ctx;
   rop_t *op = take(r, OP_CFGR, -1, off);
   if (!op) { diverge(r, "no recorded config read of %#x (size %u) near line %d", off, size, (int)r->cursor); *v = 0xffffffffu; return ICD_OK; }
   *v = (uint32_t)op->val;
   return ICD_OK;
 }
-static int rp_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t val) {
+static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t val) {
   replay_t *r = d->ctx;
   (void)size;
   rop_t *op = take(r, OP_CFGW, -1, off);
@@ -293,7 +295,7 @@ static int rp_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t val) {
   else if (op->val != val) diverge(r, "line %d: config %#x was written %#llx, we wrote %#x", op->line, off, (unsigned long long)op->val, val);
   return ICD_OK;
 }
-static int rp_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
+static int u_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   replay_t *r = d->ctx;
   rop_t *op = take(r, OP_BARI, bar, 0);
   if (!op) return icd_fail(ICD_REFUSED, "replay: bar %d was never sized in the trace", bar);
@@ -302,7 +304,7 @@ static int rp_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   return ICD_OK;
 }
 
-static int rp_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+static int u_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
   replay_t *r = b->dev->ctx;
   opkind_t kind = (b->flags & ICD_WIN_HOST) ? OP_MEMR : OP_MMIOR;
   uint64_t at = b->base + off;
@@ -320,7 +322,7 @@ static int rp_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
   if (k < n) memset((uint8_t *)dst + k, 0xff, n - k);
   return ICD_OK;
 }
-static int rp_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
+static int u_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   replay_t *r = b->dev->ctx;
   opkind_t kind = (b->flags & ICD_WIN_HOST) ? OP_MEMW : OP_MMIOW;
   uint64_t at = b->base + off;
@@ -346,6 +348,10 @@ static int rp_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   }
   return ICD_OK;
 }
+#define LOCKED(r, what, body) do { if (!icd_lock(&(r)->lock)) return icd_reentered(&(r)->dev, "replay: " what); \
+                                   int rc_ = (body); icd_unlock(&(r)->lock); return rc_; } while (0)
+static int rp_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) { replay_t *r = b->dev->ctx; LOCKED(r, "read", u_rd(b, off, dst, n)); }
+static int rp_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) { replay_t *r = b->dev->ctx; LOCKED(r, "write", u_wr(b, off, src, n)); }
 static const struct icd_bar_ops rp_bar_ops = {rp_rd, rp_wr, NULL, NULL};
 
 static int rp_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_bar_t *out) {
@@ -355,11 +361,15 @@ static int rp_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_b
   out->ops = &rp_bar_ops;
   return ICD_OK;
 }
-static int rp_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
+static int u_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
   replay_t *r = d->ctx;
   rop_t *op = take_next(r, OP_DMA);   // matched by order: the driver asks for "another host buffer"
   if (!op) return icd_fail(ICD_REFUSED, "replay: no recorded dma allocation left for %zu bytes", size);
   if (op->len != size) diverge(r, "line %d: recorded dma is %llu bytes, we asked for %zu", op->line, (unsigned long long)op->len, size);
+  // a buffer smaller than asked would be overrun by a caller that trusts its own size: refused, never handed out
+  if (op->arg < (size + 0xfff) / 0x1000)
+    return icd_fail(ICD_REFUSED, "replay: line %d: the recorded dma has %llu pages, %zu bytes were asked for", op->line,
+                    (unsigned long long)op->arg, size);
   size_t npages = (size_t)op->arg;   // 1 .. ICD_DMA_MAX / 4 KB, and p0 + npages pages does not wrap (parse_line)
   void *va = calloc(npages, 0x1000);
   uint64_t *pages = calloc(npages, sizeof(uint64_t));
@@ -377,18 +387,27 @@ static void rp_dma_free(icd_dev_t *d, icd_dma_t *dma) {
 }
 static int rp_fence(icd_dev_t *d) { (void)d; return ICD_OK; }   // nothing recorded for it
 static int rp_quiesce(icd_dev_t *d) { (void)d; return ICD_BM_OFF; }   // ICD_CAP_NO_DEVICE: never reached
-static int rp_reset(icd_dev_t *d) {
+static int u_reset(icd_dev_t *d) {
   replay_t *r = d->ctx;
   if (!take(r, OP_RESET, -1, 0)) diverge(r, "a reset that the trace does not contain");
   return ICD_OK;
 }
+static int rp_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) { replay_t *r = d->ctx; LOCKED(r, "config read", u_cfg_rd(d, off, size, v)); }
+static int rp_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) { replay_t *r = d->ctx; LOCKED(r, "config write", u_cfg_wr(d, off, size, v)); }
+static int rp_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) { replay_t *r = d->ctx; LOCKED(r, "bar query", u_bar_info(d, bar, base, size)); }
+static int rp_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) { replay_t *r = d->ctx; LOCKED(r, "DMA allocation", u_dma_alloc(d, size, out)); }
+static int rp_reset(icd_dev_t *d) { replay_t *r = d->ctx; LOCKED(r, "reset", u_reset(d)); }
 static void rp_free(replay_t *r) {
   free(r->ops);
   free(r->blob);
   free(r->held);
   free(r);
 }
-static void rp_close(icd_dev_t *d) { rp_free(d->ctx); }
+static void rp_close(icd_dev_t *d) {
+  replay_t *r = d->ctx;
+  if (!icd_foreign(d)) icd_lock_fini(&r->lock);
+  rp_free(r);
+}
 static const struct icd_dev_ops rp_ops = {rp_cfg_rd, rp_cfg_wr, rp_bar_info, rp_bar_open, rp_dma_alloc, rp_dma_free,
                                           rp_fence, rp_quiesce, rp_reset, rp_close, NULL};
 static replay_t *as_replay(icd_dev_t *d) { return d && d->ops == &rp_ops ? d->ctx : NULL; }
@@ -477,14 +496,13 @@ int icd_open_replay(const char *prefix, icd_dev_t **out) {
     fclose(f);
   }
   if (!r->nops) return open_fail(r, NULL, "replay: %s has no operations (%d)", prefix, 0);
+  icd_lock_init(&r->lock);
   icd_dev_init(&r->dev, &rp_ops, r, "replay", ICD_CAP_NO_DEVICE);
   *out = &r->dev;
   return ICD_OK;
 }
 
-int icd_replay_stats(icd_dev_t *d, icd_replay_stats_t *s) {
-  replay_t *r = as_replay(d);
-  if (!r || !s) return -1;
+static int u_stats(replay_t *r, icd_replay_stats_t *s) {
   audit(r, "reporting");
   *s = (icd_replay_stats_t){.ops_done = r->ops_done, .total = r->nops, .consumed = r->consumed, .skipped = r->skipped,
                             .skipped_writes = r->skipped_writes, .divergences = r->divergences, .cursor = r->cursor,
@@ -505,14 +523,19 @@ int icd_replay_stats(icd_dev_t *d, icd_replay_stats_t *s) {
   return 0;
 }
 
+int icd_replay_stats(icd_dev_t *d, icd_replay_stats_t *s) {
+  replay_t *r = as_replay(d);
+  if (!r || !s) return -1;
+  LOCKED(r, "stats", u_stats(r, s));
+}
 void icd_replay_break_books_for_test(icd_dev_t *d) {
   replay_t *r = as_replay(d);
-  if (r && r->cursor < r->nops) r->cursor++;   // the exact shape of the bug: forward progress nobody wrote down
+  if (!r || !icd_lock(&r->lock)) return;
+  if (r->cursor < r->nops) r->cursor++;   // the exact shape of the bug: forward progress nobody wrote down
+  icd_unlock(&r->lock);
 }
 
-int icd_replay_gap(icd_dev_t *d, int first, int last, const char *why) {
-  replay_t *r = as_replay(d);
-  if (!r) return -1;
+static int u_gap(replay_t *r, int first, int last, const char *why) {
   if (r->cursor >= r->nops) { diverge(r, "gap %d..%d (%s): the trace is already spent", first, last, why); return -1; }
   if (r->ops[r->cursor].line != first) {
     diverge(r, "gap %d..%d (%s): the driver is at line %d, not %d", first, last, why, r->ops[r->cursor].line, first);
@@ -532,9 +555,13 @@ int icd_replay_gap(icd_dev_t *d, int first, int last, const char *why) {
   return 0;
 }
 
-int icd_replay_expect_write(icd_dev_t *d, int line, const char *why) {
+int icd_replay_gap(icd_dev_t *d, int first, int last, const char *why) {
   replay_t *r = as_replay(d);
-  if (!r || r->nexpect >= sizeof(r->expect_line) / sizeof(*r->expect_line)) return -1;
+  if (!r) return -1;
+  LOCKED(r, "gap", u_gap(r, first, last, why));
+}
+static int u_expect(replay_t *r, int line, const char *why) {
+  if (r->nexpect >= sizeof(r->expect_line) / sizeof(*r->expect_line)) return -1;
   for (size_t i = 0; i < r->nops; i++)
     if (r->ops[i].line == line && is_write(r->ops[i].kind)) {
       r->expect_line[r->nexpect] = line;
@@ -552,9 +579,12 @@ static int by_place(const void *a, const void *b) {
   if (x->off != y->off) return x->off < y->off ? -1 : 1;
   return 0;
 }
-int icd_replay_forgiven_table(icd_dev_t *d, FILE *out) {
+int icd_replay_expect_write(icd_dev_t *d, int line, const char *why) {
   replay_t *r = as_replay(d);
   if (!r) return -1;
+  LOCKED(r, "expect_write", u_expect(r, line, why));
+}
+static int u_forgiven(replay_t *r, FILE *out) {
   held_t *rows = calloc(r->nheld ? r->nheld : 1, sizeof(*rows));
   if (!rows) return -1;
   size_t n = 0;
@@ -563,6 +593,12 @@ int icd_replay_forgiven_table(icd_dev_t *d, FILE *out) {
   for (size_t i = 0; i < n; i++) fprintf(out, "bar:%d %#llx %zu\n", rows[i].res, (unsigned long long)rows[i].off, rows[i].forgiven);
   free(rows);
   return 0;
+}
+
+int icd_replay_forgiven_table(icd_dev_t *d, FILE *out) {
+  replay_t *r = as_replay(d);
+  if (!r) return -1;
+  LOCKED(r, "forgiven_table", u_forgiven(r, out));
 }
 
 // a trace checked against its own blob, no driver needed

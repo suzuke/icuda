@@ -15,7 +15,9 @@
 #endif
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +26,9 @@
 #include <unistd.h>
 
 static int checks, fails, g_old;
+#ifndef REPLAY_OLD
+static _Atomic int g_rbad;
+#endif
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 static char g_dir[256], g_prefix[400];
 
@@ -190,6 +195,22 @@ static void c_long_comment(void) {
   CHECK(r_total() == 1, "a long comment stays one comment (%zu operations, want 1)", r_total());
   r_close();
 }
+// a DMA buffer smaller than asked (the verifier's repro): one page recorded for 1 MB. Handing it out lets a caller that
+// trusts its own size overrun the heap. A size that does not fit its pages refuses the trace; a buffer smaller than
+// the size asked is refused at the allocation.
+static void c_dma_small(void) {
+  int rc = r_open(put("dma mem:0 1048576 1 0x100000\n", NULL, 0));
+  if (rc == 0) { CHECK(r_dma(1 << 20) != 0, "one recorded page is not a 1 MB buffer"); r_close(); }
+  else CHECK(1, "refused at open");
+  CHECK(r_open(put("dma mem:0 4096 1 0x100000\n", NULL, 0)) == 0, "a one-page buffer opens");
+  CHECK(r_dma(1 << 20) != 0, "and asked for 1 MB, it is refused, not handed out short");
+  r_close();
+}
+// a sign or white space before a number: strtoull skips "\v" and takes "-1" as 2^64 - 1
+static void c_num_space(void) {
+  CHECK(r_open(put("cfgr \v-1 4 0\n", NULL, 0)) != 0, "a field with a vertical tab and a sign refuses the trace");
+  CHECK(r_open(put("cfgr 0 4 \f+5\n", NULL, 0)) != 0, "so does a form feed and a plus");
+}
 // a bare "reset" line: macuda's strtok split on " \t" only, so the word was "reset\n" and matched nothing
 static void c_bare_reset(void) {
   CHECK(r_open(put("cfgr 0 4 0x10de\nreset\n", NULL, 0)) == 0, "opens");
@@ -253,6 +274,31 @@ static void c_books(void) {
   CHECK(icd_replay_expect_write(D, 3, "declared") == 1, "line 3 is not");
   icd_replay_break_books_for_test(D);
   CHECK(r_div() >= 1, "unrecorded progress shows as a divergence");
+  r_close();
+}
+// the replay's state is one cursor: four threads replaying a trace of identical config reads, with the books read
+// between, never corrupt it
+static void *rthr(void *a) {
+  (void)a;
+  for (int i = 0; i < 1000; i++) {
+    uint32_t v = 0;
+    if (icd_cfg_rd(D, 0, 4, &v) != ICD_OK || v != 0x250410de) atomic_fetch_add(&g_rbad, 1);
+    if (i % 100 == 0) { icd_replay_stats_t st; icd_replay_stats(D, &st); }
+  }
+  return NULL;
+}
+static void c_threads(void) {
+  static char tr[4000 * 24];
+  size_t n = 0;
+  for (int i = 0; i < 4000; i++) n += (size_t)snprintf(tr + n, sizeof(tr) - n, "cfgr 0 4 0x250410de\n");
+  CHECK(r_open(put(tr, NULL, 0)) == 0, "a trace of 4000 config reads");
+  pthread_t th[4];
+  for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, rthr, NULL);
+  for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
+  icd_replay_stats_t st;
+  CHECK(icd_replay_stats(D, &st) == 0 && st.divergences == 0 && st.cursor == 4000 && st.ops_done + st.skipped + st.gap_ops == st.cursor,
+        "4 threads x 1000 reads consumed it exactly (cursor %zu, done %zu, divergences %zu)", st.cursor, st.ops_done, st.divergences);
+  CHECK(atomic_load(&g_rbad) == 0 && icd_state(D, NULL, 0) == ICD_ST_OK, "every value right, nothing latched");
   r_close();
 }
 // gap 23: whole traces from a seeded generator, each opened and, if it opens, driven through every kind of call
@@ -359,6 +405,8 @@ static const tcase_t CASES[] = {
   {"short_line", c_short_line, RED, "a short known line is skipped"},
   {"count_huge", c_count_huge, RED, "strtol into an int"},
   {"long_comment", c_long_comment, RED, "fgets(4096) splits a line"},
+  {"dma_small", c_dma_small, RED, "a one-page buffer handed out for 1 MB"},
+  {"num_space", c_num_space, RED, "strtoull skips white space, takes a sign"},
   {"bare_reset", c_bare_reset, RED, "the newline stays on the last word"},
   {"empty", c_empty, GREEN, "no operations, no trace"},
   {"long_line", N(c_long_line), NEWONLY, "the line bound"},
@@ -366,6 +414,7 @@ static const tcase_t CASES[] = {
   {"not_replay", N(c_not_replay), NEWONLY, "the type check (L13)"},
   {"selftest", N(c_selftest), NEWONLY, "the blob self-check"},
   {"books", N(c_books), NEWONLY, "declared writes, the books"},
+  {"threads", N(c_threads), NEWONLY, "the replay lock"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
