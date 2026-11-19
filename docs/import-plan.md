@@ -1,0 +1,49 @@
+# Importing macuda's driver and shim
+
+Nothing from macuda enters iCuda unreviewed. Each module is audited for safety and correctness, then kept, fixed or
+rewritten, and only then imported with its tests. Rewriting is acceptable whenever it is the safer design.
+
+Source: macuda `523fe40` — `cuda-shim/libtinynv` (src 18.7k lines, tests 10.3k), `cuda-shim/libtinycudart` (1.4k),
+`cuda-shim/libtinycublas` (1.1k), the build glue in `cuda-shim/build` and the link step in `setup.sh`.
+
+## Goal and order
+
+The owner wants a model running on iCuda soon; safety may follow, but **never below macuda's current level** (M1-M7, the
+emergency bus-master clear, the watchdog, SIGPIPE handling). So the order follows the path to a first model, riskiest
+first, and the transport is designed for a second backend (iCuda's own DriverKit extension) from the start.
+
+| # | Module | macuda files | Why this risk level |
+|---|---|---|---|
+| A | **Transport**: the PCI interface, the TinyGPU backend, null and replay devices | `include/tinynv_pci.h`, `src/pci_tinygpu.c`, `src/pci_replay.c`, `src/pci_sysfs.c` | Every byte to the card passes here; server loss, SIGPIPE and fd handling live here. Shares the wire protocol with icudad: one validated implementation for both |
+| B | **Teardown and loss**: lost latch, rescue, watchdog, the bus-master helper | `src/lost.c`, teardown in `src/tinynv.c`, `tools/tinynv_bmclear.c`, `src/exe_path.h` | The panic class. Signal-handler paths, process spawning |
+| C | **Bring-up**: VBIOS, falcons, GSP, firmware, MMU, page tables | `src/dev.c`, `vbios.c`, `flcn.c`, `gsp.c`, `fw.c`, `mmu.c`, `pt.c`, `tensor_unlock.c`, `image.c`, `sha256.c` | Parses data from the card and firmware files; writes the card's memory map |
+| D | **Execution**: submission, QMDs, arenas, allocator, cubin loader | `src/exec.c`, `submit.c`, `qmd.c`, `arena.c`, `tlsf.c`, `cubin.c`, `gpu.c` | Largest code (exec.c 3.6k); parses cubins; memory lifetime |
+| E | **CUDA layer**: cudart and cublas shims | `libtinycudart/`, `libtinycublas/` | API surface the applications call |
+| F | **Build and link**: nvcc in a container, multi-arch, llama.cpp / sd.cpp | `cuda-shim/build/`, `setup.sh` | Reproducibility, relocatable output |
+
+**First model** = A + B + C + D + E + F imported, with A and B fully reviewed and C-E passing the sanitizer/fuzz bar below.
+Deeper reviews of C-E continue after the first model, before anything is published.
+
+## Review method (per module)
+
+1. **Audit** (fresh context, security-minded) against the checklist below; findings with file:line, each with a
+   keep / fix / rewrite call and the reason.
+2. **Decide** keep / fix / rewrite per finding; the main session owns the decision.
+3. **Import** with tests: macuda's tests for the module plus a test for every finding (red on the macuda code where
+   possible, green on iCuda's).
+4. **Machine checks**: build with `-Wall -Wextra -Werror`, run every test under AddressSanitizer and
+   UndefinedBehaviorSanitizer, `clang --analyze` clean, and fuzz every parser of outside data (server replies, VBIOS,
+   firmware images, cubins) with Homebrew LLVM's libFuzzer.
+5. **Verify** with a fresh-context verifier before the module lands on main.
+
+### Checklist
+
+- Every length, offset and count from outside (card, server, files, application) is validated before use, with
+  overflow-safe arithmetic.
+- Error paths fail closed and release what they took, in the right order (DMA mappings never outlive bus mastering's
+  owner).
+- Nothing unsafe in signal handlers (async-signal-safe calls only; no malloc, stdio, locks).
+- Threads: shared state is locked or atomic; no lock held across a blocking call to the card.
+- File descriptors: CLOEXEC, kept at 3 or above where it matters, never leaked across spawn.
+- No undefined behaviour (alignment, aliasing, shifts, signed overflow).
+- A wedged or lost card cannot hang a process forever: every wait has a bound and a message.
