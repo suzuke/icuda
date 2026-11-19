@@ -88,6 +88,7 @@ int tgc_spawn(tgc_proc_t *p, const char *log, char *const argv[]) {
     dup2(lf, 1);
     dup2(lf, 2);
     close(lf);
+    signal(SIGTERM, SIG_DFL);   // an ignored signal would survive exec
     execv(argv[0], argv);
     _exit(127);
   }

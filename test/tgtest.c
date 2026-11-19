@@ -228,6 +228,10 @@ static void unread_big_reply(int fd) {
   tgc_send_req(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 16, 0, 0);   // an fd owed to a dead client: icudad must close it
 }
 
+static void owes_64mb(int fd) {
+  for (int i = 0; i < 64; i++) tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 18, 1 << 20, 0);   // 64 MB owed, never read
+}
+
 static void part_b(void) {
   printf("B: a second client waits, then is served\n");
   int c1 = tgc_connect_wait(sock_p, 2000);
@@ -288,7 +292,73 @@ static void part_c(tgc_proc_t *proxy) {
   CHECK(tgc_rpc(c, CMD_MAP_SYSMEM_FD, 0, 1 << 14, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) == 0 && sfd >= 0, "fd replies still work");
   if (sfd >= 0) close(sfd);
   close(c);
+
+  // the next client already waiting in the queue when a client owing 64 MB of replies dies: it is accepted at once,
+  // while those replies are still coming up, and must see none of them
+  v = victim(owes_64mb);
+  CHECK(v > 0, "victim 4 owes 64 MB of replies");
+  c = tgc_connect_wait(sock_p, 3000);
+  CHECK(c >= 0 && !tgc_send_req(c, CMD_CFG_READ, 0, 0, 4, 0), "next client queued behind victim 4");
+  if (v > 0) kill_victim(v);
+  CHECK(c >= 0 && tgc_take(c, CMD_CFG_READ, 4, &r, NULL, 0, NULL) == 0 && r.resp0 == 0x250410de && r.resp1 == 0,
+        "the queued client's first reply is its own, not the dead client's (status %u resp0 %#llx)", r.status, (unsigned long long)r.resp0);
+  CHECK(c >= 0 && rd32(c, 0, 0x2000) == 0xfeedf00d, "and the next one too");
+  if (c >= 0) close(c);
   CHECK(!tgc_wait_exit(proxy, 0, &st), "icudad is still running");
+}
+
+// icudad's reassembly: reply headers that straddle reads (a mock in MOCK_TG_SPLIT mode, fd on the first piece) and
+// a request header the client sends in two pieces (the strict mock ends the session on a short one)
+static void part_f(void) {
+  printf("F: headers split across reads\n");
+  char s[440], sp[440], l[440], lp[440];
+  snprintf(s, sizeof(s), "%s/mock-split.sock", g_dir);
+  snprintf(sp, sizeof(sp), "%s/icudad-split.sock", g_dir);
+  snprintf(l, sizeof(l), "%s/mock-split.log", g_dir);
+  snprintf(lp, sizeof(lp), "%s/icudad-split.log", g_dir);
+  tgc_proc_t m = {0}, p = {0};
+  setenv("MOCK_TG_SPLIT", "1", 1);
+  tgc_spawn(&m, l, (char *[]){g_mock, "--listen", s, NULL});
+  unsetenv("MOCK_TG_SPLIT");
+  tgc_wait_path(s, 3000);
+  tgc_spawn(&p, lp, (char *[]){g_icudad, "--listen", sp, "--upstream", s, NULL});
+  int c = tgc_wait_path(sp, 3000) ? -1 : tgc_connect_wait(sp, 2000);
+  CHECK(c >= 0, "split-mode mock behind icudad");
+  if (c >= 0) {
+    tg_resp_t r;
+    size_t tl = 0;
+    static uint8_t data[4096], back[4096];
+    CHECK(tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x250410de, "split CFG_READ reply");
+    fill(data, sizeof(data), 11);
+    CHECK(!tgc_post(c, CMD_MMIO_WRITE, 1, 0x3000, data, sizeof(data)), "post 4 KB");
+    CHECK(tgc_rpc(c, CMD_MMIO_READ, 1, 0x3000, sizeof(back), 0, NULL, 0, &r, back, sizeof(back), &tl, NULL) == 0 && tl == sizeof(back) &&
+          !memcmp(back, data, sizeof(back)), "split MMIO_READ reply with its 4 KB");
+    char msg[64] = "";
+    CHECK(tgc_rpc(c, CMD_MMIO_READ, 0, 1ull << 30, 4, 0, NULL, 0, &r, msg, sizeof(msg) - 1, &tl, NULL) == 1 &&
+          !strcmp(msg, "mmio read outside the bar"), "split error reply with its message");
+    int sfd = -1;
+    CHECK(tgc_rpc(c, CMD_MAP_SYSMEM_FD, 0, 1 << 14, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) == 0 && sfd >= 0,
+          "a split fd reply reaches the client as one 17-byte message with its fd");
+    if (sfd >= 0) {
+      uint8_t *va = mmap(NULL, 1 << 14, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+      close(sfd);
+      CHECK(va != MAP_FAILED, "and it maps");
+      if (va != MAP_FAILED) {
+        memset(va + 0x1000, 0x5a, 64);
+        CHECK(tgc_rpc(c, CMD_SYSMEM_READ, (uint32_t)r.resp1, 0x1000, 64, 0, NULL, 0, &r, back, 64, &tl, NULL) == 0 && back[0] == 0x5a && back[63] == 0x5a,
+              "the server sees writes through it");
+        munmap(va, 1 << 14);
+      }
+    }
+    tg_req_t q = {.cmd = CMD_CFG_READ, .arg0 = 0, .arg1 = 4};
+    CHECK(!tg_send_all(c, &q, 10) && !usleep(20000) && !tg_send_all(c, (uint8_t *)&q + 10, sizeof(q) - 10) &&
+          tgc_take(c, CMD_CFG_READ, 4, &r, NULL, 0, NULL) == 0 && r.resp0 == 0x250410de, "a request header sent in two pieces is reassembled");
+    close(c);
+  }
+  usleep(50000);
+  CHECK(!tgc_log_has(l, "SHORT HEADER"), "the split-mode mock never read a short request header");
+  tgc_stop(&p);
+  tgc_stop(&m);
 }
 
 static void part_d(void) {
@@ -375,9 +445,23 @@ static void part_e(tgc_proc_t *proxy, tgc_proc_t *mock_b) {
   tgc_stop(&p);
 }
 
+// a hang is a failure, not a stuck make: the whole run gets 120 s
+static void on_alarm(int sig) {
+  (void)sig;
+  static const char m[] = "tgtest: TIMEOUT after 120 s; counting it as a failure\n";
+  if (write(1, m, sizeof(m) - 1) < 0) {}
+  kill(0, SIGTERM);
+  _exit(1);
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "usage: tgtest BUILD_DIR\n"); return 2; }
   signal(SIGPIPE, SIG_IGN);
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  setpgid(0, 0);   // our own process group, so the timeout's kill(0) reaches only this run's mocks and icudads
+  signal(SIGTERM, SIG_IGN);
+  signal(SIGALRM, on_alarm);
+  alarm(120);
   if (tgc_mkdtemp(g_dir, sizeof(g_dir))) { perror("mkdtemp"); return 1; }
   snprintf(g_mock, sizeof(g_mock), "%s/mock_tg", argv[1]);
   snprintf(g_icudad, sizeof(g_icudad), "%s/icudad", argv[1]);
@@ -409,6 +493,7 @@ int main(int argc, char **argv) {
     part_b();
     part_c(&px);
     part_d();
+    part_f();
     part_e(&px, &mb);
     CHECK(!tgc_log_has(log_a, "SHORT HEADER") && !tgc_log_has(log_b, "SHORT HEADER"), "no mock ever read a short request header");
   }

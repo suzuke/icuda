@@ -31,6 +31,9 @@ static struct { uint8_t *va; size_t size; } g_sys[MAX_SYSMEM];
 static int g_nsys;
 static unsigned long g_short_headers;
 static const char *g_path;
+// MOCK_TG_SPLIT=1: every reply header goes in two sends 2 ms apart (5 bytes, with the fd if any, then 12), so a
+// reader sees it straddle two reads. server.c never does this; it is here to exercise icudad's reassembly.
+static int g_split;
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
 
@@ -49,7 +52,11 @@ static int send_resp(int fd, uint8_t status, uint64_t r0, uint64_t r1, int pass_
     c->cmsg_len = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(c), &pass_fd, sizeof(int));
   }
-  return sendmsg(fd, &msg, 0) == (ssize_t)sizeof(r) ? 0 : -1;
+  if (!g_split) return sendmsg(fd, &msg, 0) == (ssize_t)sizeof(r) ? 0 : -1;
+  iov.iov_len = 5;
+  if (sendmsg(fd, &msg, 0) != 5) return -1;
+  usleep(2000);
+  return tg_send_all(fd, (uint8_t *)&r + 5, sizeof(r) - 5);
 }
 static int send_err(int fd, const char *m) {
   if (send_resp(fd, 1, strlen(m), 0, -1)) return -1;
@@ -183,6 +190,7 @@ int main(int argc, char **argv) {
   }
   if (!path) { fprintf(stderr, "usage: mock_tg --listen PATH\n"); return 2; }
   signal(SIGPIPE, SIG_IGN);
+  g_split = getenv("MOCK_TG_SPLIT") && !strcmp(getenv("MOCK_TG_SPLIT"), "1");
   // a fake card: the config space of a GA106 with memory decoding on and bus mastering off, BARs in a fixed pattern
   memset(g_cfg, 0, sizeof(g_cfg));
   uint32_t id = 0x250410de, cmd = 0x0002;
