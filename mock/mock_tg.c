@@ -35,6 +35,10 @@ static const char *g_path;
 static int g_split;
 // MOCK_TG_TRACE=1: one stderr line per request read, so a test can show what did and did not reach the server
 static int g_trace;
+// MOCK_TG_PCI_COMMAND=V: PCI_COMMAND starts as V instead of 0x0002 (a test sets bus master on this way, without a
+// CFG_WRITE). MOCK_TG_FLIP_AFTER=N: once N requests have been read, PCI_COMMAND's bit 10 (interrupt disable)
+// flips by itself, as if something else changed the card mid-run. Both are for robench's exit 3 and exit 4.
+static unsigned long g_flip_after, g_nreq;
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
 
@@ -106,6 +110,10 @@ static void serve(int fd) {
       fprintf(stderr, "mock: SHORT HEADER (%zd of %zu bytes); ending the session as server.c would\n", n, sizeof(q));
       break;
     }
+    if (g_flip_after && ++g_nreq == g_flip_after) {
+      g_cfg[TG_PCI_COMMAND + 1] ^= 0x04;
+      fprintf(stderr, "mock: PCI_COMMAND bit 10 flipped after %lu requests\n", g_nreq);
+    }
     if (g_trace)
       fprintf(stderr, "mock: req cmd=%u bar=%u off=%#llx len=%llu\n", q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
     int rc = 0;
@@ -158,7 +166,8 @@ int main(int argc, char **argv) {
   g_split = getenv("MOCK_TG_SPLIT") && !strcmp(getenv("MOCK_TG_SPLIT"), "1");
   // a fake card: the config space of a GA106 with memory decoding on and bus mastering off, BARs in a fixed pattern
   memset(g_cfg, 0, sizeof(g_cfg));
-  uint32_t id = 0x250410de, cmd = 0x0002;
+  uint32_t id = 0x250410de, cmd = getenv("MOCK_TG_PCI_COMMAND") ? (uint32_t)strtoul(getenv("MOCK_TG_PCI_COMMAND"), NULL, 0) : 0x0002;
+  g_flip_after = getenv("MOCK_TG_FLIP_AFTER") ? strtoul(getenv("MOCK_TG_FLIP_AFTER"), NULL, 0) : 0;
   memcpy(g_cfg, &id, 4);
   memcpy(g_cfg + TG_PCI_COMMAND, &cmd, 2);
   g_bulk = malloc(BULK_MAX);

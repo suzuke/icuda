@@ -72,6 +72,21 @@ static inline int tg_req_check(const tg_req_t *q, uint64_t *payload, const char 
   }
   return TG_FORWARD;
 }
+// THE READ-ONLY SET (icudad --readonly, and robench): the only commands that change nothing on the device.
+//   CFG_READ   server.c:216-220 -> dext_rpc(0) -> TinyGPUDriverUserClient.cpp:105-119 -> TinyGPUDriver::CfgRead,
+//              TinyGPUDriver.cpp:159-177: IOPCIDevice ConfigurationRead8/16/32 only
+//   MAP_BAR    server.c:205-207 -> map_bar, server.c:121-127: one IOConnectMapMemory64 of the BAR into the server's
+//              own task (mach_task_self()), no dext_rpc, no mmio_copy, nothing written to the device; the dext side,
+//              CopyClientMemoryForType (TinyGPUDriverUserClient.cpp:167-176) -> TinyGPUDriver::MapBar
+//              (TinyGPUDriver.cpp:95-103), is GetBARInfo + _CopyDeviceMemoryWithIndex: a descriptor, no write either.
+//              The mapping is undone at session end by cleanup's IOConnectUnmapMemory64 (server.c:171-173).
+//   MMIO_READ  server.c:235-241: mmio_copy FROM the mapped BAR into g_bulk_buf; a load from the device, no store to it
+//              (a register whose read has side effects is the caller's business: robench reads only NV_PMC_BOOT_0)
+// Everything else - CFG_WRITE, RESET, MMIO_WRITE, MAP_SYSMEM_FD (DMA), RESIZE_BAR, and every unknown command - is out.
+static inline int tg_cmd_readonly(uint8_t cmd) { return cmd == CMD_CFG_READ || cmd == CMD_MAP_BAR || cmd == CMD_MMIO_READ; }
+// The env var that, together with read-only mode, lets icudad's upstream (and robench) be the real server's socket.
+#define TG_REAL_READONLY_ENV "ICUDAD_REAL_READONLY_OK"
+
 static inline int tg_req_answered(uint8_t cmd) { return cmd != CMD_MMIO_WRITE; }
 // the bytes after a reply header, for a request tg_req_check passed (so req_arg1 <= TG_MAX_PAYLOAD)
 static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_resp_t *r) {
@@ -86,6 +101,11 @@ static inline int tg_resp_has_fd(uint8_t cmd, const tg_resp_t *r) { return cmd =
 int tg_is_real_socket(const char *path);
 // Connect to a unix socket, refusing the real server's. -1 with a message on stderr on failure.
 int tg_connect(const char *path);
+// 1 only when `readonly` is set AND TG_REAL_READONLY_ENV is exactly "1": the one condition under which the real
+// server's socket may be connected to. Its two callers (icudad --readonly's upstream, robench) then use
+// tg_connect_unguarded; nothing else does, and no listen path is ever let through.
+int tg_real_readonly_ok(int readonly);
+int tg_connect_unguarded(const char *path);
 // Bind and listen on a fresh unix socket (a stale socket file is unlinked first), refusing the real server's path.
 int tg_listen(const char *path, int backlog);
 // Ask for TG_SOCKBUF both ways, as the real client and server do; the kernel may refuse (kern.ipc.maxsockbuf).

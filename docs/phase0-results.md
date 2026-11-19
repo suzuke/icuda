@@ -144,3 +144,28 @@ That is an upper-bound style estimate. It assumes every async read is waited on 
   - on earlier builds: fd passing, owed-reply draining, reply-header reassembly and send ordering.
   
   Client reads time out after 5 s, and the whole run after 300 s.
+
+## The read-only measurement against the real server (tooling; not yet run)
+
+`bench/real-readonly.sh SERVER_SOCK ICUDAD_SOCK [R [N [K]]]` (R=3, N=3000, K=16) runs `build/robench` on the server's
+socket and through `build/icudad --readonly` in alternating blocks. icudad is started before each proxied block and
+stopped after it, because server.c takes one client at a time (`server.c:274`). Each block does the following:
+PCI_COMMAND (exit 3 if bus master is on, with nothing else sent), MAP_BAR 0, then N CFG_READ 0/4, N MMIO_READ BAR0+0
+(NV_PMC_BOOT_0) and N batches of K pipelined MMIO_READs, and finally PCI_COMMAND again (exit 4 if it changed). The
+script records `uptime` and `pgrep -f "TinyGPU server"` before and after, and stops on a pid change or on any robench
+failure. It prints the median, over R blocks, of each block's p50 and p99 per op.
+
+- **Reads only, guarded twice.** icudad `--readonly` forwards only CFG_READ, MAP_BAR and MMIO_READ. Any other
+  command drops the client before a byte of it goes upstream. robench's one send function refuses everything except
+  its four exact requests. The device-write-free argument for those three commands is in `tg_cmd_readonly`
+  (`common/tg.h`), citing server.c and the dext source. MAP_BAR is `server.c:205-207` → `map_bar`, `server.c:121-127`,
+  which does one `IOConnectMapMemory64` into the server's own task. On the dext side, `TinyGPUDriver::MapBar`
+  (`TinyGPUDriver.cpp:95-103`) does GetBARInfo + `_CopyDeviceMemoryWithIndex`.
+- **The guard bypass.** The real socket is used only by icudad with `--readonly` AND `ICUDAD_REAL_READONLY_OK=1`, as
+  its upstream (never as its listen path), and by robench with the same env var. `make test` checks the full matrix
+  with a fake TMPDIR. `make test-readonly` runs the whole script against a mock at a fake `${TMPDIR}tinygpu.sock`,
+  including the exit-3 and exit-4 aborts.
+- **Expect exit 3 on an idle card.** The dext's `Start_Impl` itself turns on IO space, memory space and **bus
+  master** (`TinyGPUDriver.cpp:57-60`). Unless something cleared bit 2 since the dext started, robench will stop at
+  step 1. That is the designed outcome, not a fault.
+- If memory decode (bit 1) is off, robench maps no BAR and skips the MMIO rows (`mmio=skipped`).

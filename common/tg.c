@@ -64,8 +64,17 @@ static int fill_addr(const char *path, struct sockaddr_un *addr) {
   return 0;
 }
 
+int tg_real_readonly_ok(int readonly) {
+  const char *e = getenv(TG_REAL_READONLY_ENV);
+  return readonly && e && !strcmp(e, "1");
+}
+
 int tg_connect(const char *path) {
   if (tg_is_real_socket(path)) { fprintf(stderr, "refusing %s: that is the real TinyGPU server's socket\n", path); return -1; }
+  return tg_connect_unguarded(path);
+}
+
+int tg_connect_unguarded(const char *path) {
   struct sockaddr_un addr;
   if (fill_addr(path, &addr)) return -1;
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);

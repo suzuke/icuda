@@ -19,6 +19,13 @@
 //     requests are coalesced into sends of at most STAGE bytes; a large one goes header alone, then its payload.
 //   - a reply that carries a descriptor goes to the client as one 17-byte sendmsg with the fd attached, as server.c
 //     sends it: the client's recvmsg (pci_tinygpu.c rpc()) fails on anything but exactly 17 bytes.
+//
+// --readonly: only CFG_READ, MAP_BAR and MMIO_READ are forwarded (tg_cmd_readonly, common/tg.h, which cites the
+// server.c and dext lines showing that none of the three writes to the device; MAP_BAR is server.c:205-207 ->
+// map_bar :121-127, one IOConnectMapMemory64 into the server's own task). Any other command, posted writes and
+// commands server.c does not handle included, drops the client as soon as its header is whole: nothing of that
+// message is forwarded, and nothing after it. Only in this mode, and only with ICUDAD_REAL_READONLY_OK=1 in the
+// environment as well, may the upstream be the real server's socket; the listen path never may.
 #include "../common/tg.h"
 #include <errno.h>
 #include <pthread.h>
@@ -39,6 +46,7 @@
 
 static int g_up = -1, g_lis = -1;
 static const char *g_listen_path;
+static int g_readonly;   // --readonly: forward tg_cmd_readonly commands only
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
@@ -171,6 +179,14 @@ static int serve_client(int cfd) {
         memcpy(&q, hdr, sizeof(q));
         const char *why;
         int v = tg_req_check(&q, &pay, &why);
+        if (g_readonly && !tg_cmd_readonly(q.cmd)) {   // before the TG_UNKNOWN answer: an unknown command drops too
+          say("readonly: command %u (bar %u arg0 %#llx arg1 %#llx) is not a read; dropping the client, nothing of it forwarded",
+              q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1);
+          g_n_refused++;
+          stage_flush();
+          rc = -1;
+          goto out;
+        }
         if (v == TG_REFUSE) {
           say("refusing a request (cmd %u bar %u arg0 %#llx arg1 %#llx): %s; dropping the client, nothing of it forwarded",
               q.cmd, q.bar, (unsigned long long)q.arg0, (unsigned long long)q.arg1, why);
@@ -352,7 +368,7 @@ static void on_term(int sig) {
 }
 
 static void usage(void) {
-  fprintf(stderr, "usage: icudad --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n");
+  fprintf(stderr, "usage: icudad [--readonly] --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n");
   exit(2);
 }
 
@@ -361,22 +377,27 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--listen") && i + 1 < argc) lpath = argv[++i];
     else if (!strcmp(argv[i], "--upstream") && i + 1 < argc) upath = argv[++i];
+    else if (!strcmp(argv[i], "--readonly")) g_readonly = 1;
     else usage();
   }
   if (!lpath || !*lpath || !upath || !*upath) usage();
-  // checked here, before anything touches either path; tg_connect and tg_listen check again
-  if (tg_is_real_socket(upath) || tg_is_real_socket(lpath)) {
-    say("refusing: %s is the real TinyGPU server's socket; iCuda phase 0 never touches it",
-        tg_is_real_socket(upath) ? upath : lpath);
+  // checked here, before anything touches either path; tg_connect and tg_listen check again. The upstream alone may
+  // be the real socket, and only with --readonly AND ICUDAD_REAL_READONLY_OK=1; the listen path never may.
+  int up_real = tg_is_real_socket(upath), real_ok = up_real && tg_real_readonly_ok(g_readonly);
+  if ((up_real && !real_ok) || tg_is_real_socket(lpath)) {
+    say("refusing: %s is the real TinyGPU server's socket; iCuda phase 0 never touches it%s",
+        tg_is_real_socket(lpath) ? lpath : upath,
+        tg_is_real_socket(lpath) ? "" : " (only --readonly with " TG_REAL_READONLY_ENV "=1 may use it as upstream)");
     return 2;
   }
   signal(SIGPIPE, SIG_IGN);
-  if ((g_up = tg_connect(upath)) < 0) return 1;
+  if (real_ok) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
+  if ((g_up = real_ok ? tg_connect_unguarded(upath) : tg_connect(upath)) < 0) return 1;
   if ((g_lis = tg_listen(lpath, 16)) < 0) return 1;
   g_listen_path = lpath;
   signal(SIGTERM, on_term);
   signal(SIGINT, on_term);
-  say("listening on %s, upstream %s", lpath, upath);
+  say("listening on %s, upstream %s%s", lpath, upath, g_readonly ? " (readonly: CFG_READ, MAP_BAR, MMIO_READ only)" : "");
 
   pthread_t th;
   if (pthread_create(&th, NULL, upstream_main, NULL)) { say("pthread_create failed"); return 1; }
