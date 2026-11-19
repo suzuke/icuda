@@ -137,6 +137,8 @@ LISTEN=${LDIR:+$LDIR/icudad.sock}
 NOHELPER=$D/no-bmclear-helper   # never created: macuda's helper path points at nothing
 
 # every command the run uses, built once, so the plan printed by --dry-run is what runs
+KPRED='eventMessage CONTAINS "DART" OR eventMessage CONTAINS "apciec" OR eventMessage CONTAINS "Read Response"'
+KSTART=
 SETSID=(perl -MPOSIX -e 'POSIX::setsid() >= 0 or die "setsid: $!\n"; exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"')
 build_cmds() {
   PREFLIGHT_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK sh "$PREFLIGHT")
@@ -145,10 +147,14 @@ build_cmds() {
   CLIENT_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK TINYNV_SOCKET="$LISTEN" TINYNV_EMERGENCY_BM=0 TINYNV_WATCHDOG=0
               TINYNV_BMCLEAR_HELPER="$NOHELPER" "${SETSID[@]}" "$CLIENT_BIN" "${CLIENT_ARGS[@]}")
   READ_CMD=(env -u ICUDAD_REAL_CARD_OK "$B/robench" "$SOCK" 1 1)
-  KERNLOG_CMD=(log stream --style syslog --predicate 'eventMessage CONTAINS "DART" OR eventMessage CONTAINS "apciec" OR eventMessage CONTAINS "Read Response"')
+  KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
+  KSHOW_CMD=(/usr/bin/log show --style syslog --start "${KSTART:-<run start>}" --predicate "$KPRED")
 }
 build_cmds
+# Counted on the KERNEL's lines only: `log` logs its own invocation, predicate and all, which matches both the
+# predicate and FAULT_RE ("Read Response"). On macuda's step B logs: 404 and 22 fault lines in the two streams.
 FAULT_RE='DART exception|_dartErrorHandler|InvalidPTE|PTE invalid|Read Response'
+faults() { grep -E 'kernel\[0\]' "$1" 2>/dev/null | grep -E -- "$FAULT_RE"; }
 q() { local s= a; for a in "$@"; do s="$s $(printf '%q' "$a")"; done; printf '%s' "${s# }"; }
 
 # ---------------------------------------------------------------- --dry-run: the plan, nothing run
@@ -189,7 +195,8 @@ $([ "$KERNLOG" = 1 ] && echo "  + $(q "${KERNLOG_CMD[@]}") > \$D/kern-stream.log
   + kill -TERM <icudad pid>     # wait at most $STOP_TIMEOUT s for exit 0 and "bus master off and read back"
   + $(q "${READ_CMD[@]}") > \$D/after-read.txt     # ICUDAD_REAL_READONLY_OK=1 from the caller; exit 3 = bus master ON
   + $(q "${PREFLIGHT_CMD[@]}") > \$D/preflight-after.txt     # "VERDICT: OK", DART line
-$([ "$KERNLOG" = 1 ] && echo "  + kill <log stream pid>; grep -E $(q "$FAULT_RE") \$D/kern-stream.log     # must find nothing")
+$([ "$KERNLOG" = 1 ] && echo "  + kill <log stream pid>; $(q "${KSHOW_CMD[@]}") > \$D/kern-show.log
+      kernel[0] lines matching $(q "$FAULT_RE") in either file: must be none")
   + pgrep -f $(q "$SERVER_PAT")     # the same pid as in step 1
 7 VERDICT: PASS / FAIL / INCONCLUSIVE, with "kill reached a live client" and "bus master on at the kill" (the gate needs both yes)
 EOF
@@ -233,6 +240,10 @@ operator_steps() {
     echo "state: icudad pid ${IPID:-none} ($(alive "$IPID" && echo running || echo 'not running')), client pid ${CPID:-none} ($(alive "$CPID" && echo running || echo 'not running')), logs $D"
     alive "$KPID" && echo "the kernel log reader (pid $KPID) is left running into $D/kern-stream.log; kill $KPID when done"
     alive "$CPID" && echo "the client is still running. To go on by hand: kill -KILL $CPID, then watch $D/icudad.log for the teardown; or let it finish."
+    if alive "$IPID" && ! alive "$CPID" && ! grep -q "icudad: WEDGED" "$D/icudad.log" 2>/dev/null; then
+      echo "icudad is not WEDGED and the client is gone: kill -TERM $IPID is safe (icudad exits 0 only after a verified clear;"
+      echo "if it does not exit, it went WEDGED on the stop: then the steps below)."
+    fi
     cat <<EOF
 From icudad's header (icudad/icudad.c, "What an operator does when icudad is WEDGED"):
 1. Leave icudad running: it holds the server session, which keeps the dext from tearing down the DMA mappings under a
@@ -320,6 +331,8 @@ sync
 
 # ---- 2 icudad and its upstream's first reply
 if [ "$KERNLOG" = 1 ]; then
+  KSTART=$(date '+%Y-%m-%d %H:%M:%S')
+  build_cmds
   "${KERNLOG_CMD[@]}" > "$D/kern-stream.log" 2>&1 &
   KPID=$!
   sleep 1
@@ -465,11 +478,17 @@ if [ "$KERNLOG" = 1 ]; then
   sleep 2
   if alive "$KPID"; then
     stop_kernlog
-    KERN=$(grep -v '^Filtering the log data' "$D/kern-stream.log" | grep -Ec -- "$FAULT_RE")
+    # and the log store over the same span, read after the fact: a second reading, in case the stream missed lines
+    "${KSHOW_CMD[@]}" > "$D/kern-show.log" 2>&1
+    src=$?
+    ks=$(faults "$D/kern-stream.log" | wc -l | tr -d ' ')
+    kv=$(faults "$D/kern-show.log" | wc -l | tr -d ' ')
+    say "kernel DART fault lines: $ks in the stream, $kv in log show since $KSTART (log show exit $src)"
+    if [ "$src" != 0 ]; then KERN="unknown (log show failed)"; elif [ "$ks" -ge "$kv" ]; then KERN=$ks; else KERN=$kv; fi
+    { faults "$D/kern-stream.log"; faults "$D/kern-show.log"; } | head -5 | sed 's/^/  kernel: /' | cut -c1-200 | block
   else
     KERN="unknown (the kernel log reader died)"
   fi
-  grep -v '^Filtering the log data' "$D/kern-stream.log" | grep -E -- "$FAULT_RE" | head -5 | sed 's/^/  kernel: /' | block
 fi
 say "kernel DART fault lines over the run: $KERN"
 THIRD=no; grep -q "icudad: client 3 connected" "$D/icudad.log" && THIRD=yes

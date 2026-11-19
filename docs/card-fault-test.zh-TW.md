@@ -76,7 +76,8 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 - **INCONCLUSIVE**（exit 2）：用戶端在觸發前就自己結束了，腳本沒有送 SIGKILL。先看 `client.err` 了解原因再決定要不要重跑。
 - **FAIL**（exit 1）：括號裡會寫出哪一項不符合。如果同時印出 OPERATOR STEPS，先照上一節處理，再來看原因。
 
-`icudad.log`、`client.err`、`kern-stream.log`、`after-read.txt`、`run.log` 都在同一個 `logs/card-fault-<時間>/` 資料夾。
+`icudad.log`、`client.err`、`kern-stream.log`、`kern-show.log`、`after-read.txt`、`run.log` 都在同一個 `logs/card-fault-<時間>/` 資料夾。
+kernel 的 DART 錯誤只算 `kernel[0]` 的行，取 `log stream` 和事後 `log show` 兩者中較多的那個數字。
 
 ## 測試之後
 

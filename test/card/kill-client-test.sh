@@ -58,7 +58,9 @@ run_script() {
     KC_SERVER_PGREP="mock_tg --listen $D/$name/tinygpu.sock" KC_GPU_PGREP="kc-fake-gpu-$name-$$" KC_FAKE_CLIENT="$B/card_fakeclient" \
     KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=200 KC_KILL_MAX_MS=500 \
     ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ${envs[@]+"${envs[@]}"} \
-    bash "$SCRIPT" "$@" >"$D/$name.out" 2>&1
+    bash "$SCRIPT" "$@" >"$D/$name.out" 2>&1 &
+  SPID=$!
+  [ "${RUN_BG:-0}" = 1 ] || wait $SPID
 }
 logdir() { ls -d "$D/$1"/logs/card-fault-* 2>/dev/null | head -1; }
 conns() { grep -c "mock: client connected" "$D/$1.mock.log"; }
@@ -194,9 +196,32 @@ run_script dry -- --dry-run; rc=$?
 check '[ $rc = 0 ] && has "$D/dry.out" "kill -KILL <client pid>" && has "$D/dry.out" "--card --listen /tmp/icuda-card.XXXXXX/icudad.sock --upstream $D/dry/tinygpu.sock"' "the plan names every step (rc $rc)"
 check 'has "$D/dry.out" "TINYNV_EMERGENCY_BM=0 TINYNV_WATCHDOG=0 TINYNV_BMCLEAR_HELPER=" && has "$D/dry.out" "TEST OVERRIDES"' "the client's switches and the overrides are shown"
 check '[ "$(conns dry)" = 0 ] && [ ! -e "$D/dry/logs" ] && [ ! -e "$D/dry/pf.count" ] && [ "$(icudads dry)" = 0 ]' "nothing ran: no connection, no preflight, no log directory, no icudad"
-env KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
+env TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
 check '[ $rc = 0 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ]' \
   "the real run's plan (the real socket is only printed) (rc $rc)"
+
+echo "9: the kernel log reader on (log stream and log show only read the system log): PASS, 0 fault lines"
+start_mock klog
+run_script klog KC_KERNLOG=1 KC_FAKE_MODE=dma -- --owner-present; rc=$?
+L=$(logdir klog)
+check '[ $rc = 0 ] && has "$D/klog.out" "VERDICT: PASS" && has "$D/klog.out" "kernel DART fault lines over the run: 0"' "PASS with the kernel log read, no fault line (rc $rc)"
+check 'has "$L/kern-stream.log" "Filtering the log data" && [ -s "$L/kern-show.log" ] && has "$D/klog.out" "0 in the stream, 0 in log show since "' \
+  "the stream wrote its header, log show read the same span"
+KR=$(sed -n 's/.*kernel log reader pid \([0-9]*\) .*/\1/p' "$D/klog.out" | head -1)
+check '[ -n "$KR" ] && ! kill -0 $KR 2>/dev/null' "the kernel log reader (pid $KR) is not left running"
+
+echo "10: this script interrupted (SIGTERM) during the kill delay: nothing signalled, operator steps, exit 130"
+start_mock intr
+RUN_BG=1 run_script intr KC_FAKE_MODE=dma KC_KILL_MIN_MS=4000 KC_KILL_MAX_MS=4000 -- --owner-present
+for _ in $(seq 1 1000); do grep -q "the kill comes in" "$D/intr.out" 2>/dev/null && break; sleep 0.01; done
+kill -TERM $SPID
+wait $SPID; rc=$?
+IC=$(sed -n 's/.*kill-client: client pid \([0-9]*\)$/\1/p' "$D/intr.out" | head -1)
+check '[ $rc = 130 ] && has "$D/intr.out" "interrupted (SIGTERM): nothing was signalled" && has "$D/intr.out" "==== OPERATOR STEPS"' "exit 130, says so, prints the operator steps (rc $rc)"
+check '[ "$(icudads intr)" = 1 ] && [ -n "$IC" ] && kill -0 $IC 2>/dev/null' "icudad and the client (pid $IC) are both still running"
+check '! has "$D/intr.out" "SIGKILL sent" && ! has "$(logdir intr)/icudad.log" "client 2 gone"' "no kill was sent; icudad still serves the client"
+[ -n "$IC" ] && kill -KILL $IC 2>/dev/null
+pkill -KILL -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/intr/tinygpu.sock"
 
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]
