@@ -108,6 +108,14 @@ test: all
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
+	$(MAKE) --no-print-directory test-toolchain
+
+# the CUDA toolchain's own checks (docs/build.md): make clean's guard on a decoy tree, verify-cubins.sh's manifest and
+# path checks, pins.env's key allowlist. No container runtime, no network, nothing outside a mktemp -d.
+test-toolchain:
+	bash test/make-clean-test.sh
+	bash toolchain/test/verify-cubins-test.sh
+	bash toolchain/test/pins-test.sh
 
 # the latency table; BENCH_SCALE multiplies the iteration counts
 bench: all
@@ -162,9 +170,13 @@ analyze:
 	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
 	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
 
-# build/ also holds the tracked CUDA build pipeline (build/*.sh, docs/build.md), so clean removes only what git
-# ignores there (with the default B, that includes the pipeline's own output, build/out)
+# Removes the output directory, which is pure output (the CUDA toolchain's sources are in toolchain/, its outputs go
+# to build/cuda). Refuses a B that is empty, absolute, "." or "..", climbs out of the tree, starts with "-", or holds
+# files git tracks (test/make-clean-test.sh).
 clean:
-	git ls-files -z --others --ignored --exclude-standard --directory -- $(B) | xargs -0 rm -rf --
+	@b='$(B)'; case "$$b" in ''|/*|.|./|..|../*|*/..|*/../*|*/.|*/./*|-*) \
+	  echo "clean: refusing B='$$b' (must be a relative directory inside this tree)" >&2; exit 1;; esac; \
+	if [ -n "$$(git ls-files -- "$$b" 2>/dev/null)" ]; then echo "clean: refusing B='$$b': git tracks files under it" >&2; exit 1; fi; \
+	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
-.PHONY: all test test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
+.PHONY: all test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean

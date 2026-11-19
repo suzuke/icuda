@@ -20,13 +20,21 @@ pins.env ──► lib.sh (pins, digest check, container wrapper, ARCH list, LLV
  link .......... link-llama.sh      CMake's link.txt as an argv + the CUDA objects ──► out/<arch>/bin/<target>
 ```
 
-`build/pipeline.sh --arch sm_86 --llama <llama.cpp> [step ...]` runs the steps in that order. Every step's exit status
-is fatal, which fixes M17: macuda's `setup.sh cuda` returned 0 after a failed TU. All outputs go to `build/out`
-(`ICUDA_OUT`), which git ignores and `make clean` removes.
+`toolchain/pipeline.sh --arch sm_86 --llama <llama.cpp> [step ...]` runs the steps in that order. Every step's exit
+status is fatal, which fixes M17: macuda's `setup.sh cuda` returned 0 after a failed TU. All outputs go to
+`build/cuda` (`ICUDA_OUT`), which git ignores and `make clean` removes.
 
-**Layout.** `build/` is also the Makefile's output directory. `.gitignore` un-ignores the pipeline files one by one,
-and `make clean` now deletes only what git ignores under `$(B)`. Checked: after `make clean`, the 17 tracked files
-remain and `git status` shows nothing new.
+**Layout.** The sources (scripts, `pins.env`, the manifests, `toolchain/test/`) live in `toolchain/`, which git
+tracks. `build/` stays pure output, as it is for the rest of the Makefile.
+
+`make clean` removes `$(B)` with a plain `rm -rf`, after refusing any B that is:
+- empty, `.`, `..` or absolute;
+- climbing out of the tree, or starting with `-`;
+- holding files that git tracks.
+
+`test/make-clean-test.sh` checks this on a decoy tree. On f314381 (which used git-based deletion and kept the
+pipeline under `build/`), 7 of its 8 cases were red, including `B=` deleting every ignored file and `make clean`
+deleting `build-asan/`.
 
 **Arguments.** ARCH is explicit and comes from an exact list: `sm_86`, `sm_89`, `sm_120a` or `multi`. There is no
 `ioreg` detection and no `sm_12[0-9]*` glob (L18). Every script takes `--help`, and every script that runs anything
@@ -38,11 +46,11 @@ checked with logging stand-ins for each tool on PATH: the log stayed empty.
 
 | input | pin | where | enforced by |
 |---|---|---|---|
-| CUDA image (nvcc and headers) | `nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266`; local Id `sha256:eeb4252fbb86de4ecf06e3a8624ea75d2060f5f476e9cd05656dc1de359ae953`; linux/arm64; CUDA 13.0.3 (nvcc V13.0.88) | `build/pins.env` | `lib.sh`: `repo@digest` only, `--pull=never`, `--network=none`, `--user uid:gid`; the image must already be local and its Id must match; unpinned is refused |
+| CUDA image (nvcc and headers) | `nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266`; local Id `sha256:eeb4252fbb86de4ecf06e3a8624ea75d2060f5f476e9cd05656dc1de359ae953`; linux/arm64; CUDA 13.0.3 (nvcc V13.0.88) | `toolchain/pins.env` | `lib.sh`: `repo@digest` only, `--pull=never`, `--network=none`, `--user uid:gid`; the image must already be local and its Id must match; unpinned is refused |
 | llama.cpp | `401563f10ec60754e688cd3165c1343cf4be9642`, no local edits | `pins.env` | `icb_check_llama` (L19); `ICUDA_ALLOW_DIRTY=1` builds it, marked `-dirty` |
 | host LLVM | major 23 (23.1.5 measured) | `pins.env` | `icb_llvm` (M14) |
-| shim cubins | sha256 of each blob at macuda 4dfe821, with source sha256 and nvcc arguments | `build/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
-| ggml-cuda sm_86 fatbins | 208 sha256s | `build/ggml-cuda-sm_86.fatbins` | `verify-cubins.sh --fatbins`; 2 rows reproduced, 206 observed only |
+| shim cubins | sha256 of each blob at macuda 4dfe821, with source sha256 and nvcc arguments | `toolchain/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
+| ggml-cuda sm_86 fatbins | 208 sha256s | `toolchain/ggml-cuda-sm_86.fatbins` | `verify-cubins.sh --fatbins`; 2 rows reproduced, 206 observed only |
 | macOS SDK | not pinned; chosen by a link test | `sdk.sh` | `SDKROOT` is honoured or refused |
 
 **Where the digest came from.** Local state only. On this Mac:
@@ -82,7 +90,7 @@ With no image present, every script stops and prints that command.
 
 ## Cubin provenance
 
-The shim's kernels, from `build/cubins.manifest`:
+The shim's kernels, from `toolchain/cubins.manifest`:
 
 | cubin (macuda path) | sha256 | bytes | first model | nvcc (in the pinned image) |
 |---|---|---|---|---|
@@ -98,7 +106,7 @@ The shim's kernels, from `build/cubins.manifest`:
 The sources are `libtinycudart/{copy1d,copy2d,keepalive}.cu` and `libtinycublas/gemm.cu` at macuda 4dfe821. Their
 sha256s are in the manifest.
 
-**All 8 are reproduced.** On 2026-11-20, `build/build-cubins.sh --twice` rebuilt each row from its source in the
+**All 8 are reproduced.** On 2026-11-20, `toolchain/build-cubins.sh --twice` rebuilt each row from its source in the
 pinned image (`--network=none`, `--user`, source mounted read-only). Both builds of each row were identical to each
 other and to the committed blob.
 
@@ -123,8 +131,8 @@ compiled, with the 35608-byte fatbin embedded and no `/Users` string in the obje
 **Rebuilding all 208.** This was not done, to keep CPU load off a shared machine. The plan:
 
 ```
-ICUDA_COMPAT_H=<compat header> build/build-ggml-cuda.sh --arch sm_86 --llama <llama.cpp at 401563f10> --jobs 8
-build/verify-cubins.sh --fatbins build/out/sm_86/fatbin
+ICUDA_COMPAT_H=<compat header> toolchain/build-ggml-cuda.sh --arch sm_86 --llama <llama.cpp at 401563f10> --jobs 8
+toolchain/verify-cubins.sh --fatbins build/cuda/sm_86/fatbin
 ```
 
 On a full match, flip the status column to `reproduced` in a reviewed commit. On a mismatch, the inputs differed: the
@@ -133,14 +141,30 @@ two candidates are `DEFS_EXTRA` (assumed empty in macuda's build) and the tree.
 ## How to verify
 
 ```
-build/verify-cubins.sh                                   # files under ../macuda (or ICUDA_MACUDA_DIR): 8 of 8
-build/verify-cubins.sh --git ../macuda                   # blobs at pins.env ICUDA_MACUDA_COMMIT: 8 of 8
-build/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # 208 of 208, status observed-local + reproduced
-build/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
-shellcheck -x -P SCRIPTDIR build/lib.sh build/tinycc build/*.sh
+toolchain/verify-cubins.sh                                   # files under ../macuda (or ICUDA_MACUDA_DIR): 8 of 8
+toolchain/verify-cubins.sh --git ../macuda                   # blobs at pins.env ICUDA_MACUDA_COMMIT: 8 of 8
+toolchain/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # 208 of 208, status observed-local + reproduced
+toolchain/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
+shellcheck -x -P SCRIPTDIR toolchain/lib.sh toolchain/tinycc toolchain/*.sh toolchain/test/*.sh test/make-clean-test.sh
+make test-toolchain                                      # the three tests below (also part of make test)
 ```
 
-`verify-cubins.sh` fails, and exits 1, on each of these (each was checked on a scratch copy):
+`verify-cubins.sh` checks the whole manifest before it reads any file. It rejects:
+- a path listed twice;
+- an absolute path, or one with an empty, `.` or `..` component;
+- a malformed arch, sha256 or size.
+
+In `--root` mode the root is resolved once. A symlink at any component below it fails the row.
+`toolchain/test/verify-cubins-test.sh` covers each of these on synthetic files. On f314381, a repeated row, `..`, `.`
+and a symlinked parent directory were all accepted.
+
+`pins.env` accepts only its nine pin keys, each once. Every switch that loosens a check (`ICUDA_ALLOW_*`,
+`ICUDA_CUDA_IMAGE`) is read from the environment only. All checks run under `LC_ALL=C`.
+`toolchain/test/pins-test.sh` covers this. On f314381, `ICUDA_ALLOW_UNPINNED=1` with `ICUDA_CUDA_IMAGE=evil/image`
+written into pins.env produced a run of `evil/image:latest`. An uppercase-hex digest under `en_US.UTF-8` was
+already refused there; that case is kept as a guard.
+
+`verify-cubins.sh` also fails, and exits 1, on each of these (each was checked on a scratch copy):
 
 - a flipped byte;
 - a missing file;

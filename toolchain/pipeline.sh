@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/pipeline.sh - the build and link steps of macuda's setup.sh, in order, each one fatal on failure.
+# toolchain/pipeline.sh - the build and link steps of macuda's setup.sh, in order, each one fatal on failure.
 # Origin: macuda setup.sh @ 4dfe821 (deps' CUDA headers, llama, cuda, link). Audit E/F row "setup.sh": fix (M17, L18, L19).
 # Changes:
 #   M17  every step's status decides: a failed step stops the pipeline with its exit status (macuda's
@@ -12,7 +12,7 @@
 #
 # Usage: pipeline.sh --arch sm_86|sm_89|sm_120a|multi --llama <llama.cpp checkout> [--jobs N] [--dry-run] [step ...]
 # Steps (default: all, in this order):
-#   cubins   verify the shim's committed cubins for this ARCH against build/cubins.manifest (ICUDA_MACUDA_DIR)
+#   cubins   verify the shim's committed cubins for this ARCH against toolchain/cubins.manifest (ICUDA_MACUDA_DIR)
 #   headers  CUDA headers out of the pinned image            (fetch-cuda-headers.sh)
 #   llama    llama.cpp's CPU-only static tree                 (llama.sh)
 #   ggml     ggml-cuda for ARCH                               (build-ggml-cuda.sh; needs ICUDA_COMPAT_H)

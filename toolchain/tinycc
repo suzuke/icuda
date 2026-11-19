@@ -1,9 +1,9 @@
 #!/bin/bash
-# build/tinycc - the split CUDA compiler for ggml-cuda: device code through nvcc in the digest-pinned CUDA container,
+# toolchain/tinycc - the split CUDA compiler for ggml-cuda: device code through nvcc in the digest-pinned CUDA container,
 # host code through Homebrew clang --cuda-host-only with the fatbin embedded. One Mach-O .o per .cu.
 # Origin: macuda cuda-shim/build/tinycc @ 4dfe821. Audit E/F row "build/tinycc": fix (H6, M13, L21; M14, M16).
 # Changes:
-#   H6   the image is build/pins.env's repo@digest (lib.sh), run with --pull=never; no TINYCC_CUDA_IMAGE tag default
+#   H6   the image is toolchain/pins.env's repo@digest (lib.sh), run with --pull=never; no TINYCC_CUDA_IMAGE tag default
 #   M13  fatbins are written under the per-tree output directory (ICUDA_FATBIN_DIR, inside ICUDA_OUT) through a
 #        mktemp -d staging directory, never /tmp/tinycc_<base>.fatbin; TINYCC_REUSE_FATBIN is gone: every tinycc run
 #        compiles the device half it embeds, so no fatbin from another tree or another user is picked up

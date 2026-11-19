@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/build-ggml-cuda.sh - compile all of ggml's CUDA backend (top-level TUs and template-instances) through tinycc
+# toolchain/build-ggml-cuda.sh - compile all of ggml's CUDA backend (top-level TUs and template-instances) through tinycc
 # and archive it as <out>/<arch>/libggml-cuda.a, with a sha256 list of every fatbin it embedded.
 # Origin: macuda cuda-shim/build/build-ggml-cuda.sh @ 4dfe821. Audit E/F row "build/build-ggml-cuda.sh": fix (M17, L20).
 # Changes:
@@ -14,7 +14,7 @@
 #   --only   rebuild these TU basenames into the existing object set (the archive is still written only when the set
 #            is complete)
 # Environment: ICUDA_COMPAT_H (required; see docs/build.md), ICUDA_DEFS_EXTRA (more -D macros), ICUDA_OUT, and the
-# knobs in lib.sh. Needs build/fetch-cuda-headers.sh to have run first.
+# knobs in lib.sh. Needs toolchain/fetch-cuda-headers.sh to have run first.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -48,7 +48,7 @@ icb_out
 G=$llama/ggml
 OUT=$ICB_OUT/$ICB_ARCH OBJ=$ICB_OUT/$ICB_ARCH/obj LOGD=$ICB_OUT/$ICB_ARCH/logs FAT=$ICB_OUT/$ICB_ARCH/fatbin
 CUDA_HOME=$ICB_OUT/cuda-13
-[ "$ICB_DRY" = 1 ] || [ -f "$CUDA_HOME/include/cublas_v2.h" ] || icb_die "no CUDA headers in $CUDA_HOME: run build/fetch-cuda-headers.sh first"
+[ "$ICB_DRY" = 1 ] || [ -f "$CUDA_HOME/include/cublas_v2.h" ] || icb_die "no CUDA headers in $CUDA_HOME: run toolchain/fetch-cuda-headers.sh first"
 
 # the macro set: macuda's final configuration (MMQ, no VMM, graphs on) and every flash-attention K/V pair
 defs=(-DGGML_CUDA_FORCE_MMQ -DGGML_CUDA_NO_VMM -DGGML_CUDA_USE_GRAPHS -DNDEBUG)

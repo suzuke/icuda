@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034  # the ICB_* results are read by the scripts that source this file
-# build/lib.sh - shared helpers for iCuda's CUDA build pipeline. Sourced, never run. bash 3.2 compatible (macOS /bin/bash).
+# toolchain/lib.sh - shared helpers for iCuda's CUDA build pipeline. Sourced, never run. bash 3.2 compatible (macOS /bin/bash).
 # New file (no macuda origin). It is where the audit E/F fixes for module F live, so every script gets them alike:
-#   H6   the CUDA image by digest from build/pins.env, --pull=never, refused when unpinned unless ICUDA_ALLOW_UNPINNED=1
+#   H6   the CUDA image by digest from toolchain/pins.env, --pull=never, refused when unpinned unless ICUDA_ALLOW_UNPINNED=1
 #   L17  containers run as the calling user (--user), with --network=none; nothing in the pipeline runs as root
 #   M13  temporary files from mktemp, under the pipeline's own output directory, never fixed names in /tmp
 #   M16  paths found from this file's own location; ICUDA_LLVM_PREFIX instead of a hardcoded /opt/homebrew
@@ -10,12 +10,16 @@
 #   L18/L20  ARCH matched against an exact list; rm -rf only on a checked path inside the output directory
 #
 # Environment it reads (all optional):
-#   ICUDA_OUT                    output root (default: build/out, git-ignored)
+#   ICUDA_OUT                    output root (default: build/cuda, inside the Makefile's git-ignored output directory)
 #   ICUDA_ALLOW_UNPINNED=1       allow an unpinned CUDA image (pins.env digest missing, or ICUDA_CUDA_IMAGE set)
 #   ICUDA_CUDA_IMAGE             image reference override; honoured only with ICUDA_ALLOW_UNPINNED=1
 #   ICUDA_ALLOW_UNTESTED_RUNTIME=1  allow Apple's `container` runtime (its flags were never run against this pipeline)
 #   ICUDA_LLVM_PREFIX            Homebrew LLVM prefix (default: `brew --prefix llvm`)
 #   ICUDA_ALLOW_LLVM_MISMATCH=1  allow an LLVM major version other than the pinned one
+
+# The C locale for every check below and every tool the pipeline runs: bracket ranges such as [A-Z] and [a-f] in a
+# case pattern are then byte ranges, not collation ranges that can admit other letters.
+LC_ALL=C; export LC_ALL
 
 ICB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ICB_ROOT=$(dirname "$ICB_DIR")
@@ -38,7 +42,7 @@ icb_not_root() { [ "$(id -u)" -ne 0 ] || icb_die "refusing to run as root: nothi
 
 # The output root. Created on demand; resolved to a physical path so the containment check in icb_rm_rf holds.
 icb_out() {
-  local o=${ICUDA_OUT:-$ICB_DIR/out}
+  local o=${ICUDA_OUT:-$ICB_ROOT/build/cuda}
   case "$o" in /*) ;; *) icb_die "ICUDA_OUT must be an absolute path (got '$o')";; esac
   if [ "$ICB_DRY" = 1 ] && [ ! -d "$o" ]; then ICB_OUT=$o; return 0; fi
   mkdir -p "$o" || icb_die "cannot create $o"
@@ -65,18 +69,23 @@ icb_mountable() {
   case "$1" in /*) ;; *) icb_die "bind mount source must be absolute: $1";; esac
 }
 
-# pins.env: KEY=value lines, keys ICUDA_*, values without quotes, spaces or expansions; nothing in it is executed.
+# pins.env: KEY=value lines, values without quotes, spaces or expansions; nothing in it is executed. Only the keys in
+# ICB_PIN_KEYS are accepted: a pin can only narrow what is built. Every switch that loosens a check
+# (ICUDA_ALLOW_*, ICUDA_CUDA_IMAGE, ICUDA_OUT ...) is read from the environment only, never from this file.
+ICB_PIN_KEYS="ICUDA_CUDA_IMAGE_REPO ICUDA_CUDA_IMAGE_TAG ICUDA_CUDA_IMAGE_DIGEST ICUDA_CUDA_IMAGE_ID ICUDA_CUDA_IMAGE_PLATFORM ICUDA_CUDA_VERSION ICUDA_LLAMA_COMMIT ICUDA_LLVM_MAJOR ICUDA_MACUDA_COMMIT"
 icb_load_pins() {
   local f=$ICB_DIR/pins.env line key val n=0
   [ -f "$f" ] || icb_die "missing $f"
   # the pins come from the file alone: a key the file lacks must not be supplied by the caller's environment
-  unset ICUDA_CUDA_IMAGE_REPO ICUDA_CUDA_IMAGE_TAG ICUDA_CUDA_IMAGE_DIGEST ICUDA_CUDA_IMAGE_ID ICUDA_CUDA_IMAGE_PLATFORM \
-    ICUDA_CUDA_VERSION ICUDA_LLAMA_COMMIT ICUDA_LLVM_MAJOR ICUDA_MACUDA_COMMIT
+  local k seen=" "
+  for k in $ICB_PIN_KEYS; do unset "$k"; done
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue;; esac
     key=${line%%=*}; val=${line#*=}
-    case "$key" in ICUDA_[A-Z0-9_]*) ;; *) icb_die "pins.env: bad key in: $line";; esac
-    case "$key" in *[!A-Z0-9_]*) icb_die "pins.env: bad key in: $line";; esac
+    case "$key" in ''|*[!A-Z0-9_]*) icb_die "pins.env: bad key in: $line";; esac
+    case " $ICB_PIN_KEYS " in *" $key "*) ;; *) icb_die "pins.env: '$key' is not a pin key (allowed: $ICB_PIN_KEYS)";; esac
+    case "$seen" in *" $key "*) icb_die "pins.env: $key is set twice";; esac
+    seen="$seen$key "
     case "$val" in *[!A-Za-z0-9_.:/@+-]*) icb_die "pins.env: value of $key has characters outside [A-Za-z0-9_.:/@+-]";; esac
     printf -v "$key" '%s' "$val"; n=$((n + 1))
   done < "$f"
@@ -98,7 +107,7 @@ icb_image() {
     ICB_IMAGE="$ICUDA_CUDA_IMAGE_REPO@$ICUDA_CUDA_IMAGE_DIGEST"; ICB_PINNED=1
   else
     # TODO(main session, with network) only if pins.env ever loses its digest: see docs/build.md "Pinning the image"
-    [ "${ICUDA_ALLOW_UNPINNED:-0}" = 1 ] || icb_die "the CUDA image is not pinned by digest (build/pins.env ICUDA_CUDA_IMAGE_DIGEST); refusing. ICUDA_ALLOW_UNPINNED=1 builds from the tag, unpinned"
+    [ "${ICUDA_ALLOW_UNPINNED:-0}" = 1 ] || icb_die "the CUDA image is not pinned by digest (toolchain/pins.env ICUDA_CUDA_IMAGE_DIGEST); refusing. ICUDA_ALLOW_UNPINNED=1 builds from the tag, unpinned"
     ICB_IMAGE="$ICUDA_CUDA_IMAGE_REPO:${ICUDA_CUDA_IMAGE_TAG:?pins.env: no digest and no tag}"
   fi
   [ "$ICB_PINNED" = 1 ] || icb_log "WARNING: UNPINNED CUDA image $ICB_IMAGE (ICUDA_ALLOW_UNPINNED=1): device code from this build has no provenance"

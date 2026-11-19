@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/spike-cubin.sh - compile one test kernel to a single-architecture cubin in the pinned CUDA image (the libtinynv
+# toolchain/spike-cubin.sh - compile one test kernel to a single-architecture cubin in the pinned CUDA image (the libtinynv
 # offline suite's fixtures: spike/vecadd.sm{86,90,120}.cubin, printf_kernel.sm120.cubin; needed when the driver's tests
 # are imported, not by the first model).
 # Origin: macuda cuda-shim/build/spike-cubin.sh @ 4dfe821. Audit E/F row "build/spike-cubin.sh": keep, minor fix (H6, L21).

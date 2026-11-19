@@ -1,25 +1,4 @@
 build/
-# build/ is the Makefile's output directory AND the home of the tracked CUDA build pipeline (docs/build.md): its
-# contents stay ignored except the pipeline's own files, listed one by one so nothing else is picked up by accident
-!/build/
-/build/*
-!/build/build-backend-reg.sh
-!/build/build-cubins.sh
-!/build/build-ggml-cuda.sh
-!/build/cc-one.sh
-!/build/container-runtime.sh
-!/build/cubins.manifest
-!/build/fetch-cuda-headers.sh
-!/build/ggml-cuda-sm_86.fatbins
-!/build/lib.sh
-!/build/link-llama.sh
-!/build/llama.sh
-!/build/pins.env
-!/build/pipeline.sh
-!/build/sdk.sh
-!/build/spike-cubin.sh
-!/build/tinycc
-!/build/verify-cubins.sh
 build-asan/
 third_party/
 logs/

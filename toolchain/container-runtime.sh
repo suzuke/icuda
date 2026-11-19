@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/container-runtime.sh - print the Linux-container runtime that runs nvcc on this Mac.
+# toolchain/container-runtime.sh - print the Linux-container runtime that runs nvcc on this Mac.
 # Origin: macuda cuda-shim/build/container-runtime.sh @ 4dfe821. Audit E/F row "build/container-runtime.sh": keep.
 # Changes: none in behaviour; bash, --help. Which runtimes the pipeline actually accepts is decided in lib.sh
 # (icb_runtime): Docker is tested, Apple's `container` is refused unless ICUDA_ALLOW_UNTESTED_RUNTIME=1.

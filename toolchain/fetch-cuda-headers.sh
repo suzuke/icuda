@@ -1,9 +1,9 @@
 #!/bin/bash
-# build/fetch-cuda-headers.sh - copy the CUDA Toolkit headers the host compile needs out of the pinned CUDA image into
+# toolchain/fetch-cuda-headers.sh - copy the CUDA Toolkit headers the host compile needs out of the pinned CUDA image into
 # <out>/cuda-13 (include/, version.txt). They are NVIDIA's (CUDA Toolkit EULA) and never enter the repository.
 # Origin: macuda cuda-shim/build/fetch-cuda-headers.sh @ 4dfe821. Audit E/F row "build/fetch-cuda-headers.sh": fix (H6, L17).
 # Changes:
-#   H6   the image is build/pins.env's repo@digest, present locally (never pulled), run with --pull=never
+#   H6   the image is toolchain/pins.env's repo@digest, present locally (never pulled), run with --pull=never
 #   L17  the container runs as the calling user (--user), not root, with --network=none; the copy lands in a mktemp -d
 #        staging directory and is renamed into place only when complete, so a partial tree never passes the presence
 #        check and a re-run cannot nest include/include; version.txt states the image's real CUDA version (macuda

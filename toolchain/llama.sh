@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/llama.sh - configure and build llama.cpp's CPU-only static tree (<llama>/build-null) at the pinned commit; its
+# toolchain/llama.sh - configure and build llama.cpp's CPU-only static tree (<llama>/build-null) at the pinned commit; its
 # link lines are what link-llama.sh replays with the CUDA backend inserted.
 # Origin: macuda setup.sh @ 4dfe821, function llama() (lines 74-88). Audit E/F row "setup.sh": fix (L19, M16).
 # Changes:

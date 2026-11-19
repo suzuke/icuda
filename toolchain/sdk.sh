@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/sdk.sh - print the macOS SDK this tree builds against: the first candidate that links a one-line program.
+# toolchain/sdk.sh - print the macOS SDK this tree builds against: the first candidate that links a one-line program.
 # Origin: macuda cuda-shim/build/sdk.sh @ 4dfe821. Audit E/F row "build/sdk.sh": fix (L16).
 # Changes: the probe files come from mktemp -d (L16: was ${TMPDIR:-/tmp}/sdk-probe-$$, predictable when TMPDIR is
 # unset) and are removed by a trap on the checked directory; the hardcoded 26.2/26.5 SDK candidates are gone (they

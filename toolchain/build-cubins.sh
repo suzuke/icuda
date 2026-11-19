@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/build-cubins.sh - rebuild the shim's own kernels (build/cubins.manifest) from their sources in the
+# toolchain/build-cubins.sh - rebuild the shim's own kernels (toolchain/cubins.manifest) from their sources in the
 # digest-pinned CUDA image and compare each result with the manifest's hash.
 # Origin: macuda cuda-shim/libtinycublas/bf16-20260921/build-gemm-cubin.sh @ 4dfe821 (the only cubin rebuild recipe;
 # it compared hashes on a remote box). Audit E/F row "bf16-20260921/build-gemm-cubin.sh": keep as the basis for M15,

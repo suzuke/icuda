@@ -1,6 +1,6 @@
-# build/cubins.manifest - the shim's own GPU kernels, as committed in macuda, with source and build command.
-# New file (no macuda origin). Audit E/F M15 (cubin provenance), H6 (image). Checked by build/verify-cubins.sh;
-# rebuilt and compared by build/build-cubins.sh in the digest-pinned image (build/pins.env).
+# toolchain/cubins.manifest - the shim's own GPU kernels, as committed in macuda, with source and build command.
+# New file (no macuda origin). Audit E/F M15 (cubin provenance), H6 (image). Checked by toolchain/verify-cubins.sh;
+# rebuilt and compared by toolchain/build-cubins.sh in the digest-pinned image (toolchain/pins.env).
 #
 # Hashes: sha256 of the git blobs at macuda ICUDA_MACUDA_COMMIT (4dfe821de82b44ce68d2f2ed9955bc80cf8965e5), computed
 # 2026-11-20 with  git -C macuda cat-file blob 4dfe821:<path> | shasum -a 256 ; the working-tree files were identical.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/cc-one.sh - compile one ggml-cuda translation unit through tinycc; prints "ok <base>" or "FAIL <base>".
+# toolchain/cc-one.sh - compile one ggml-cuda translation unit through tinycc; prints "ok <base>" or "FAIL <base>".
 # Origin: macuda cuda-shim/build/cc-one.sh @ 4dfe821. Audit E/F row "build/cc-one.sh": keep, fold into M16 (L22).
 # Changes (L22): the include and macro lists no longer travel as unquoted strings ($INC $DEFS $FA, split on spaces):
 # includes are built here from ICUDA_GGML_DIR as single quoted words, and the macros are read from ICUDA_DEFS_FILE,

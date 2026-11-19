@@ -1,5 +1,5 @@
 #!/bin/bash
-# build/build-backend-reg.sh - compile ggml's backend registry (ggml-backend-reg.cpp) with GGML_USE_CUDA on, from the
+# toolchain/build-backend-reg.sh - compile ggml's backend registry (ggml-backend-reg.cpp) with GGML_USE_CUDA on, from the
 # llama.cpp CMake tree's own compile_commands.json, to <out>/ggml-backend-reg.cuda.o. link-llama.sh places it ahead of
 # libggml.a so the archive's registry-less copy is never pulled.
 # Origin: macuda cuda-shim/build/build-backend-reg.sh @ 4dfe821. Audit E/F row "build/build-backend-reg.sh": keep.
@@ -27,7 +27,7 @@ if [ "$ICB_DRY" = 1 ]; then
   echo "+ from $cc: the ggml-backend-reg.cpp entry, with -DGGML_USE_CUDA added and -o $out, run as an argv (no shell)"
   exit 0
 fi
-[ -f "$cc" ] || icb_die "no $cc: configure and build llama.cpp first (build/llama.sh)"
+[ -f "$cc" ] || icb_die "no $cc: configure and build llama.cpp first (toolchain/llama.sh)"
 python3 -I - "$cc" "$out" <<'PY'
 import json, os, shlex, subprocess, sys
 cc, out = sys.argv[1], sys.argv[2]
