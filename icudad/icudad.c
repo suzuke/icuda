@@ -145,8 +145,7 @@ static int serve_client(int cfd) {
       if (!mlen && (size_t)(end - p) >= sizeof(tg_req_t)) {
         tg_req_t q;
         memcpy(&q, p, sizeof(q));
-        uint64_t pay = tg_req_payload(&q);
-        if (pay > TG_MAX_PAYLOAD) goto refuse;
+        uint64_t pay = tg_req_payload(&q);   // never whole here when over the limit: the check is below
         if ((uint64_t)(end - p) >= sizeof(q) + pay) { forward_whole(p, sizeof(q) + (size_t)pay); p += sizeof(q) + pay; continue; }
       }
       if (mlen < sizeof(tg_req_t)) {

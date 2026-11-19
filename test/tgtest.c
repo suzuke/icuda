@@ -293,16 +293,24 @@ static void part_c(tgc_proc_t *proxy) {
   CHECK(tgc_log_has(log_b, "off=0x210004") && !tgc_log_has(log_b, "cmd=7 bar=0 off=0x210008"), "the server saw the write before the cut header and nothing of it");
 
   // a payload over server.c's 64 MB bulk buffer: refused whole, the client dropped, nothing of it forwarded
-  c = tgc_connect_wait(sock_p, 3000);
-  CHECK(c >= 0 && !tgc_send_req(c, CMD_MMIO_WRITE, 1, 0x900000, (64ull << 20) + 4, 0) && !tg_send_all(c, g_cut, 4096), "oversized write sent");
+  // twice: header and payload in one send (seen whole in one read), and the header alone first (seen in pieces)
   char x;
-  CHECK(c >= 0 && recv(c, &x, 1, 0) == 0, "icudad dropped the client that sent it");
-  if (c >= 0) close(c);
+  for (int split = 0; split < 2; split++) {
+    c = tgc_connect_wait(sock_p, 3000);
+    tg_req_t big = {.cmd = CMD_MMIO_WRITE, .bar = 1, .arg0 = 0x900000, .arg1 = (64ull << 20) + 4};
+    static uint8_t m[sizeof(big) + 4096];
+    memcpy(m, &big, sizeof(big));
+    int sent = c >= 0 && (split ? !tg_send_all(c, m, sizeof(big)) : !tg_send_all(c, m, sizeof(m)));
+    if (split && sent) { usleep(20000); tg_send_all(c, m + sizeof(big), 4096); }   // may fail: icudad has dropped us
+    CHECK(sent, "oversized write sent (%s)", split ? "header first" : "in one send");
+    CHECK(c >= 0 && recv(c, &x, 1, 0) == 0, "icudad dropped the client that sent it (%s)", split ? "header first" : "in one send");
+    if (c >= 0) close(c);
+  }
   c = tgc_connect_wait(sock_p, 3000);
   CHECK(c >= 0 && rd32(c, 0, 0x2000) == 0xfeedf00d, "next client served after the refusal");
   if (c >= 0) close(c);
   CHECK(!tgc_log_has(log_b, "cmd=7 bar=1 off=0x900000"), "the server never saw the oversized request");
-  CHECK(tgc_log_has(log_p, "payload is over 67108864 bytes"), "icudad said why");
+  CHECK(count_lines(log_p, "payload is over 67108864 bytes") == 2, "icudad said why, both times");
 
   // a half-close: requests sent, the sending side shut, replies still read; all of them must come
   c = tgc_connect_wait(sock_p, 3000);
