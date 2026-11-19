@@ -4,7 +4,7 @@
 
 iCuda runs unmodified CUDA programs (llama.cpp, stable-diffusion.cpp) on an NVIDIA card in a Thunderbolt enclosure
 attached to an Apple Silicon Mac. It talks to the card through [TinyGPU](https://github.com/tinygrad/tinygpu_releases),
-tinygrad's signed DriverKit extension, which is the only way onto the PCI bus from macOS userspace.
+tinygrad's signed DriverKit extension, for now; the transport is built so that an own DriverKit extension can replace it.
 
 It is the successor to [macuda](https://github.com/suzuke/macuda). macuda proved the stack; iCuda redesigns it around
 one rule macuda learned the hard way: **while the card has bus mastering on, exactly one long-lived owner must be

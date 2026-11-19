@@ -2,10 +2,12 @@
 
 狀態：草案（2026-11-19）。來源：macuda 從 M1 到 M7 的 DART panic 調查，以及從零安裝時踩到的坑。
 
-## 前提：TinyGPU 換不掉
+## 前提：TinyGPU 是目前的傳輸方式，不是固定前提
 
-macOS 上，只有 tinygrad 簽署過的 TinyGPU DriverKit 擴充能讓使用者空間碰到 PCI 裝置。iCuda 的所有設計都以它為前提，
-把它當成一條「生命週期不可信、但無法替換」的通道。
+現在 macOS 上能讓使用者空間碰到 PCI 裝置的，是 tinygrad 簽署過的 TinyGPU DriverKit 擴充（它的 dext 帶有 Apple 核發、
+涵蓋所有 NVIDIA 與 AMD 卡的 `driverkit.transport.pci` 權限；能開它的只有帶 `userclient-access` 的 TinyGPU.app）。
+iCuda 先建在它上面，把它當成一條「生命週期不可信」的通道；傳輸層一開始就設計成可以換成 iCuda 自己的 dext
+（BAR 直接映射進驅動程序），見 roadmap D0。有更好的方案就換。
 
 | TinyGPU 的現實 | 後果 |
 |---|---|
@@ -77,6 +79,20 @@ macuda 的 libtinycudart 和 libtinycublas：讓 llama.cpp 和 stable-diffusion.
 ### 文件
 
 說明只維護一份來源。CLI 的提示、README 和安裝指南如果互相矛盾，要由測試抓出來。
+
+## 已定案的決定（2026-11-19，依 docs/audit/A-B-transport-teardown.md）
+
+1. **崩潰時的安全處理在程序外面。** libicuda 的 signal handler 只做 async-signal-safe 的事（標記遺失、`_exit`），
+   不碰 socket。用戶端斷線時由 icudad 用自己完整的連線關 bus master：先把送到一半的上游訊息送完、收齊欠的回覆
+   （有時限），再讀 PCI_COMMAND、清掉 bit 2、讀回確認。這個清除是無條件的，不看追蹤到的流量
+   （dext 的 `Start_Impl` 自己就會開 bus master）。
+2. **每一次等待都有上限。** 用戶端這邊：逾時就標記遺失、斷線，由 icudad 收尾。icudad 對 TinyGPU 伺服器這邊：
+   **逾時絕不關上游連線**（關掉正是 dext bug 的觸發條件），而是進入 wedged 狀態、拒絕新用戶端、回報；
+   只有讀回 PCI_COMMAND 確認 bit 2 已清，才可以關上游。
+3. **session 不跨 fork 存活。** 子程序繼承到的連線一律視為失效，結束時不執行收尾。
+
+M3（程序內緊急清除）在卡上驗證過，它的取代者還沒有。所以**在 iCuda 第一次跑模型之前，必須先在卡上做一次故障測試**
+（有 owner 在場）：跑到一半 SIGKILL 用戶端，結果是 bus master 關閉、沒有 panic。
 
 ## 不變的原則
 
