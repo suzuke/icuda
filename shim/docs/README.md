@@ -1,0 +1,104 @@
+# Module E: the CUDA runtime and cuBLAS shims
+
+`libicudart.a` and `libicublas.a` let llama.cpp's ggml-cuda, compiled by clang, run on libicuda (`libicuda/include/tinynv.h`).
+They are ported from macuda's `cuda-shim/libtinycudart` and `cuda-shim/libtinycublas` (macuda @ 4dfe821), following the
+audit `docs/audit/E-F-shim-build.md`. Each source file names its origin and its audit row in its first lines.
+
+| Path | What | Audit row |
+|---|---|---|
+| `cudart/cudart.c` | init, errors, allocations, kernel registration, the classic launch ABI | rewrite (H1, H4, M2, M3, M9, M11, L2, L5, L9, L10) |
+| `cudart/cudart_api.c` | streams, events, copies, device queries, launches with attributes | fix (H2, H3, M3, M4, M12, L1, L3, L4, L6, L7, L11, L15) |
+| `cudart/graph.c` | stream capture and graphs | fix (M5, L4) |
+| `cudart/fatbin.c` | fatbin and cubin parsing | rewrite (M1) |
+| `cudart/hostpool.c`, `hostpool.h` | pinned host memory pool | fix (M8, L8) |
+| `cudart/demangle.cpp` | LLVM's demangler, for kernel-name matching | keep |
+| `cublas/cublas.c` | cuBLAS and cuBLASLt | fix (H2, H5, M6, M7 guard, M10, L12, L13) |
+| `cublas/gemm.cu`, `kernels/*.cu` | device code; the cubins are macuda's committed ones, checked against `toolchain/cubins.manifest` | keep (gemm.cu: M7 one-line fix) |
+| `include/icudart_compat.h` | the classic launch ABI declarations for C++ host code | keep |
+| `shim.mk` | build and test rules, included by the top Makefile | fix (M14, M15, M16 partly) |
+
+## Build and test
+
+- `make` builds `build/libicudart.a` and `build/libicublas.a` (the names `toolchain/link-llama.sh` reads), and the tests.
+  `SHIM_ARCH=sm_86|sm_120|multi` picks the embedded cubins (default sm_120).
+- `make test` runs `test-shim`: `findings` (one or more cases per finding, on the recording driver
+  `test/mock_tinynv.c`), `threads`, macuda's ported tests on libicuda's null device (`ICUDA_NULL_DEVICE=1`), and
+  `tools/coverage.sh --check`.
+- `make test-asan` runs the same with ASan and UBSan; `make test-tsan` runs `threads` under ThreadSanitizer.
+- `make fuzz-e` runs `test/fuzz_e.c` (ASan + UBSan, fixed seed): GEMM arguments against a cuBLAS-contract oracle, and
+  mutated fatbins through the parser. `FUZZ_E_ITERS=n` changes the count (default 20000 of each).
+- `make analyze` includes `analyze-shim` (clang's static analyzer over the shim's C files).
+- `make test-shim-red` builds `findings` against macuda's shim sources and checks every case marked RED fails there
+  and every case marked GREEN passes. It is not part of `make test` (precedent: `test-xport-red`).
+
+Every test runs under `env -u TINYNV_SOCKET -u TINYNV_PCI` and refuses to start if either is set: none of them touches a card.
+
+## Findings
+
+Fixed means changed in the source and covered by a case that fails on macuda and passes here (`make test-shim-red`),
+unless noted.
+
+| Finding | Status | Tests |
+|---|---|---|
+| H1 last error per thread, sticky errors | fixed | `h1_*`, `threads` |
+| H2 stream handles in cuBLAS and the runtime | fixed | `h2_*`, `threads` |
+| H3 copy direction from ownership; invalid kinds | fixed | `h3_*` |
+| H4 classic-ABI state per thread; init once | fixed | `h4_*`, `threads` (TSan) |
+| H5 GEMM argument validation (`CUBLAS_STATUS_INVALID_VALUE`) | fixed | `h5_*`, `fuzz_e` |
+| H6 CUDA image pinned by a mutable tag | **deferred**: module F (build/container); the shim never pulls an image | - |
+| M1 bounded fatbin/cubin parsing | fixed | `m1_*`, `fuzz_e`, `test_pick_image` |
+| M2 `cudaSetupArgument` bounds and size | fixed | `m2_*` |
+| M3 error codes | fixed | `m3_*` |
+| M4 launch attributes | fixed | `m4_*` |
+| M5 capture per stream, modes, recorded copies, node introspection, recording ended | fixed (introspection returns the real nodes rather than NotSupported) | `m5_*`, `link_smoke` |
+| M6 TF32 only on request | fixed | `m6_*`, `batched_capture` |
+| M7 scalar GEMM `int` index | **partly**: `gemm.cu` fixed; until the cubins are rebuilt from it, a scalar-kernel GEMM with an operand past `INT_MAX` elements is refused with `NOT_SUPPORTED` on the host. The cubin rebuild is module F's (M15: container build, manifest hashes) | `m7_scalar_guard` |
+| M8 host pool size overflow | fixed | `m8_hostpool`, `link_smoke` |
+| M9 NULL and pre-init dereferences | fixed | `m9_*` |
+| M10 lazy globals in cuBLAS | fixed | `m10_cublas_threads`, `threads` |
+| M11 null device only on request | fixed (`ICUDA_NULL_DEVICE=1`) | `m11_*` |
+| M12 capabilities not provided report 0 | fixed | `m12_attrs` |
+| M13 `tinycc` temp files | **deferred**: module F; `tinycc` is not imported | - |
+| M14 unpinned host LLVM | **deferred**: module F; `shim.mk` takes LLVM from one place (`ICUDA_LLVM_PREFIX`) and names it when missing | - |
+| M15 committed cubins without in-tree rebuild | **deferred**: module F; `shim.mk` embeds cubins only after `toolchain/verify-cubins.sh` checks their hashes | - |
+| M16 not relocatable, home path in the release | **deferred**: module F; the shim objects are built with `-ffile-prefix-map` | - |
+| M17 `setup.sh cuda` false success | **deferred**: module F; `setup.sh` is not part of the shim | - |
+| M18 `install.sh` unverified unzip | **deferred**: module F | - |
+| L1 per-card props; props and attributes agree | fixed (arch table 86/89/120; errors propagate) | `m12_attrs` |
+| L2 `cudaSetDevice` ordinal, `cudaGetDeviceCount` with no device | fixed | `l2_set_device`, `m9_init_fail` |
+| L3 `cudaEventDestroy` | fixed | `l3_event_destroy` |
+| L4 stream/event flags; event record and wait in a capture | fixed | `l4_flags`, `m5_*` |
+| L5 error strings | fixed | `l5_error_strings` |
+| L6 occupancy | fixed | `l6_occupancy` |
+| L7 `cudaDeviceGetPCIBusId` length | fixed | `l7_pcibus` |
+| L8 unchecked allocations | fixed (by reading; no allocation-failure injection) | - |
+| L9 unregister, long names, overload collisions | fixed | `l9_unregister` |
+| L10 InvalidDeviceFunction, InvalidMemcpyDirection | fixed | `m3_unresolved_kernel`, `h3_invalid_kind` |
+| L11 2D copy extents | fixed | `l11_2d_overflow` |
+| L12 split-K counters after a failed split | fixed | `l12_splitk_reset` |
+| L13 `cublasCreate` leak and NOT_INITIALIZED | fixed | `m9_init_fail` |
+| L14 internal symbols exported | fixed (hidden visibility) | `tools/coverage.sh --check` |
+| L15 `cudaFuncGetAttributes` sizes | fixed | `l15_func_attrs` |
+| L16-L23 build scripts | **deferred** or not imported: module F | - |
+
+Unsupported entry points fail with `cudaErrorNotSupported` / `CUBLAS_STATUS_NOT_SUPPORTED` and log once each
+(`stubs_fail_loud`). The status of every exported entry point is in `api-coverage.md`, generated from `api-status`.
+
+## Changes to macuda's tests, on purpose
+
+- `link_smoke.c`: hostpool calls renamed; `cudaHostUnregister` reports `cudaErrorHostMemoryNotRegistered`; the capture
+  runs on a created stream (the legacy stream is not capturable, as in CUDA); `cudaGraphGetNodes` reports the graph's
+  two nodes (a memset and a copy) and the kernel-attribute query refuses the memset node.
+- `splitk_dispatch.c`, `splitk_check.sh`: `icublas_` names; `env -u` for the socket; under a capture the split counters'
+  zeroing is recorded too, so the ON arm's capture holds 1 fill and replays 3 nodes.
+- `batched_capture.c`: `icudart_`/`icublas_` names; sets `CUBLAS_TF32_TENSOR_OP_MATH`, as ggml does (M6).
+- `test_pick_image.c`: `icudart_` names; links the archive instead of including `fatbin.c`.
+
+## Driver API wanted from libicuda (not changed here)
+
+- `tinynv_ptr_kind(dev, p, n)`: whether a range is device memory, so the shim need not keep its own allocation registry.
+- A NULL stream refused on hardware (the null device treats it as "host"), so a shim bug cannot pass silently.
+- A query for the sticky lost-device latch, so `cudaErrorLaunchFailure` can come from the driver.
+- `tinynv_sm_fits` and a kernel-name list exported as API (today `arch_compat.h` is header-only and the shim reads the
+  cubin's section table itself).
+- The null device's `tinynv_launch` updates `submitted` and its announcement outside `g_lock` (a race under threads).

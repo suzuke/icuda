@@ -10,7 +10,7 @@ ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
 all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient \
-     libicuda drv-tests
+     libicuda drv-tests shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
 # One block per module, so the module agents each edit their own lines: glue (src/drv), module C bring-up
@@ -153,6 +153,7 @@ test: all
 	bash libicuda/test/handler_reach.sh
 	bash $(DRV_T)/run.sh $(B)
 	$(MAKE) --no-print-directory test-toolchain
+	$(MAKE) --no-print-directory test-shim
 
 # the CUDA toolchain's own checks (docs/build.md): make clean's guard on a decoy tree, verify-cubins.sh's manifest and
 # path checks, pins.env's key allowlist. No container runtime, no network, nothing outside a mktemp -d.
@@ -189,6 +190,7 @@ test-asan:
 	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && \
+	$(MAKE) --no-print-directory B=$(BA) test-shim-run && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
 
@@ -208,6 +210,7 @@ test-tsan:
 	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle recycle_queued && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-tsan: ThreadSanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-tsan: no ThreadSanitizer report from icudad"
+	$(MAKE) --no-print-directory test-shim-tsan
 
 # clang's static analyzer over common/, icudad/ and libicuda/src/. It exits 0 on findings, so the target fails on any output instead.
 # Then the driver (libicuda/src/{drv,bringup,exec}): the findings macuda's own files already had are listed in
@@ -216,6 +219,7 @@ analyze:
 	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
 	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
 	@bash $(DRV_T)/analyze.sh -std=c11 -D_DARWIN_C_SOURCE $(DRV_INC) -- $(DRV_G) $(DRV_C) $(DRV_D)
+	@$(MAKE) --no-print-directory analyze-shim
 
 # Removes the output directory, which is pure output (the CUDA toolchain's sources are in toolchain/, its outputs go
 # to build/cuda). Refuses a B that is empty, absolute, "." or "..", climbs out of the tree, starts with "-", or holds
@@ -227,3 +231,8 @@ clean:
 	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
 .PHONY: all libicuda drv-tests test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
+
+# module E: the CUDA runtime and cuBLAS shims (libicudart.a, libicublas.a) and their tests. -include: the clean test's
+# decoy tree (test/make-clean-test.sh) holds only this Makefile; in a checkout a missing shim.mk still fails loudly, as
+# `all` then has no rule for `shim`.
+-include shim/shim.mk
