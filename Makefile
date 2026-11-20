@@ -10,7 +10,7 @@ ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
 all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient \
-     libicuda drv-tests shim
+     libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
 # One block per module, so the module agents each edit their own lines: glue (src/drv), module C bring-up
@@ -232,7 +232,11 @@ clean:
 
 .PHONY: all libicuda drv-tests test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
 
-# module E: the CUDA runtime and cuBLAS shims (libicudart.a, libicublas.a) and their tests. -include: the clean test's
-# decoy tree (test/make-clean-test.sh) holds only this Makefile; in a checkout a missing shim.mk still fails loudly, as
-# `all` then has no rule for `shim`.
+# module E: the CUDA runtime and cuBLAS shims (libicudart.a, libicublas.a) and their tests. A hard include for every
+# goal but `clean`, so a checkout without shim/shim.mk stops here (shim/test/makefile-guard.sh); `clean` alone does not
+# need it (test/make-clean-test.sh runs it in a tree holding only this Makefile).
+ifneq ($(filter-out clean,$(or $(MAKECMDGOALS),all)),)
+include shim/shim.mk
+else
 -include shim/shim.mk
+endif

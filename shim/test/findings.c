@@ -751,6 +751,88 @@ static int l15_func_attrs(void) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// cuBLAS type table and cuBLASLt attributes (verifier findings on 91947b5)
+
+// stderr of fn, into out (NUL-terminated)
+static void capture_stderr(void (*fn)(void), char *out, size_t cap) {
+  char path[] = "/tmp/icuda-cap.XXXXXX";
+  int fd = mkstemp(path);
+  out[0] = 0;
+  if (fd < 0) return;
+  unlink(path);
+  fflush(stderr);
+  int saved = dup(2);
+  dup2(fd, 2);
+  fn();
+  fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  lseek(fd, 0, SEEK_SET);
+  ssize_t n = read(fd, out, cap - 1);
+  out[n > 0 ? n : 0] = 0;
+  close(fd);
+}
+static int count_of(const char *hay, const char *needle) { int c = 0; for (const char *q = hay; (q = strstr(q, needle)); q++) c++; return c; }
+static cublasStatus_t gemm_ex_types(cublasHandle_t h, cudaDataType ab, cudaDataType c, cublasComputeType_t ct) {
+  static const uint16_t one_h = 0x3c00, zero_h = 0;
+  float *A = dmalloc(4096), *B = dmalloc(4096), *C = dmalloc(4096);
+  int half = ct == CUBLAS_COMPUTE_16F || ct == CUBLAS_COMPUTE_16F_PEDANTIC;
+  return cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, 8, 8, 8, half ? (const void *)&one_h : (const void *)&one, A, ab, 8, B, ab, 8,
+                      half ? (const void *)&zero_h : (const void *)&zero, C, c, 8, ct, CUBLAS_GEMM_DEFAULT);
+}
+static int gemm_types_table(void) {
+  cublasHandle_t h = blas();
+  struct { cudaDataType ab, c; cublasComputeType_t ct; const char *what; } refused[] = {
+    { CUDA_R_32F, CUDA_R_16F, CUBLAS_COMPUTE_32F, "f32 into f16 C" }, { CUDA_R_32F, CUDA_R_16BF, CUBLAS_COMPUTE_32F, "f32 into bf16 C" },
+    { CUDA_R_16BF, CUDA_R_16F, CUBLAS_COMPUTE_32F, "bf16 into f16 C" }, { CUDA_R_16F, CUDA_R_16BF, CUBLAS_COMPUTE_32F, "f16 into bf16 C" },
+    { CUDA_R_32F, CUDA_R_16F, CUBLAS_COMPUTE_32F_FAST_TF32, "f32 FAST_TF32 into f16 C" },
+  }, served[] = {   // what ggml-cuda passes (shim/docs/gemm-types.md)
+    { CUDA_R_32F, CUDA_R_32F, CUBLAS_COMPUTE_32F, "f32" }, { CUDA_R_16F, CUDA_R_16F, CUBLAS_COMPUTE_16F, "f16 COMPUTE_16F" },
+    { CUDA_R_16F, CUDA_R_32F, CUBLAS_COMPUTE_32F, "f16 into f32" }, { CUDA_R_16BF, CUDA_R_16BF, CUBLAS_COMPUTE_32F, "bf16" },
+    { CUDA_R_16BF, CUDA_R_32F, CUBLAS_COMPUTE_32F, "bf16 into f32" }, { CUDA_R_16F, CUDA_R_16F, CUBLAS_COMPUTE_32F, "f16 COMPUTE_32F into f16" },
+  };
+  for (unsigned i = 0; i < sizeof refused / sizeof refused[0]; i++)
+    NO_LAUNCH(gemm_ex_types(h, refused[i].ab, refused[i].c, refused[i].ct), CUBLAS_STATUS_NOT_SUPPORTED, refused[i].what);
+  for (unsigned i = 0; i < sizeof served / sizeof served[0]; i++) {
+    int b = mock_count(MOCK_LAUNCH, 0);
+    cublasStatus_t st = gemm_ex_types(h, served[i].ab, served[i].c, served[i].ct);
+    CHECK(st == CUBLAS_STATUS_SUCCESS && mock_count(MOCK_LAUNCH, 0) > b, "%s is served (status %d)", served[i].what, (int)st);
+  }
+  return 0;
+}
+static cublasStatus_t g_int8[2];
+static void int8_twice(void) {
+  cublasHandle_t h = blas();
+  for (int i = 0; i < 2; i++) g_int8[i] = gemm_ex_types(h, CUDA_R_8I, CUDA_R_32I, CUBLAS_COMPUTE_32I);
+}
+static int gemm_types_logged(void) {
+  static char out[1 << 14];
+  capture_stderr(int8_twice, out, sizeof out);
+  CHECK(g_int8[0] == CUBLAS_STATUS_NOT_SUPPORTED && g_int8[1] == CUBLAS_STATUS_NOT_SUPPORTED, "an int8 GemmEx is NOT_SUPPORTED (%d, %d)", g_int8[0], g_int8[1]);
+  CHECK(count_of(out, "type combination") == 1, "and says so once (%d times)", count_of(out, "type combination"));
+  return 0;
+}
+static int lt_attributes(void) {
+  cublasLtMatmulDesc_t op = NULL; cublasLtMatrixLayout_t l = NULL;
+  CHECK(cublasLtMatmulDescCreate(&op, CUBLAS_COMPUTE_32F, CUDA_R_32F) == CUBLAS_STATUS_SUCCESS &&
+        cublasLtMatrixLayoutCreate(&l, CUDA_R_32F, 8, 8, 8) == CUBLAS_STATUS_SUCCESS, "descriptors");
+  cublasOperation_t tr = CUBLAS_OP_T; int32_t cnt = 2; int64_t stride = 64; const float *sp = &one;
+  // what ggml-cuda's fp8.cu sets
+  CHECK(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_TRANSA, &tr, sizeof tr) == CUBLAS_STATUS_SUCCESS, "TRANSA");
+  CHECK(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, &sp, sizeof sp) == CUBLAS_STATUS_SUCCESS, "B_SCALE_POINTER");
+  CHECK(cublasLtMatrixLayoutSetAttribute(l, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &cnt, sizeof cnt) == CUBLAS_STATUS_SUCCESS &&
+        cublasLtMatrixLayoutSetAttribute(l, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &stride, sizeof stride) == CUBLAS_STATUS_SUCCESS, "batch count and stride");
+  // unknown attributes and wrong sizes
+  CHECK(cublasLtMatmulDescSetAttribute(op, (cublasLtMatmulDescAttributes_t)9, &tr, sizeof tr) == CUBLAS_STATUS_INVALID_VALUE, "desc attribute 9 (undefined)");
+  CHECK(cublasLtMatmulDescSetAttribute(op, (cublasLtMatmulDescAttributes_t)999, &tr, sizeof tr) == CUBLAS_STATUS_INVALID_VALUE, "desc attribute 999");
+  CHECK(cublasLtMatrixLayoutSetAttribute(l, (cublasLtMatrixLayoutAttribute_t)99, &cnt, sizeof cnt) == CUBLAS_STATUS_INVALID_VALUE, "layout attribute 99");
+  CHECK(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_TRANSA, &stride, sizeof stride) == CUBLAS_STATUS_INVALID_VALUE, "TRANSA with 8 bytes");
+  CHECK(cublasLtMatrixLayoutSetAttribute(l, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &cnt, sizeof cnt) == CUBLAS_STATUS_INVALID_VALUE, "a stride in 4 bytes");
+  cublasLtMatrixLayoutDestroy(l); cublasLtMatmulDescDestroy(op);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Unsupported entry points fail loudly: a non-success status, and one log line per entry point however often called.
 // shim/tools/coverage.sh checks every symbol marked stub in shim/docs/api-status is named in this case.
 
@@ -864,6 +946,9 @@ static const shim_case_t cases[] = {
   { "l11_2d_overflow", "L11", RED, l11_2d_overflow },
   { "l12_splitk_reset", "L12", RED, l12_splitk_reset },
   { "l15_func_attrs", "L15", RED, l15_func_attrs },
+  { "gemm_types_table", "V-L4", RED, gemm_types_table },
+  { "gemm_types_logged", "V-L2", RED, gemm_types_logged },
+  { "lt_attributes", "V-L3", RED, lt_attributes },
   { "stubs_fail_loud", "stubs", RED, stubs_fail_loud },
 };
 

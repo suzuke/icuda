@@ -85,6 +85,7 @@ shim: $(B)/libicudart.a $(B)/libicublas.a $(addprefix $(SB)/,findings threads fu
 # the shim's part of `make test` (and, built with sanitizers, of `make test-asan`)
 SHIM_RUN := env -u TINYNV_SOCKET -u TINYNV_PCI
 test-shim: shim
+	bash $(SHIM_T)/makefile-guard.sh
 	$(MAKE) --no-print-directory test-shim-run
 	$(MAKE) --no-print-directory test-shim-tsan
 # the runs alone, against whatever $(B) holds (test-asan calls this with B=build-asan after building it)

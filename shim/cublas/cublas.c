@@ -226,19 +226,27 @@ cublasStatus_t cublasSetWorkspace_v2(cublasHandle_t p, void *ws, size_t n) {
 
 static int dtype_code(cudaDataType t) { return t == CUDA_R_32F ? 0 : t == CUDA_R_16F ? 1 : t == CUDA_R_16BF ? 2 : -1; }
 static int dsize(int code) { return code == 0 ? 4 : 2; }
-// A and B one type, a compute type cuBLAS defines for it, alpha/beta read in the compute type (macuda, G's review of
-// 2026-09-21). Every kernel accumulates in f32.
-//   A/B f32:  COMPUTE_32F, 32F_PEDANTIC, 32F_FAST_TF32, 32F_FAST_16F, 32F_FAST_16BF (scalars float)
-//   A/B f16:  COMPUTE_16F, 16F_PEDANTIC (scalars half; C must be f16), COMPUTE_32F, 32F_PEDANTIC (float)
-//   A/B bf16: COMPUTE_32F, 32F_PEDANTIC (scalars float)
+// The combinations cuBLAS documents for cublasGemmEx (cuBLAS Library docs, "cublasGemmEx", table of compute type x
+// Atype/Btype x Ctype; the same table applies to the batched forms), restricted to the real types this shim has kernels
+// for. shim/docs/gemm-types.md lists it. Every kernel accumulates in f32; alpha/beta are read in the scale type.
+//   COMPUTE_16F, 16F_PEDANTIC                     f16 x f16 -> f16                      (scalars half)
+//   COMPUTE_32F, 32F_PEDANTIC                     f16 x f16 -> f16 or f32; bf16 x bf16 -> bf16 or f32; f32 x f32 -> f32
+//   COMPUTE_32F_FAST_16F, _FAST_16BF, _FAST_TF32  f32 x f32 -> f32                      (scalars float)
+// Everything else (int8, complex, f64, mixed A/B, an f32 product into a 16-bit C, f16 <-> bf16) is NOT_SUPPORTED.
 static int type_contract(cudaDataType At, cudaDataType Bt, cudaDataType Ct, cublasComputeType_t ct, int *in, int *out) {
   *in = dtype_code(At); *out = dtype_code(Ct);
   if (*in < 0 || *out < 0 || dtype_code(Bt) != *in) return -1;
   int c32 = ct == CUBLAS_COMPUTE_32F || ct == CUBLAS_COMPUTE_32F_PEDANTIC;
   int c16 = ct == CUBLAS_COMPUTE_16F || ct == CUBLAS_COMPUTE_16F_PEDANTIC;
-  if (*in == 0) return (c32 || ct == CUBLAS_COMPUTE_32F_FAST_TF32 || ct == CUBLAS_COMPUTE_32F_FAST_16F || ct == CUBLAS_COMPUTE_32F_FAST_16BF) ? 0 : -1;
-  if (*in == 1) return c32 || (c16 && *out == 1) ? 0 : -1;
-  return c32 ? 0 : -1;
+  int fast = ct == CUBLAS_COMPUTE_32F_FAST_TF32 || ct == CUBLAS_COMPUTE_32F_FAST_16F || ct == CUBLAS_COMPUTE_32F_FAST_16BF;
+  if (*in == 0) return (c32 || fast) && *out == 0 ? 0 : -1;
+  if (*in == 1) return (c32 && (*out == 0 || *out == 1)) || (c16 && *out == 1) ? 0 : -1;
+  return c32 && (*out == 0 || *out == 2) ? 0 : -1;
+}
+// a refusal of the type table, logged once
+static cublasStatus_t types_refused(void) {
+  return blas_unsupported("a GemmEx / GemmStridedBatchedEx / GemmBatchedEx type combination outside cuBLAS's table for the f32, "
+                          "f16 and bf16 kernels here (shim/docs/gemm-types.md)");
 }
 static float half_bits_to_float(uint16_t h) {
   uint32_t sign = (uint32_t)(h >> 15) & 1u, exp = (h >> 10) & 0x1fu, man = h & 0x3ffu, f;
@@ -438,7 +446,7 @@ static cublasStatus_t gemm_entry(cublasHandle_t p, gemm_t *g, cudaDataType At, c
   if (!h) return CUBLAS_STATUS_NOT_INITIALIZED;
   cublasStatus_t st = check_args(g, alpha, beta);
   if (st) return st;
-  if (type_contract(At, Bt, Ct, ct, &g->in, &g->out)) return CUBLAS_STATUS_NOT_SUPPORTED;
+  if (type_contract(At, Bt, Ct, ct, &g->in, &g->out)) return types_refused();
   if (!g->m || !g->n || !g->batch) return CUBLAS_STATUS_SUCCESS;
   if ((st = check_memory(g, A, B, C, g->batch)) || (st = check_scalars(alpha, beta))) return st;
   float al = scalar_of(alpha, ct), be = scalar_of(beta, ct);
@@ -523,7 +531,7 @@ static cublasStatus_t batched(cublasHandle_t ph, gemm_t *g, cudaDataType At, cud
   if (!h) return CUBLAS_STATUS_NOT_INITIALIZED;
   cublasStatus_t st = check_args(g, alpha, beta);
   if (st) return st;
-  if (type_contract(At, Bt, Ct, ct, &g->in, &g->out)) return CUBLAS_STATUS_NOT_SUPPORTED;
+  if (type_contract(At, Bt, Ct, ct, &g->in, &g->out)) return types_refused();
   if (!g->m || !g->n || !g->batch) return CUBLAS_STATUS_SUCCESS;
   size_t arr = sizeof(void *) * (size_t)g->batch;
   if (icudart_ptr_kind(Ad, arr) != ICUDART_PTR_DEVICE || icudart_ptr_kind(Bd, arr) != ICUDART_PTR_DEVICE || icudart_ptr_kind(Cd, arr) != ICUDART_PTR_DEVICE)
@@ -650,9 +658,44 @@ cublasStatus_t cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *d, cublasComputeTy
   LT_CREATE(cublasLtMatmulDescOpaque_t, d);
 }
 cublasStatus_t cublasLtMatmulDescDestroy(cublasLtMatmulDesc_t d) { free(d); return CUBLAS_STATUS_SUCCESS; }
+// Attribute sets are validated - an attribute this header defines, with the size of its documented type (cuBLASLt docs,
+// cublasLtMatmulDescAttributes_t / cublasLtMatrixLayoutAttribute_t) - and not stored: no cuBLASLt kernel reads them.
+// Anything else is INVALID_VALUE, as cuBLASLt returns it.
+static size_t lt_desc_attr_size(int a) {
+  switch (a) {
+    case CUBLASLT_MATMUL_DESC_COMPUTE_TYPE: case CUBLASLT_MATMUL_DESC_SCALE_TYPE: case CUBLASLT_MATMUL_DESC_POINTER_MODE:
+    case CUBLASLT_MATMUL_DESC_TRANSA: case CUBLASLT_MATMUL_DESC_TRANSB: case CUBLASLT_MATMUL_DESC_TRANSC:
+    case CUBLASLT_MATMUL_DESC_FILL_MODE: case CUBLASLT_MATMUL_DESC_EPILOGUE: case CUBLASLT_MATMUL_DESC_SM_COUNT_TARGET:
+    case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE: case CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE:
+    case CUBLASLT_MATMUL_DESC_A_SCALE_MODE: case CUBLASLT_MATMUL_DESC_B_SCALE_MODE: case CUBLASLT_MATMUL_DESC_C_SCALE_MODE:
+    case CUBLASLT_MATMUL_DESC_D_SCALE_MODE: case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_MODE: case CUBLASLT_MATMUL_DESC_D_OUT_SCALE_MODE:
+      return 4;
+    case CUBLASLT_MATMUL_DESC_FAST_ACCUM:
+      return 1;
+    case CUBLASLT_MATMUL_DESC_BIAS_POINTER: case CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE: case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER:
+    case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD: case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE:
+    case CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE: case CUBLASLT_MATMUL_DESC_A_SCALE_POINTER: case CUBLASLT_MATMUL_DESC_B_SCALE_POINTER:
+    case CUBLASLT_MATMUL_DESC_C_SCALE_POINTER: case CUBLASLT_MATMUL_DESC_D_SCALE_POINTER: case CUBLASLT_MATMUL_DESC_AMAX_D_POINTER:
+    case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER: case CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_AMAX_POINTER:
+    case CUBLASLT_MATMUL_DESC_D_OUT_SCALE_POINTER: case CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
+      return 8;
+    default: return 0;
+  }
+}
+static size_t lt_layout_attr_size(int a) {
+  switch (a) {
+    case CUBLASLT_MATRIX_LAYOUT_TYPE: case CUBLASLT_MATRIX_LAYOUT_ORDER: case CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT:
+    case CUBLASLT_MATRIX_LAYOUT_BATCH_MODE:
+      return 4;
+    case CUBLASLT_MATRIX_LAYOUT_ROWS: case CUBLASLT_MATRIX_LAYOUT_COLS: case CUBLASLT_MATRIX_LAYOUT_LD:
+    case CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET: case CUBLASLT_MATRIX_LAYOUT_PLANE_OFFSET:
+      return 8;
+    default: return 0;
+  }
+}
 cublasStatus_t cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t d, cublasLtMatmulDescAttributes_t a, const void *buf, size_t n) {
-  (void)a; (void)n;
-  return d && buf ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_INVALID_VALUE;
+  size_t want = lt_desc_attr_size((int)a);
+  return d && buf && want && n == want ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_INVALID_VALUE;
 }
 cublasStatus_t cublasLtMatrixLayoutCreate(cublasLtMatrixLayout_t *l, cudaDataType t, uint64_t rows, uint64_t cols, int64_t ld) {
   (void)t; (void)rows; (void)cols; (void)ld;
@@ -660,8 +703,8 @@ cublasStatus_t cublasLtMatrixLayoutCreate(cublasLtMatrixLayout_t *l, cudaDataTyp
 }
 cublasStatus_t cublasLtMatrixLayoutDestroy(cublasLtMatrixLayout_t l) { free(l); return CUBLAS_STATUS_SUCCESS; }
 cublasStatus_t cublasLtMatrixLayoutSetAttribute(cublasLtMatrixLayout_t l, cublasLtMatrixLayoutAttribute_t a, const void *buf, size_t n) {
-  (void)a; (void)n;
-  return l && buf ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_INVALID_VALUE;
+  size_t want = lt_layout_attr_size((int)a);
+  return l && buf && want && n == want ? CUBLAS_STATUS_SUCCESS : CUBLAS_STATUS_INVALID_VALUE;
 }
 cublasStatus_t cublasLtMatmulPreferenceCreate(cublasLtMatmulPreference_t *p) { LT_CREATE(cublasLtMatmulPreferenceOpaque_t, p); }
 cublasStatus_t cublasLtMatmulPreferenceDestroy(cublasLtMatmulPreference_t p) { free(p); return CUBLAS_STATUS_SUCCESS; }

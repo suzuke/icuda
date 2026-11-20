@@ -77,18 +77,18 @@ cublasGetStatusString|complete|every status
 cublasSgemm_v2|partial|arguments validated (H5); host pointer mode only
 cublasSgemmBatched|partial|arguments and pointer arrays validated (H5); recorded as one node under capture
 cublasSgemmStridedBatched|partial|arguments and every element's extent validated (H5)
-cublasGemmEx|partial|f32, f16 and bf16 per cuBLAS's type contract; other types NOT_SUPPORTED
+cublasGemmEx|partial|f32, f16 and bf16 combinations of cuBLAS's table (gemm-types.md); others NOT_SUPPORTED, logged once
 cublasGemmBatchedEx|partial|as cublasGemmEx with device pointer arrays
 cublasGemmStridedBatchedEx|partial|as cublasGemmEx, strided
 cublasStrsmBatched|partial|side right, upper, no transpose, non-unit only; others NOT_SUPPORTED
 cublasLtCreate|partial|a handle; no cuBLASLt kernels
 cublasLtDestroy|complete|
-cublasLtMatmulDescCreate|partial|stores attributes; nothing executes them
+cublasLtMatmulDescCreate|partial|a descriptor; nothing executes it
 cublasLtMatmulDescDestroy|complete|
-cublasLtMatmulDescSetAttribute|partial|stored, not interpreted
-cublasLtMatrixLayoutCreate|partial|stores the layout
+cublasLtMatmulDescSetAttribute|partial|validated (a defined attribute, the size of its type; else INVALID_VALUE) and not stored: no cuBLASLt kernel reads it
+cublasLtMatrixLayoutCreate|partial|a descriptor; its type and shape are not stored
 cublasLtMatrixLayoutDestroy|complete|
-cublasLtMatrixLayoutSetAttribute|partial|stored, not interpreted
+cublasLtMatrixLayoutSetAttribute|partial|validated (a defined attribute, the size of its type; else INVALID_VALUE) and not stored
 cublasLtMatmulPreferenceCreate|partial|a handle
 cublasLtMatmulPreferenceDestroy|complete|
 cublasLtMatmulAlgoGetHeuristic|stub|offers no algorithm (returned 0), so ggml falls back to cuBLAS
