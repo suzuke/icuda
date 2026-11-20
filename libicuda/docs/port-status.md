@@ -168,8 +168,11 @@ argument is ignored. It got a `(void)` cast with an `AUDIT C-M4` marker. There a
 
 The port is merged with these left to modules C and D (they do not weaken the transport contract: the session is latched LOST, so later device ops fail, but the driver's error text or return value can be wrong):
 
-- Per-thread error slot: the first cause can be overwritten in a thread race (nv_io.h:22 / err.c:55), in a forked child, and by follow-on messages ("reads all ones: fallen off the bus" at dev.c:336, :417, tinynv.c:488 hides a refused read). Module D (with D-M6).
+- Per-thread error slot: the first cause can be overwritten in a thread race (nv_io.h:22 / err.c:55), in a forked child, and by follow-on messages ("reads all ones: fallen off the bus" at dev.c:336, :417, tinynv.c:488 hides a refused read). Module D (with D-M6). Done in module D (feat/module-d): the session's first cause is pinned per pid and appended to later failures; test_err_slot.
 - A refused read can return success: `tinynv_wait_reg` checks the value before `nv_dead` (dev.c:55-56; flcn.c:94, :124, gsp.c:103, :136; C-M7); `reset_cold`'s final WPR2 read takes all ones as success (dev.c:419-420, new: C-L18); `wait_gfw_ampere`'s scratch read (dev.c:78). Module C.
-- Config statuses still turned into values: dev.c:138 (refused BAR read as cleared BAR), dev.c:266/269/271/390 (capability walk, link reads give 0), dev.c:369-378 (reason replaced), gsp.c:446 (refused peek skips the window-loss check), gpu.c:149 (unload status, D-H4). Module C/D.
-- Fixes covered only by reading, no failing test yet: pt.c:352 invalidate poll, gpu.c:133 unload poll, gsp.c:1850 restore propagation, tinynv.c:289 teardown registration. Module C/D add tests.
+- Config statuses still turned into values: dev.c:138 (refused BAR read as cleared BAR), dev.c:266/269/271/390 (capability walk, link reads give 0), dev.c:369-378 (reason replaced), gsp.c:446 (refused peek skips the window-loss check), gpu.c:149 (unload status, D-H4). Module C/D. gpu.c:149 done in module D: the close reports a failed unload; test_gpu_close.
+- Fixes covered only by reading, no failing test yet: pt.c:352 invalidate poll, gpu.c:133 unload poll, gsp.c:1850 restore propagation, tinynv.c:289 teardown registration. Module C/D add tests. Module D defers its two (feat/module-d). gpu.c:133 is reached only with nv_live, which needs a card, plus a
+  chain-of-trust unload. tinynv.c:289 can fail offline only in a forked child (EFORK), where the open is refused at its
+  first transport op whether or not the check is there, and reaching it needs a TinyGPU session (mock_tg plus icudad,
+  modules A/B).
 - `tinynv_device_cc` (tinynv.c:463) makes 2 BAR0 reads with the fp8 knob set (no device state change).

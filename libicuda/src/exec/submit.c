@@ -315,7 +315,12 @@ uint64_t tinynv_ring_entry_read(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t slo
 }
 
 int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
-  // AUDIT D-M5 (submit.c:312-331): left for module work (no ring capacity check)
+  // AUDIT D-M5 (submit.c:312-331): DEFERRED (module D, 2026-11-20). No check that the ring has a free slot. Today the
+  // backlog cannot reach one: every ring has 0x10000 entries (gsp.c new_queue), a batch's commands come out of the
+  // 512 KB command region (CMD_REGION_BYTES) whose laps wait for the engine before reuse (arena.c), and the smallest
+  // batch is about 40 dwords, so at most about 3,300 batches are outstanding per ring; the copy engine's are bounded
+  // by its TINYNV_CE_CMD_SLOTS slots. A real check needs GPGET or a per-entry completion record, and which slot a
+  // batch frees only a card can confirm, so it is left for card time. If the arena or batch sizes change, revisit.
   if (tinynv_gpu_lost(g)) return tinynv_gpu_lost_fail(g);   // a lost gpu is handed nothing more (lost.c)
   if (!q->entries) return tinynv_fail("this channel has no ring");
   if (g->nstaged == (int)(sizeof g->staged / sizeof g->staged[0]))
