@@ -19,6 +19,13 @@
 //   globalwrap the kernel's symbol made an object at value 2^64 - 0x10, size 0x20: tinynv_cubin_global's bound wraps
 //              and hands out an offset far outside the module (M7)
 //   kparam     the kernel's one parameter moved to offset 0x10 of an 8-byte parameter block (M4, the cubin half)
+//   relaempty  (verifier, 2026-11-20) .rel.debug_frame renamed ".rel" with sh_info 0, r_offset 2^64 - 8, R_CUDA_64: the
+//              reader skipped a relocation with an empty target name, and image.c matches "" to section 0, so the
+//              write lands 8 bytes before the image (H1 again, WRITE)
+//   globalnowhere (verifier) .note.nv.tkinfo made a zero-size NOBITS section at a declared 16 MiB, and kfat an object
+//              in it: image.c lays it nowhere, and the lookup hands out 16 MiB in a module of a few hundred bytes (M7)
+// Every arm also runs the global lookups before the image is built, as tinynv_get_global does, so a module whose image
+// or relocation is refused has its lookups exercised too.
 //
 // PRE-REGISTERED (before the rewrite, e0b6146): every malformed arm fails - accepted end to end, or a crash (a signal,
 // or an ASan abort in test-asan). After it every arm is refused with a reason and the accept corpus still loads.
@@ -79,12 +86,43 @@ static uint8_t *guarded(const uint8_t *src, size_t len, int tail) {
   return img;
 }
 
+// Every object symbol a guest could ask for by name, as cudaGetSymbolAddress does. With ilen (an image was built), each
+// answer must lie inside it: 11 if one does not, 1 if one is refused (said when verbose), 0 when all are inside. Without
+// one (have_len 0), the lookups run for what they touch and nothing is asserted: tinynv_get_global asks before it
+// builds an image, so a lookup is reached on a module whose image or relocation then fails.
+static int globals(const tinynv_cubin_t *c, int have_len, size_t ilen, int verbose) {
+  for (int s = 0; s < c->nsections; s++) {
+    if (c->sections[s].type != 2) continue;
+    const tinynv_section_t *st = &c->sections[s], *str = st->link < (uint32_t)c->nsections ? &c->sections[st->link] : NULL;
+    for (uint64_t o = 0; str && o + 24 <= st->size; o += 24) {
+      const uint8_t *sy = c->img + st->off + o;
+      uint16_t shndx = g16(sy + 6);   // defined objects only: an undefined one has no global, and is refused for that
+      if ((sy[4] & 0xf) != 1 || !shndx || shndx >= c->nsections || g32(sy) >= str->size) continue;
+      const char *nm = (const char *)c->img + str->off + g32(sy);
+      if (!memchr(nm, 0, (size_t)(str->size - g32(sy)))) continue;
+      uint64_t off, sz;
+      if (tinynv_cubin_global(c, nm, &off, &sz)) {
+        if (!have_len) continue;
+        if (verbose) printf("    refused by the global lookup: %s\n", tinynv_last_error());
+        return 1;
+      }
+      if (have_len && (off > ilen || sz > ilen - off)) {
+        printf("    global '%s' handed out at %#llx + %llu, outside the %zu-byte module\n", nm, (unsigned long long)off,
+               (unsigned long long)sz, ilen);
+        return 11;
+      }
+    }
+  }
+  return 0;
+}
+
 // The consumer chain, as tinynv.c and exec.c run it on a module. Exit status: 0 refused somewhere (with a reason),
-// 10 accepted and consumed end to end. A crash is a signal.
+// 10 accepted and consumed end to end, 11 a global handed out outside the module. A crash is a signal.
 static int consume(const uint8_t *src, size_t len, int verbose, int tail) {
   uint8_t *img = guarded(src, len, tail);
   tinynv_cubin_t c;
   if (tinynv_cubin_parse(img, len, &c)) { if (verbose) printf("    refused by the reader: %s\n", tinynv_last_error()); return 0; }
+  globals(&c, 0, 0, 0);
   for (int k = 0; k < c.nkernels; k++) {
     tinynv_image_t im;
     if (tinynv_cubin_image(&c, c.kernels[k].name, 1, &im)) {
@@ -96,26 +134,8 @@ static int consume(const uint8_t *src, size_t len, int verbose, int tail) {
     size_t ilen = im.len;
     tinynv_image_free(&im);
     if (rc) { if (verbose) printf("    refused by the relocation: %s\n", tinynv_last_error()); tinynv_cubin_free(&c); return 0; }
-    // every object symbol a guest could ask for by name, as cudaGetSymbolAddress does
-    for (int s = 0; s < c.nsections; s++) {
-      if (c.sections[s].type != 2) continue;
-      const tinynv_section_t *st = &c.sections[s], *str = st->link < (uint32_t)c.nsections ? &c.sections[st->link] : NULL;
-      for (uint64_t o = 0; str && o + 24 <= st->size; o += 24) {
-        const uint8_t *sy = c.img + st->off + o;
-        uint16_t shndx = g16(sy + 6);   // defined objects only: an undefined one has no global, and is refused for that
-        if ((sy[4] & 0xf) != 1 || !shndx || shndx >= c.nsections || g32(sy) >= str->size) continue;
-        const char *nm = (const char *)c.img + str->off + g32(sy);
-        if (!memchr(nm, 0, (size_t)(str->size - g32(sy)))) continue;
-        uint64_t off, sz;
-        if (tinynv_cubin_global(&c, nm, &off, &sz)) { if (verbose) printf("    refused by the global lookup: %s\n", tinynv_last_error()); tinynv_cubin_free(&c); return 0; }
-        if (off > ilen || sz > ilen - off) {
-          printf("    global '%s' handed out at %#llx + %llu, outside the %zu-byte module\n", nm, (unsigned long long)off,
-                 (unsigned long long)sz, ilen);
-          tinynv_cubin_free(&c);
-          return 11;
-        }
-      }
-    }
+    int g = globals(&c, 1, ilen, verbose);
+    if (g) { tinynv_cubin_free(&c); return g == 11 ? 11 : 0; }
   }
   if (verbose) printf("    accepted: %d kernels, sm_%u\n", c.nkernels, c.sm_arch);
   tinynv_cubin_free(&c);
@@ -171,6 +191,30 @@ static int arm(const char *name, uint8_t *b, size_t len) {
     sy[4] = (uint8_t)((sy[4] & 0xf0) | 1);  // STT_OBJECT
     p64(sy + 8, 0ull - 0x10);
     p64(sy + 16, 0x20);
+  } else if (!strcmp(name, "relaempty")) {
+    // the relocation section renamed to exactly ".rel", sh_info 0: its target by name is "", which is section 0's name
+    uint8_t *rel = shdr(b, ".rel.debug_frame");
+    uint8_t *shs = shdr(b, ".shstrtab");
+    b[g64(shs + 0x18) + g32(rel) + 4] = 0;
+    p32(rel + 0x2c, 0);
+    uint8_t *r = b + g64(rel + 0x18);
+    p64(r, 0ull - 8);                                   // r_offset: at = addr[0] + r_offset = 2^64 - 8
+    p64(r + 8, (g64(r + 8) & ~0xffffffffull) | 2);      // R_CUDA_64, an eight-byte write
+  } else if (!strcmp(name, "globalnowhere")) {
+    // a zero-size NOBITS section at a declared 16 MiB, and an object in it: no layout places it, the lookup answers 16 MiB
+    uint8_t *h = shdr(b, ".note.nv.tkinfo");
+    p32(h + 4, 8);
+    p64(h + 0x10, 16ull << 20);
+    p64(h + 0x20, 0);
+    uint8_t *st = shdr(b, ".symtab");
+    uint64_t off = g64(st + 0x18), n = g64(st + 0x20) / 24;
+    uint8_t *sy = b + off + (n - 1) * 24;   // kfat, the last symbol
+    sy[4] = (uint8_t)((sy[4] & 0xf0) | 1);  // STT_OBJECT
+    uint16_t idx = 0;
+    { uint64_t so = g64(b + 0x28); uint16_t se = g16(b + 0x3a); idx = (uint16_t)((uint64_t)(h - b - so) / se); }
+    p16(sy + 6, idx);
+    p64(sy + 8, 0);
+    p64(sy + 16, 0);
   } else if (!strcmp(name, "kparam")) {
     uint8_t *h = shdr(b, ".nv.info.kfat");
     uint8_t *p = b + g64(h + 0x18), *end = p + g64(h + 0x20);

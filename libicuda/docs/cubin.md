@@ -30,9 +30,10 @@ in `tinynv_last_error()`, and `out` is left empty.
 | In-file sections | Every section whose type is not NOBITS has `off <= len && size <= len - off`. |
 | NOBITS sections | They have no bytes in the file, and nothing may read `img + off` for one. `tinynv_cubin_bytes()` returns NULL for them. |
 | Layout bound | For every section, `addr + size` and `size + max(align, 128)` do not wrap. Also, `max(addr + size) + sum(size + max(align, 128)) <= TINYNV_CUBIN_IMAGE_MAX`. So any layout fits in 256 MiB if it places each section at its declared address or appends it at an alignment of at most `max(align, 128)`, and no sum it forms can wrap. |
+| Declared addresses | A PROGBITS or NOBITS section with a declared address (`addr != 0`) holds at least one byte. image.c lays out nothing for an empty one, so an object in it would be handed out past the image. No cubin in the corpus declares an address. |
 | Names | `sname` is never NULL, and it is NUL-terminated inside the in-file section-name table. A name that is not terminated there is `""`. |
 | Symbol tables | A SYMTAB's `link` names an in-file section. An STT_OBJECT symbol defined in section `i` (`0 < i < nsections`) has `value <= size(i) && sz <= size(i) - value`. |
-| Relocations | In a REL or RELA section, every entry has `r_offset <= size(t) - 8` for both possible targets `t`: the section its `sh_info` names (when `0 < info < nsections`), and the first section named after its `.rel`/`.rela` prefix, which is how image.c finds it. Eight bytes is the widest write (R_CUDA_64; the 32-bit halves write at `+4`). A symbol index is inside the linked SYMTAB. |
+| Relocations | In a REL or RELA section, every entry has `r_offset <= size(t) - 8` for both possible targets `t`: the section its `sh_info` names (when `0 < info < nsections`), and the first section named after its `.rel`/`.rela` prefix, which is how image.c finds it. That includes an EMPTY name: a section called exactly `.rel` or `.rela` names `""`, which is section 0's name. Each such target is a PROGBITS section and not section 0, so a relocation image.c can follow always writes inside laid-out bytes. Eight bytes is the widest write (R_CUDA_64; the 32-bit halves write at `+4`). A symbol index is inside the linked SYMTAB. |
 | Kernels | Names are unique (D-L4). Text is PROGBITS. `.nv.constant0.<k>` is PROGBITS. `.nv.info.<k>` is in the file. Every parameter's `offset + size <= param_size`. `param_base + param_size <= const0_size`, and a kernel with parameters but no constant bank 0 is refused (D-M4, the cubin half). `static_smem` is the section size, which is refused if it does not fit 32 bits (D-L3). `max_threads` is the 64-bit product, saturated at `UINT32_MAX` (D-L2). |
 | Lifetime | `img` is borrowed, not copied, so it must outlive the cubin and every image laid out from it (D-L17). `tinynv_module_load` gives the reader its own private copy, so the application cannot change the bytes after the check. |
 
@@ -60,9 +61,15 @@ memory error once the reader's contract holds.
 1. Write the bounds as `off <= len && size <= len - off`, not `off + size <= len`, for example `value + sz > s->size`
    in `tinynv_cubin_global` and `r->at + 8 > im->len` in `tinynv_image_relocate`. That way each check is correct on
    its own and not only under this contract.
-2. A relocation whose target is neither PROGBITS nor NOBITS gets `addr[t] = sh_addr`, which is usually 0, so it
-   patches the start of the image. That is memory-safe, but it writes the wrong bytes. Skip such targets, as the
-   oracle skips `.eh_frame`.
+2. The reader now refuses a relocation whose target is not PROGBITS, or is section 0. Section 0 is what image.c's
+   name match finds for a section called exactly `.rel` or `.rela`; the verifier's crash1, an 8-byte WRITE before the
+   image, is now `test_cubin_malformed relaempty` and a fuzz seed. image.c should still skip such targets on its own
+   (`t <= 0`, or a type other than PROGBITS) and not rely on the reader alone.
+4. `place()` copies a zero-size PROGBITS section to `bytes + len` while `bytes` is still NULL (image.c:108). That is
+   NULL + 0, undefined behaviour that UBSan stops on. Skip empty sections in the copy. fuzz_cubin skips the image
+   stage for such inputs until this is fixed.
+5. Bound `tinynv_cubin_global`'s answer against the layout length, as `tinynv_get_global` does (tinynv.c). The reader
+   now refuses the one way an answer could fall outside the layout: an empty section with a declared address.
 3. Read section bytes through `tinynv_cubin_bytes()`, which refuses NOBITS, rather than through `img + off`.
 
 ### Leaks on refusal (found by fuzz_cubin, for module C to fix)

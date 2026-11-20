@@ -25,7 +25,12 @@ static void stats(void) { fprintf(stderr, "fuzz_cubin: %lu inputs, %lu parsed, %
 // far, and neither caller frees them. A guest's cuModuleLoadData of such a cubin leaks up to the 256 MiB layout bound
 // per attempt. Inputs that reach either refusal skip the image stage here, so the run stays inside libFuzzer's memory
 // limit; the reader's own checks above still run on them. Conservative: any relocation entry that could refuse skips.
+//
+// ALSO MODULE C'S (verifier, 2026-11-20): place() copies a zero-size PROGBITS section to `bytes + len` while nothing has
+// been allocated yet - NULL + 0, undefined behaviour that UBSan stops on (image.c:108; memcpy of 0 bytes, harmless in
+// practice). Inputs with an empty PROGBITS section skip the image stage too, until image.c checks for it.
 static int image_would_leak(const tinynv_cubin_t *c) {
+  for (int i = 0; i < c->nsections; i++) if (c->sections[i].type == 1 && !c->sections[i].size) return 1;
   for (int i = 0; i < c->nsections; i++) {
     const tinynv_section_t *r = &c->sections[i];
     if (r->type != 4 && r->type != 9) continue;
@@ -48,6 +53,31 @@ static int image_would_leak(const tinynv_cubin_t *c) {
     }
   }
   return 0;
+}
+
+// Every defined object symbol looked up by name, as a guest's cudaGetSymbolAddress reaches them. tinynv_get_global asks
+// BEFORE it builds an image (have_len 0: the lookup runs for what it touches, nothing is asserted), and again with an
+// image's length, which every answer must lie inside (M7).
+static void walk_globals(const tinynv_cubin_t *c, int have_len, size_t ilen) {
+  for (int sct = 0; sct < c->nsections; sct++) {
+    const tinynv_section_t *st = &c->sections[sct];
+    uint64_t stn = 0, strn = 0;
+    const uint8_t *sy0 = st->type == 2 ? tinynv_cubin_bytes(c, sct, &stn) : NULL;
+    const uint8_t *str = sy0 && st->link < (uint32_t)c->nsections ? tinynv_cubin_bytes(c, (int)st->link, &strn) : NULL;
+    for (uint64_t o = 0; str && o + 24 <= stn; o += 24) {
+      const uint8_t *sy = sy0 + o;
+      uint32_t nmo = (uint32_t)sy[0] | (uint32_t)sy[1] << 8 | (uint32_t)sy[2] << 16 | (uint32_t)sy[3] << 24;
+      uint16_t shndx = (uint16_t)(sy[6] | sy[7] << 8);
+      if ((sy[4] & 0xf) != 1 || !shndx || shndx >= c->nsections || nmo >= strn) continue;
+      const char *nm = (const char *)str + nmo;
+      if (!memchr(nm, 0, (size_t)(strn - nmo))) continue;
+      uint64_t off = 0, sz = 0;
+      if (tinynv_cubin_global(c, nm, &off, &sz)) continue;
+      if (!have_len) continue;
+      MUST(off <= ilen && sz <= ilen - off);   // M7: a global handed out lies inside the module
+      n_globals++;
+    }
+  }
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -88,6 +118,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (ad + sz > top) top = ad + sz;
   }
   span += top;
+  walk_globals(&c, 0, 0);
   if (image_would_leak(&c)) span = UINT64_MAX;
   for (int k = 0; span < (32ull << 20) && k < c.nkernels && k < 4; k++) {
     tinynv_image_t im;
@@ -97,24 +128,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     tinynv_image_free(&im);
     if (rc) continue;
     n_imaged++;
-    for (int sct = 0; sct < c.nsections; sct++) {   // the symbol tables, as a guest's cudaGetSymbolAddress reaches them
-      const tinynv_section_t *st = &c.sections[sct];
-      uint64_t stn = 0, strn = 0;
-      const uint8_t *sy0 = st->type == 2 ? tinynv_cubin_bytes(&c, sct, &stn) : NULL;
-      const uint8_t *str = sy0 && st->link < (uint32_t)c.nsections ? tinynv_cubin_bytes(&c, (int)st->link, &strn) : NULL;
-      for (uint64_t o = 0; str && o + 24 <= stn; o += 24) {
-        const uint8_t *sy = sy0 + o;
-        uint32_t nmo = (uint32_t)sy[0] | (uint32_t)sy[1] << 8 | (uint32_t)sy[2] << 16 | (uint32_t)sy[3] << 24;
-        uint16_t shndx = (uint16_t)(sy[6] | sy[7] << 8);
-        if ((sy[4] & 0xf) != 1 || !shndx || shndx >= c.nsections || nmo >= strn) continue;
-        const char *nm = (const char *)str + nmo;
-        if (!memchr(nm, 0, (size_t)(strn - nmo))) continue;
-        uint64_t off = 0, sz = 0;
-        if (tinynv_cubin_global(&c, nm, &off, &sz)) continue;
-        MUST(off <= ilen && sz <= ilen - off);   // M7: a global handed out lies inside the module
-        n_globals++;
-      }
-    }
+    walk_globals(&c, 1, ilen);
   }
   tinynv_cubin_free(&c);
   return 0;

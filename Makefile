@@ -66,7 +66,7 @@ FUZZ_N ?= 100000
 FUZZ_LF_RUNS ?= 200000
 LLVM_CC ?= /opt/homebrew/opt/llvm/bin/clang
 FUZZ_D := fuzz_cubin fuzz_tlsf fuzz_qmd
-FUZZ_SEEDS := $(wildcard $(DRV_T)/fixtures/*.cubin $(DRV_T)/fixtures/spike/*.cubin)
+FUZZ_SEEDS := $(wildcard $(DRV_T)/fixtures/*.cubin $(DRV_T)/fixtures/spike/*.cubin $(DRV_T)/fixtures/fuzz-seeds/*.bin)
 FUZZ_ENV := UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ASAN_OPTIONS=abort_on_error=1
 # Homebrew clang's -fsanitize=function prologues are not accepted by Apple's linker ("invalid r_symbolnum"): off there
 LF_SAN := $(SAN) -fno-sanitize=function

@@ -182,6 +182,14 @@ static int read_sections(const uint8_t *img, size_t len, sec_t **out, int *nout)
       return rc;
     }
     if (end > span) span = end;
+    // A declared address on a section with no bytes: image.c lays out nothing for it, so an object in it would be
+    // handed out at that address, past the image (verifier, 2026-11-20: 16 MiB in an 896-byte module). No cubin
+    // declares addresses; one that puts an empty laid-out section somewhere is refused.
+    if ((sec[i].type == SHT_PROGBITS || sec[i].type == SHT_NOBITS) && sec[i].addr && !sec[i].size) {
+      int rc = tinynv_fail("cubin: section %d declares address %#llx and holds nothing", i, (unsigned long long)sec[i].addr);
+      free(sec);
+      return rc;
+    }
   }
   if (span > TINYNV_CUBIN_IMAGE_MAX - sum) {
     free(sec);
@@ -219,10 +227,19 @@ static int check_links(const sec_t *sec, int n, const uint8_t *img) {
     if (s->type != SHT_REL && s->type != SHT_RELA) continue;
     uint64_t ent = s->type == SHT_RELA ? 24 : 16;
     const char *tname = after_prefix(s->sname, s->type == SHT_RELA ? ".rela" : ".rel");
-    // its targets: the section sh_info names (ELF's rule), and the first section named after it (image.c's rule)
+    // its targets: the section sh_info names (ELF's rule), and the first section named after it (image.c's rule, which
+    // matches an EMPTY name too: a section called exactly ".rela" names "", which is section 0's name - verifier,
+    // 2026-11-20, the write landed 8 bytes before the image). Each target must be a section image.c lays out with bytes:
+    // PROGBITS and not section 0. Anything else is refused, so every relocation image.c can follow writes inside one.
     int t_info = s->info && s->info < (uint32_t)n ? (int)s->info : -1, t_name = -1;
-    for (int j = 0; tname && *tname && j < n; j++) if (!strcmp(sec[j].sname, tname)) { t_name = j; break; }
+    for (int j = 0; tname && j < n; j++) if (!strcmp(sec[j].sname, tname)) { t_name = j; break; }
     if (t_info < 0 && t_name < 0) continue;   // relocates nothing a consumer lays out
+    for (int k = 0; k < 2; k++) {
+      int t = k ? t_name : t_info;
+      if (t >= 0 && (t == 0 || sec[t].type != SHT_PROGBITS))
+        return tinynv_fail("cubin: %s relocates section %d (%s, type %#x), which is not code or data in the image", s->sname,
+                           t, sec[t].sname, sec[t].type);
+    }
     const sec_t *symtab = s->link < (uint32_t)n && sec[s->link].type == SHT_SYMTAB ? &sec[s->link] : NULL;
     for (uint64_t o = 0; s->size - o >= ent; o += ent) {
       const uint8_t *r = img + s->off + o;

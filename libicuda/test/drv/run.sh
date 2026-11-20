@@ -72,6 +72,7 @@ for a in shent offwrap nobits strwrap; do run test_cubin_malformed pass -- $a $d
 for a in addrwrap relocwrap; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
 run test_cubin_malformed pass -- globalwrap $d/fixtures/abi8-sm80.cubin
 run test_cubin_malformed pass -- kparam $d/fixtures/abi8-sm80.cubin
+for a in relaempty globalnowhere; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
 run test_cubin_malformed pass -- accept $d/fixtures/*.cubin $s/*.cubin
 # NVIDIA-built images, not redistributable (macuda's test/fixtures/README.md says where each comes from)
 nvf=${ICUDA_NV_FIXTURES:-}
