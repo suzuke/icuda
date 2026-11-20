@@ -6,6 +6,7 @@
 //
 //   usage: test_cubin_malformed ARM CUBIN      one malformed arm on CUBIN (abi8-sm80.cubin)
 //          test_cubin_malformed accept CUBIN...  every file must parse and lay out (the accept corpus)
+//          test_cubin_malformed accept-corpus FILE...  the same, a kernel-less ELF counted apart (ICUDA_CUBIN_CORPUS)
 //
 // Arms (the audit's probe cases, made from the file rather than by hand):
 //   shent      e_shentsize 0x10, one header ending at the file's end: it is read 0x40 wide (H2, READ past)
@@ -251,23 +252,26 @@ static int arm(const char *name, uint8_t *b, size_t len) {
 }
 
 int main(int argc, char **argv) {
-  if (argc < 3) { fprintf(stderr, "usage: %s ARM CUBIN | accept CUBIN...\n", argv[0]); return 2; }
+  if (argc < 3) { fprintf(stderr, "usage: %s ARM CUBIN | accept CUBIN... | accept-corpus FILE...\n", argv[0]); return 2; }
   int fails = 0, runs = 0, nomod = 0;
-  if (!strcmp(argv[1], "accept")) {
+  // accept: every file is a module that loads. accept-corpus (a corpus not in the tree, run.sh): the same, except that
+  // a valid ELF with no kernels at all is counted apart, as the reader refuses it ("cubin: no kernels")
+  int corpus = !strcmp(argv[1], "accept-corpus");
+  if (corpus || !strcmp(argv[1], "accept")) {
     for (int i = 2; i < argc; i++) {
       size_t len;
       uint8_t *b = slurp(argv[i], &len);
       printf("  %s\n", argv[i]);
       int rc = in_child(b, len, 1);
       runs++;
-      if (rc == 12) { nomod++; free(b); continue; }
+      if (rc == 12 && corpus) { nomod++; free(b); continue; }
       if (rc != 10) { printf("  FAIL: %s does not load (child %s %d)\n", argv[i], rc >= 1000 ? "signal" : "status", rc >= 1000 ? rc - 1000 : rc); fails++; }
       free(b);
     }
     if (fails) printf("accept: %d of %d cubins failed\n", fails, runs);
     else printf("accept: all %d cubins parse, lay out and relocate (%d of them hold no kernels, refused as no module)\n",
                 runs - nomod, nomod);
-    if (runs == nomod) { printf("  FAIL: accept: not one module in the corpus\n"); return 1; }
+    if (runs == nomod && runs) { printf("  FAIL: accept: not one module in the corpus\n"); return 1; }
     return fails ? 1 : 0;
   }
   size_t len;
