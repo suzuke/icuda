@@ -12,6 +12,7 @@
 //   load       a module load fails after its upload was submitted: the image is unmapped with the upload in flight (H8)
 //   smem       static + dynamic shared memory near 2^32 wraps to a small descriptor value (M3)
 //   cbuf0      constant bank 0 is bound at the cubin section's size, not the slot the launch was given (M4)
+//   putdown    the exit teardown gives the exec's memory back while the engine may still reach it (H4)
 //
 // PRE-REGISTERED (before the fixes, 173e390): graph, slm-alloc, slm-cmd, slm-wrap and load fail; smem and cbuf0 are
 // checked through tinynv_exec_run's arguments and fail too. The controls pass on both builds.
@@ -20,6 +21,9 @@
 #include "mmu.h"
 #include "qmd.h"
 #include "submit.h"
+#ifndef TEARDOWN
+#define TEARDOWN tinynv_exec_put_down   // what tinynv.c's exit teardown calls; -DTEARDOWN=tinynv_exec_fini is the pre-fix call
+#endif
 
 // ---- what the engine still owes, at any moment ----
 static uint64_t slot_now(int s) { uint64_t v; memcpy(&v, sem_host + s * 128, 8); return v; }
@@ -48,12 +52,15 @@ int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_acc
   if (nal < 64) { al[nal].va = out->va; al[nal].size = size; al[nal].freed = al[nal].freed_busy = 0; nal++; }
   return 0;
 }
+static int nfreed;   // every vmap_free with a size, the harness's own static buffers included
 void tinynv_vmap_free(tinynv_mm_t *mm, tinynv_vmap_t *m) {
   (void)mm;
   if (!m->size) return;
+  nfreed++;
+  int mine = 0;
   for (int i = 0; i < nal; i++)
-    if (al[i].va == m->va && !al[i].freed) { al[i].freed = 1; al[i].freed_busy = busy(m->va, m->size); }
-  free(m->dma.va);
+    if (al[i].va == m->va && !al[i].freed) { al[i].freed = 1; al[i].freed_busy = busy(m->va, m->size); mine = 1; }
+  if (mine) free(m->dma.va);   // the harness's staging and semaphore buffers are static
   memset(m, 0, sizeof *m);
 }
 static int find(uint64_t va) { for (int i = 0; i < nal; i++) if (al[i].va == va) return i; return -1; }
@@ -120,7 +127,7 @@ static tinynv_exec_t *life(void) {
   ex->graph_resident = 1;
   ex->tail_release = 1;
   ex->qmd_membar = TINYNV_QMD_MEMBAR_SYS;
-  nal = 0; h_fail_alloc = h_fail_lm = h_fail_reloc = 0; h_img_len = 256; rel_va = 0;
+  nal = 0; nfreed = 0; h_fail_alloc = h_fail_lm = h_fail_reloc = 0; h_img_len = 256; rel_va = 0;
   memset(&last_prog, 0, sizeof last_prog);
   return ex;
 }
@@ -269,6 +276,21 @@ static void arm_load(void) {
   }
 }
 
+// D-H4: what the exit teardown does to the exec frees nothing - with work still owed, nothing it held is given back
+// (the session's end is where that happens, after icudad has cleared bus mastering)
+static void arm_putdown(void) {
+  tinynv_exec_t *ex = life();
+  ex->region[1].shadow = calloc(1, sizeof cmd_shadow);   // fini frees it: a heap copy, not the harness's static one
+  CHECK(!tinynv_exec_ensure_local_memory(ex, 100), "putdown: grow: %s", tinynv_last_error());
+  h_retire = 1;
+  launch(ex, 0x9000);
+  CHECK(!tinynv_exec_flush(ex), "putdown: flush: %s", tinynv_last_error());
+  ex->torn_down = 1;
+  TEARDOWN(ex);
+  CHECK(nfreed == 0, "putdown: the teardown gave back %d mappings (%d while the engine still owed work)", nfreed, freed_busy());
+  h_retire_now();
+}
+
 static void arm_qmd(void) {
   uint8_t params[16] = {0};
   { // shared memory: static + dynamic near 2^32 must not wrap to a small grant (M3)
@@ -309,6 +331,7 @@ int main(int argc, char **argv) {
   ARM("slm") arm_slm();
   ARM("load") arm_load();
   ARM("qmd") arm_qmd();
+  ARM("putdown") arm_putdown();
   printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }

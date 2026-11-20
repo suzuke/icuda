@@ -214,9 +214,7 @@ static void put_the_card_down_locked(void) {
         return;
       }
     }
-    // AUDIT D-H4 (tinynv.c:167-190): left for module work (exec_fini frees host DMA memory, even after a failed drain,
-    // before gpu_close's quiesce)
-    // D-M6: waits polling with g_lock given up are told and let finish before what they poll is freed
+    // D-M6: waits polling with g_lock given up are told and let finish before the exec is put down
     g_dev.exec.closing = 1;
     struct timespec ms = {0, 1000000};
     for (int i = 0; i < 2000 && g_dev.exec.waiters; i++) {
@@ -229,7 +227,10 @@ static void put_the_card_down_locked(void) {
               "session ends", g_dev.exec.waiters);
       return;
     }
-    tinynv_exec_fini(&g_dev.exec);
+    // D-H4: put down, not freed. exec_fini used to free the exec's host DMA memory here - after a failed drain too - and
+    // before gpu_close's quiesce, so a card still mastering the bus could write into memory that had been given back.
+    // The process is ending: the memory is left to the session's end, where icudad clears bus mastering first.
+    tinynv_exec_put_down(&g_dev.exec);
     g_dev.exec_ready = 0;
   }
   tinynv_gpu_close(&g_dev.gpu);      // unload (Ampere), then the mastering clear, then the frees - see gpu.c

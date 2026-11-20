@@ -540,6 +540,7 @@ typedef struct {
 
 int tinynv_exec_init(tinynv_gpu_t *g, tinynv_exec_t *ex);
 void tinynv_exec_fini(tinynv_exec_t *ex);
+void tinynv_exec_put_down(tinynv_exec_t *ex);   // D-H4: fini's card-facing half, freeing nothing
 
 // Resolve the two submission knobs into a mode, given their values (getenv results, or anything for a test) and
 // returning through `why` the words the startup line reports. 1 is synchronous, 0 is asynchronous, and asynchronous is

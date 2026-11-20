@@ -893,7 +893,12 @@ int tinynv_exec_init(tinynv_gpu_t *g, tinynv_exec_t *ex) {
   return 0;
 }
 
-void tinynv_exec_fini(tinynv_exec_t *ex) {
+// D-H4: the card-facing half of tinynv_exec_fini - the keep-alive released, the profile read and reported, a recording
+// abandoned - and nothing freed. The exit teardown calls only this: the exec's memory (the semaphore, the staging
+// buffers, the arena, the rings' command buffers) is memory the engine may still reach until bus mastering is confirmed
+// off, and the process is ending, so it is left to the session's end, where the owner (icudad) clears bus mastering
+// before anything is released.
+void tinynv_exec_put_down(tinynv_exec_t *ex) {
   // Everything submitted has been waited for by the caller (tinynv.c idles before this), so the last chain's tail can
   // be read now along with anything else still in the ring.
   // A keep-alive still spinning is let go and waited for here: the caller's idle before this deliberately ignored it.
@@ -1108,6 +1113,12 @@ void tinynv_exec_fini(tinynv_exec_t *ex) {
     fprintf(stderr, "libtinynv: the profile costs two clock reads per phase and about 1%% of a launch; it is measuring\n"
                     "libtinynv: itself as well as the driver, so read the shares rather than the absolute total.\n");
   }
+}
+
+// Everything: the card-facing half, then every mapping and host structure given back. Only for an exec whose engine is
+// known to be finished with all of it (D-H4); the exit teardown does not call this.
+void tinynv_exec_fini(tinynv_exec_t *ex) {
+  tinynv_exec_put_down(ex);
   tinynv_vmap_free(&ex->g->mm, &ex->slm);
   for (int i = 0; i < 2; i++) tinynv_vmap_free(&ex->g->mm, &ex->stage[i]);
   if (ex->mirror.size) tinynv_vmap_free(&ex->g->mm, &ex->mirror);

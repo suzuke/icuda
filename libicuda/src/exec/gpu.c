@@ -50,8 +50,12 @@ static int unmake_boot(tinynv_gpu_t *g) {
   // up cold today, so it is what a retry is made of.
   if (tinynv_dev_reset_cold(&g->dev)) return -1;
   // CUT (the fp8 path): tinynv_tensor_cleanup(g) (gpu.c:46); see drv/tensor_cut.h
-  // AUDIT D-H4 (gpu.c:49-52): left for module work (the host memory the firmware was handed is freed right after
-  // reset_cold has turned bus mastering back on, with no quiesce between)
+  // AUDIT D-H4 (gpu.c:49-52): DEFERRED (module D, 2026-11-20). The host memory the firmware was handed is freed right
+  // after reset_cold has turned bus mastering back on, with no quiesce between. The card is cold here (a function level
+  // reset, then the boot firmware), so nothing that half-started is left to master the bus, but nothing confirms it.
+  // The fix wants bus mastering off across these frees and back on for the retry - config-space writes that belong to
+  // dev.c (module C: reset_cold, cfg_write_flush) - and only a card's failed boot reaches this path, so no offline test
+  // can exercise it. Recommended to C: free between reset_cold's mastering clear and its restore.
   tinynv_gsp_fini(g);
   tinynv_flcn_fini(g);
   memset(&g->gsp, 0, sizeof(g->gsp));
@@ -155,12 +159,15 @@ int tinynv_gpu_close(tinynv_gpu_t *g) {
   //
   // Step 2 is the half that does not depend on the firmware cooperating: whatever the firmware believes it is still
   // doing, a card that is not a bus master cannot reach host memory.
-  tinynv_gpu_unload(g);
+  // port-status gpu.c:149 (D-H4): the unload's status is kept and returned, not dropped. A firmware that was not told
+  // to leave does not change what happens next - the quiesce below is what makes the frees safe - but the caller is
+  // told, and the next open resets the card.
+  int unloaded = tinynv_gpu_unload(g);
+  char unload_why[256] = "";
+  if (unloaded) snprintf(unload_why, sizeof unload_why, "%s", tinynv_last_error());
   // port: icd_quiesce's answer gates the frees (transport.md: "gpu.c:162 is the site that matters"). ICD_BM_UNKNOWN
   // (a lost session, a refused write, MASTER still set) means the card may still reach the queues, so they are left to
   // the session's end, which the owner (icudad) turns into a bus-master clear.
-  // AUDIT D-H4 (gpu.c:161-163): left for module work (only these frees are gated; exec_fini's frees run before this,
-  // and gpu_unload's status is still ignored)
   int bm = tinynv_dev_quiesce(&g->dev);
   if (bm != ICD_BM_OFF) {
     fprintf(stderr, "libtinynv: bus mastering not confirmed off: the gsp queues and falcon images are left to the "
@@ -170,5 +177,8 @@ int tinynv_gpu_close(tinynv_gpu_t *g) {
   // CUT (the fp8 path): tinynv_tensor_cleanup(g) (gpu.c:163); see drv/tensor_cut.h
   tinynv_gsp_fini(g);
   tinynv_flcn_fini(g);
+  if (unloaded)
+    return tinynv_fail("the firmware was not unloaded (%s); bus mastering is off and its memory was given back, and the "
+                       "next open resets the card", unload_why);
   return bm;
 }
