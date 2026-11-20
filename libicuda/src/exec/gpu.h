@@ -32,6 +32,12 @@ struct tinynv_gpu {
   icd_tok_t ring_tok;
   int ring_tok_rc;
   tinynv_queue_t *ring_q[64];
+  // THE SUBMIT PATH FAILED, latched and never cleared (verifier, 2026-11-20): set by tinynv_submit_stage, _ring_send and
+  // _ring_complete themselves on any failure, so no caller can step around it. A failed submission can leave its ring
+  // entry and write pointer written (a fence that did not match), and a later doorbell on the same queue would announce
+  // them. From here nothing is staged and no doorbell is rung; the exec refuses everything (exi_refuse, timeline.c).
+  int submit_broken;
+  char submit_why[200];
   // CUT (the fp8 path): macuda's `tensor` state (gpu.h:26-31) is not ported; see drv/tensor_cut.h
   tinynv_flcn_t flcn;
   tinynv_gsp_t gsp;

@@ -49,14 +49,6 @@ run test_qmd_hw pass -- $d/reference-hw-sm86.txt
 run test_upload_order pass
 run test_ce_route pass
 run test_exec_poison pass
-# every ring call in the exec poisons on failure (verifier, 2026-11-20): outside submit.c the only ones are exi_ring and
-# exi_ring_complete (timeline.c) and the submit path's own (batch.c), which poisons too. test_exec_poison drives two.
-ringcalls=$(grep -nE 'tinynv_submit_ring(_complete|_send)?\(' libicuda/src/exec/*.c | grep -v '^libicuda/src/exec/submit.c' |
-  grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' |
-  grep -vE 'if \(!tinynv_submit_ring(_complete)?\(ex->g\)\) return 0;|ring_async \? tinynv_submit_ring_send')
-if [ -z "$ringcalls" ] && grep -q 'int exi_ring(tinynv_exec_t \*ex)' libicuda/src/exec/timeline.c; then
-  npass=$((npass + 1)); echo "drv: pass ring-calls | every exec ring call goes through exi_ring or the submit path"
-else nfail=$((nfail + 1)); echo "drv: FAIL ring-calls: a ring call that does not poison on failure:"; echo "$ringcalls" | sed 's/^/    /'; fi
 run test_submit_fail pass
 run test_exec_life pass
 run test_tlsf_bounds pass

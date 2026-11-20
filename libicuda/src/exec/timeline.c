@@ -34,6 +34,8 @@ int exi_ring_complete(tinynv_exec_t *ex) {
 }
 
 int exi_refuse(tinynv_exec_t *ex) {
+  // the submit path latched itself broken (submit.c): whoever called it, the exec cannot hand anything over again
+  if (ex->g && ex->g->submit_broken && !ex->poisoned) exi_poison(ex, "the submit path failed (%s)", ex->g->submit_why);
   if (ex->batch_open && !ex->poisoned) {
     char why[200];
     snprintf(why, sizeof why, "%s", tinynv_last_error());
@@ -417,7 +419,7 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
       ex->relock(ex->lock_arg);
       ex->waiters--;
       if (ex->closing) return tinynv_fail("the gpu was put down while this wait was in progress");
-      if (ex->poisoned) return exi_refuse(ex);
+      if (ex->poisoned || ex->g->submit_broken) return exi_refuse(ex);
       t = exi_now();
     }
     if (t >= next_probe) {

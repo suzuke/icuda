@@ -314,7 +314,8 @@ uint64_t tinynv_ring_entry_read(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t slo
   return entry;
 }
 
-int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
+static int raw_ring_complete(tinynv_gpu_t *g);
+static int raw_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
   // AUDIT D-M5 (submit.c:312-331): DEFERRED (module D, 2026-11-20). No check that the ring has a free slot. Today the
   // backlog cannot reach one: every ring has 0x10000 entries (gsp.c new_queue), a batch's commands come out of the
   // 512 KB command region (CMD_REGION_BYTES) whose laps wait for the engine before reuse (arena.c), and the smallest
@@ -346,11 +347,11 @@ int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, 
   return 0;
 }
 
-int tinynv_submit_ring_send(tinynv_gpu_t *g) {
+static int raw_ring_send(tinynv_gpu_t *g) {
   if (tinynv_gpu_lost(g)) { g->nstaged = 0; return tinynv_gpu_lost_fail(g); }
   if (!g->nstaged) return 0;
   // One in flight at a time: the socket carries one conversation, and an announcement owed must be paid first.
-  if (g->ring_pending && tinynv_submit_ring_complete(g)) return -1;
+  if (g->ring_pending && raw_ring_complete(g)) return -1;
   uint64_t base = g->gsp.fifo_mem.ranges[0].paddr;
 
   // Read a write pointer back before ringing anything, and note which bar each of these is on: the rings and the
@@ -386,7 +387,7 @@ int tinynv_submit_ring_send(tinynv_gpu_t *g) {
   return 0;
 }
 
-int tinynv_submit_ring_complete(tinynv_gpu_t *g) {
+static int raw_ring_complete(tinynv_gpu_t *g) {
   if (!g->ring_pending) return tinynv_gpu_lost(g) ? tinynv_gpu_lost_fail(g) : 0;
   // The reply is taken even from a lost gpu: with the transport alive (a lost window) it is still on the socket.
   // port: taken by its token; a token whose issue failed is not taken (that would latch MISUSE) and reads all ones
@@ -446,6 +447,28 @@ int tinynv_submit_ring_complete(tinynv_gpu_t *g) {
   if (nv_dead(g->dev.pci)) { tinynv_gpu_note_transport(g, "the doorbell"); return tinynv_gpu_lost_fail(g); }
   return 0;
 }
+
+// The choke point (verifier, 2026-11-20). Every way into the ring goes through these three, and each latches the submit
+// path broken on any failure, with the cause: a caller that forgets to poison cannot leave a half-written submission
+// for a later doorbell to announce, because there is no later doorbell. A broken path refuses before touching anything.
+static int broken(tinynv_gpu_t *g) {
+  return tinynv_fail("the submit path is stopped after an earlier failure (%s): nothing more is staged or rung", g->submit_why);
+}
+static int breaks(tinynv_gpu_t *g, int rc) {
+  if (rc && !g->submit_broken) {
+    snprintf(g->submit_why, sizeof g->submit_why, "%s", tinynv_last_error());
+    g->submit_broken = 1;
+    g->nstaged = 0;          // staged and never to be announced: the doorbell that would is never rung
+    g->ring_pending = 0;
+    g->ring_n = 0;
+  }
+  return rc ? -1 : 0;
+}
+int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
+  return g->submit_broken ? broken(g) : breaks(g, raw_stage(g, q, cmdbuf_va, dwords));
+}
+int tinynv_submit_ring_send(tinynv_gpu_t *g) { return g->submit_broken ? broken(g) : breaks(g, raw_ring_send(g)); }
+int tinynv_submit_ring_complete(tinynv_gpu_t *g) { return g->submit_broken ? broken(g) : breaks(g, raw_ring_complete(g)); }
 
 int tinynv_submit_ring(tinynv_gpu_t *g) {
   if (tinynv_submit_ring_send(g)) return -1;

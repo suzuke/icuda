@@ -76,6 +76,26 @@ int main(void) {
     ex->ce_route = 0;
     after_poison(ex, "ringce", "h_fail_ring");
   }
+  { // (verifier, 2026-11-20: ceprobe2) a routed upload whose copy-channel submission fails - copy.c calls tinynv_submit
+    // directly, with no poison of its own. The submit path latches itself broken (submit.c; this harness's stand-in
+    // does the same), and the exec must refuse from there: before, idle returned 0 and the next upload and copy went on,
+    // so a failed module load unmapped an image a stale copy on the ring could still write
+    tinynv_exec_t *ex = fresh();
+    static uint8_t ce_host[1 << 16] __attribute__((aligned(4096)));
+    gpu->gsp.ce_copy_q.entries = 64; gpu->gsp.ce_ready = 1; gpu->gsp.ce_engine = 0xb;
+    ex->ce_route = 1; ex->ce_cmd.va = 0x40000000ull; ex->ce_cmd.dma.va = ce_host; ex->ce_cmd.size = sizeof ce_host;
+    ex->ce_reserved = 2; ex->ce_cmd_val[1] = 1; ex->ce_cmd_val[2] = 2; ex->ce_acq[0] = ex->ce_acq[1] = 2;
+    uint64_t two = 2;
+    memcpy(sem_host + 256, &two, 8);
+    static uint8_t data[8192];
+    CHECK(!tinynv_exec_upload(ex, 0x500000, data, sizeof data), "ce: control upload: %s", tinynv_last_error());
+    h_fail_submit = 1;
+    CHECK(tinynv_exec_upload(ex, 0x600000, data, sizeof data) == -1, "ce: the failed routed upload did not fail");
+    CHECK(tinynv_exec_idle(ex) == -1 && poisoned_says("idle"), "ce: idle after the failed routed upload says all is done");
+    ex->ce_route = 0;
+    after_poison(ex, "ce", "h_fail_submit");
+    gpu->gsp.ce_copy_q.entries = 0; gpu->gsp.ce_ready = 0; gpu->gsp.ce_engine = 0;
+  }
   { // the control: nothing failed, nothing is poisoned
     tinynv_exec_t *ex = fresh();
     launch(ex, 0xA000);

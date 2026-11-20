@@ -78,7 +78,9 @@ __attribute__((unused)) static void h_retire_now(void) {
 }
 int tinynv_submit(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
   (void)cmdbuf_va; (void)dwords;
-  if (h_fail_submit) { h_fail_submit = 0; return tinynv_fail("test: the submit's transport write did not land (h_fail_submit)"); }
+  // as submit.c does (its choke point latches the path broken on any failure; test_submit_fail holds it to that)
+  if (h_fail_submit) { h_fail_submit = 0; g->submit_broken = 1; snprintf(g->submit_why, sizeof g->submit_why, "h_fail_submit");
+                       return tinynv_fail("test: the submit's transport write did not land (h_fail_submit)"); }
   pthread_mutex_lock(&h_mu);
   for (int i = 0; i < nev; i++) {
     if (ev[i].batch != batch) continue;
@@ -100,8 +102,8 @@ int tinynv_submit(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32
   return 0;
 }
 int tinynv_submit_ring(tinynv_gpu_t *g) {
-  (void)g;
-  if (h_fail_ring) { h_fail_ring = 0; return tinynv_fail("test: the ring announcement did not land (h_fail_ring)"); }
+  if (h_fail_ring) { h_fail_ring = 0; g->submit_broken = 1; snprintf(g->submit_why, sizeof g->submit_why, "h_fail_ring");
+                     return tinynv_fail("test: the ring announcement did not land (h_fail_ring)"); }
   return 0;
 }
 int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) { return tinynv_submit(g, q, cmdbuf_va, dwords); }
@@ -139,6 +141,7 @@ static tinynv_exec_t *fresh(void) {
   static tinynv_exec_t ex;
   memset(&ex, 0, sizeof ex);
   if (!gpu) gpu = calloc(1, sizeof *gpu);
+  gpu->submit_broken = 0;   // a fresh exec on a gpu whose submit path works
   ex.g = gpu;
   ex.sem.va = sem_base = 0x30000000ull;
   memset(sem_host, 0, sizeof sem_host); host_view(&ex.sem.dma.view, sem_host, sizeof sem_host);
