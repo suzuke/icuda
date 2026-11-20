@@ -156,83 +156,100 @@ static int run_cpu_seq(tinynv_gpu_t *g, const uint8_t *msg, size_t len) {
 // how big its slots are and how many there are, followed by the slots themselves. The writer advances a write pointer in
 // its own header; the reader advances a read pointer that, by this queue's convention, is stored in the *other*
 // direction's header. So neither side ever writes to the other's header, and a single shared mapping is enough.
+//
+// Everything in that allocation is written by the card too, so it is read through gspq.c, which checks every size,
+// count, pointer and record against NVIDIA's own rules before anything is used (audit C-H1; the old reader took a
+// record's length from the card and read that many bytes, which overran the 256 KB queue). The pointers this side owns
+// are kept in tinynv_rpcq_t and only written out. A queue that breaks a rule is corrupt memory, not a message: the
+// session is latched lost with the reason, which ends it, and icudad turns bus mastering off (transport.md).
+
+// the queues' allocation as gspq.c sees it: the span is what init_rm_args laid out, which the window must cover
+static int gspq_rd(void *ctx, uint64_t off, void *dst, size_t n) {
+  icd_bar_t *v = ctx;
+  nv_rd_block(v, off, dst, n);
+  return nv_dead(v->dev) ? -1 : 0;
+}
+static int gspq_wr(void *ctx, uint64_t off, const void *src, size_t n) {
+  icd_bar_t *v = ctx;
+  nv_wr_block(v, off, src, n);
+  return nv_dead(v->dev) ? -1 : 0;
+}
+static int gsp_qio(tinynv_gsp_t *gsp, tinynv_gspq_io_t *io) {
+  uint64_t span = gsp->cmd_q_off + 2 * gsp->queue_size;
+  if (!gsp->queue_size || gsp->queue_size > (1ull << 30) || gsp->cmd_q_off > (1ull << 30) || span > gsp->queues.view.size)
+    return tinynv_fail("the gsp queues (%#llx + 2 x %#llx bytes) are not inside their %#llx byte window",
+                       (unsigned long long)gsp->cmd_q_off, (unsigned long long)gsp->queue_size,
+                       (unsigned long long)gsp->queues.view.size);
+  *io = (tinynv_gspq_io_t){.rd = gspq_rd, .wr = gspq_wr, .ctx = &gsp->queues.view, .span = span};
+  return 0;
+}
+// a queue that breaks a rule: latch the session (the first latch is the one that counts) and say why
+static int gspq_corrupt(tinynv_gpu_t *g, const char *what, const char *why) {
+  if (g->dev.pci) icd_latch(g->dev.pci, ICD_ST_LOST, "the gsp %s queue is corrupt: %s", what, why);
+  return tinynv_fail("the gsp %s queue is corrupt (%s): the memory gsp-rm writes cannot be trusted, so the session is "
+                     "ended", what, why);
+}
+static int gspq_status(tinynv_gpu_t *g, int rc, const char *what, const char *why) {
+  if (rc == TINYNV_GSPQ_IO) return tinynv_fail_xport(g->dev.pci, ICD_ELOST, "the gsp queues");
+  if (rc == TINYNV_GSPQ_CORRUPT) return gspq_corrupt(g, what, why);
+  return 0;
+}
 
 // Wait for a queue's header to say its slots have appeared, then take our copy of it from memory rather than assuming
 // what we wrote. For the command queue that is immediate: we wrote it. For the status queue it is the whole of GSP-RM's
 // start-up, which on this card is several seconds of spinning.
 static int rpcq_attach(tinynv_gpu_t *g, tinynv_rpcq_t *q, uint64_t base, const char *what) {
   tinynv_gsp_t *gsp = &g->gsp;
-  q->base = base;
-  q->seq = 0;
+  tinynv_gspq_io_t io;
+  if (gsp_qio(gsp, &io)) return -1;
+  if (base > io.span || io.span - base < gsp->queue_size) return tinynv_fail("the %s queue is outside its allocation", what);
   double deadline = tinynv_now_s() + 60.0;
   uint32_t entry_off;
   do {
     entry_off = nv_rd32(&gsp->queues.view, base + offsetof(tinynv_msgq_tx_header_t, entryOff));
     if (entry_off != PAGE && nv_dead(g->dev.pci)) return tinynv_fail_xport(g->dev.pci, ICD_ELOST, "waiting for a gsp queue");   // port
   } while (entry_off != PAGE && tinynv_now_s() < deadline);
-  // AUDIT C-H1 (gsp.c:169-172): left for module work (msgSize and msgCount are not bounded by the queue)
   if (entry_off != PAGE) return tinynv_fail("the %s queue never initialised: its entry offset read %#x, not %#llx",
                                             what, entry_off, (unsigned long long)PAGE);
-  nv_rd_block(&gsp->queues.view, base, &q->tx, sizeof(q->tx));
-  q->entries = base + q->tx.entryOff;
-  if (!q->tx.msgSize || !q->tx.msgCount) return tinynv_fail("the %s queue describes %u slots of %u bytes", what,
-                                                            q->tx.msgCount, q->tx.msgSize);
+  char why[192] = "";
+  tinynv_rpcq_t nq;
+  int rc = tinynv_gspq_attach(&io, &nq, base, gsp->queue_size, why, sizeof why);
+  if (rc != TINYNV_GSPQ_OK) return gspq_status(g, rc, what, why);
+  *q = nq;
   return 0;
 }
 
-// The element header's own checksum: exclusive-or of the record as 64 bit words, folded in half. Zero length tails are
-// padded, which matters because a record is only ever a whole number of slots on the wire but is checksummed at its
-// natural length.
-static uint32_t rpc_checksum(const uint8_t *data, size_t n) {
-  uint64_t sum = 0;
-  size_t whole = n / 8 * 8;
-  for (size_t i = 0; i < whole; i += 8) {
-    uint64_t w;
-    memcpy(&w, data + i, 8);
-    sum ^= w;
-  }
-  if (n > whole) { // the odd tail, zero extended, which is what padding to eight bytes amounts to
-    uint64_t w = 0;
-    memcpy(&w, data + whole, n - whole);
-    sum ^= w;
-  }
-  return (uint32_t)(sum >> 32) ^ (uint32_t)sum;
-}
-
-// Put one record in the ring and ring the doorbell. A record that runs off the end of the ring wraps to the start, which
-// is why the copy is in two parts.
+// Put one record in the ring and ring the doorbell. The ring is checked for room against GSP-RM's read pointer first
+// (audit L7: the old send overwrote whatever had not been read), with a bounded wait that a lost session ends at once.
 static int rpc_send_record(tinynv_gpu_t *g, uint32_t func, const void *payload, size_t len) {
   if (tinynv_gpu_lost(g)) return tinynv_gpu_lost_fail(g);   // no record and no doorbell for a lost gpu (lost.c)
   tinynv_gsp_t *gsp = &g->gsp;
   tinynv_rpcq_t *q = &gsp->cmd_q;
-  size_t hdrs = sizeof(tinynv_msg_element_t) + sizeof(tinynv_msg_header_t);
-  uint32_t elem_count = (uint32_t)((len + hdrs + q->tx.msgSize - 1) / q->tx.msgSize);
-  size_t total = (size_t)elem_count * q->tx.msgSize;
-
-  uint8_t *rec = calloc(1, total);
-  if (!rec) return tinynv_fail("out of memory for a %zu byte rpc record", total);
-
-  tinynv_msg_header_t *mh = (tinynv_msg_header_t *)(rec + sizeof(tinynv_msg_element_t));
-  mh->header_version = TINYNV_MSG_HEADER_VERSION;
-  mh->signature = TINYNV_MSG_SIGNATURE_VALID;
-  mh->rpc_result = mh->rpc_result_private = TINYNV_MSG_RESULT_PENDING;
-  mh->function = func;
-  mh->length = (uint32_t)(len + sizeof(tinynv_msg_header_t));
-  memcpy(rec + hdrs, payload, len);
-
-  tinynv_msg_element_t *eh = (tinynv_msg_element_t *)rec;
-  eh->elemCount = elem_count;
-  eh->seqNum = q->seq;
-  // the checksum covers the record at its natural length, with the checksum field still zero
-  eh->checkSum = rpc_checksum(rec, sizeof(*eh) + mh->length);
-
-  uint64_t ring = q->entries, ring_len = (uint64_t)q->tx.msgSize * q->tx.msgCount;
-  uint32_t wp = nv_rd32(&gsp->queues.view, q->base + offsetof(tinynv_msgq_tx_header_t, writePtr));
-  uint64_t off = (uint64_t)wp * q->tx.msgSize;
-  size_t first = total < ring_len - off ? total : (size_t)(ring_len - off);
-  nv_wr_block(&gsp->queues.view, ring + off, rec, first);
-  if (first < total) nv_wr_block(&gsp->queues.view, ring, rec + first, total - first);
-  nv_wr32(&gsp->queues.view, q->base + offsetof(tinynv_msgq_tx_header_t, writePtr), (wp + elem_count) % q->tx.msgCount);
+  tinynv_gspq_io_t io;
+  if (gsp_qio(gsp, &io)) return -1;
+  uint8_t *rec = malloc(TINYNV_GSPQ_REC_MAX);
+  if (!rec) return tinynv_fail("out of memory for an rpc record");
+  uint32_t elem_count = tinynv_gspq_build(q, func, payload, len, rec);
+  if (!elem_count) { free(rec); return tinynv_fail("a %zu byte rpc payload does not fit one record", len); }
+  const uint32_t at = q->ptr, seq = q->seq;
+  double deadline = tinynv_now_s() + 10.0;
+  char why[192] = "";
+  for (;;) {
+    int rc = tinynv_gspq_send(&io, q, rec, elem_count, why, sizeof why);
+    if (rc == TINYNV_GSPQ_OK) break;
+    if (rc != TINYNV_GSPQ_FULL) { free(rec); return gspq_status(g, rc, "command", why); }
+    if (tinynv_gpu_lost(g) || tinynv_gpu_note_transport(g, "waiting for room in the command queue")) {
+      free(rec);
+      return tinynv_gpu_lost_fail(g);
+    }
+    if (tinynv_now_s() > deadline) {
+      free(rec);
+      return tinynv_fail("the gsp command queue stayed full for 10 s: gsp-rm is not reading it (rpc %u)", func);
+    }
+    struct timespec ts = {0, 100000};
+    nanosleep(&ts, NULL);
+  }
+  free(rec);
   __sync_synchronize(); // the doorbell must not be seen before the record it announces
 
   // TINYNV_RPC_TRACE names every record and where it landed. A divergence in a replay is reported as an offset in the
@@ -247,20 +264,17 @@ static int rpc_send_record(tinynv_gpu_t *g, uint32_t func, const void *payload, 
       snprintf(what, sizeof(what), " class %#x object %#x parent %#x", a.hClass, a.hObject, a.hParent);
     }
     fprintf(stderr, "tinynv: rpc function %u, %zu bytes payload, %u element(s) at mem:0 %#llx (seq %u)%s\n",
-            func, len, elem_count, (unsigned long long)(ring + off), q->seq, what);
+            func, len, elem_count, (unsigned long long)(q->entries + (uint64_t)at * TINYNV_GSPQ_MSG_SIZE), seq, what);
   }
 
-  q->seq++;
   tinynv_wr32(&g->dev, NV_PGSP_QUEUE_HEAD(0), 0);
-  free(rec);
   return 0;
 }
 
 // A payload too long for one record is continued in further records. The first carries the real function number and the
 // rest a continuation marker, which is how the far side knows to join them back together.
 static int rpc_send(tinynv_gpu_t *g, uint32_t func, const void *payload, size_t len) {
-  tinynv_rpcq_t *q = &g->gsp.cmd_q;
-  size_t max = (size_t)q->tx.msgSize * 16 - sizeof(tinynv_msg_element_t) - sizeof(tinynv_msg_header_t);
+  const size_t max = TINYNV_GSPQ_REC_MAX - TINYNV_GSPQ_HDRS;
   const uint8_t *p = payload;
   if (rpc_send_record(g, func, p, len < max ? len : max)) return -1;
   for (size_t off = max; off < len; off += max)
@@ -271,55 +285,48 @@ static int rpc_send(tinynv_gpu_t *g, uint32_t func, const void *payload, size_t 
 // Take whatever GSP-RM has put in the status queue, and say whether the message we are waiting for was among it.
 //
 // Two kinds of message are acted on rather than merely delivered: a request to run a register sequence on GSP-RM's
-// behalf, and a log line, which is the only way to see what the firmware thinks went wrong.
+// behalf, and a log line, which is the only way to see what the firmware thinks went wrong. Each sees the record's
+// payload as gspq.c copied and checked it, and only `payload_len` bytes of it.
 static int rpc_drain(tinynv_gpu_t *g, uint32_t want, int *seen, uint8_t **reply, uint32_t *reply_len) {
   tinynv_gsp_t *gsp = &g->gsp;
   tinynv_rpcq_t *q = &gsp->stat_q;
+  tinynv_gspq_io_t io;
+  if (gsp_qio(gsp, &io)) return -1;
+  tinynv_gspq_rec_t *r = malloc(sizeof *r);
+  if (!r) return tinynv_fail("out of memory for an rpc record");
   __sync_synchronize();
   for (uint32_t taken = 0;; taken++) {
-    uint32_t rp = nv_rd32(&gsp->queues.view, q->rx_off);
-    uint32_t wp = nv_rd32(&gsp->queues.view, q->base + offsetof(tinynv_msgq_tx_header_t, writePtr));
-    if (rp == wp) return 0;
-    // A ring that says otherwise is not a ring any more. On 2026-09-21 a boot whose card had lost and regained its
-    // windows mid-way left a zero-length record here, and the drain went round it for ten minutes without a word:
-    // zero bytes is zero slots, and zero slots does not move the read pointer. So: a record is at least one slot, the
-    // write pointer is inside the ring, and one call takes at most a ring's worth before it calls the memory garbage.
-    if (wp >= q->tx.msgCount || rp >= q->tx.msgCount)
-      return tinynv_fail("the status queue's pointers are outside the ring (read %u, write %u, %u slots): the memory "
-                         "gsp-rm writes has been corrupted", rp, wp, q->tx.msgCount);
-    if (taken >= q->tx.msgCount)
-      return tinynv_fail("the status queue never empties (%u records taken, write pointer %u): the memory gsp-rm writes "
-                         "has been corrupted", taken, wp);
-
-    // read the position again rather than reuse the one the comparison saw. it costs nothing, it is what the oracle
-    // does, and it does not assume that this side is the only writer of a field that lives in shared memory.
-    uint64_t slot = q->entries + (uint64_t)nv_rd32(&gsp->queues.view, q->rx_off) * q->tx.msgSize;
-    tinynv_msg_header_t mh;
-    nv_rd_block(&gsp->queues.view, slot + sizeof(tinynv_msg_element_t), &mh, sizeof(mh));
-
-    uint8_t *msg = NULL;
-    if (mh.length) {
-      if (!(msg = malloc(mh.length))) return tinynv_fail("out of memory for a %u byte rpc reply", mh.length);
-      nv_rd_block(&gsp->queues.view, slot + sizeof(tinynv_msg_element_t) + sizeof(tinynv_msg_header_t), msg, mh.length);
+    // On 2026-09-21 a boot whose card had lost and regained its windows mid-way left garbage here and the drain went
+    // round it for ten minutes. A record is now at least one slot and checked; this bounds one call to a ring's worth.
+    if (taken >= q->tx.msgCount) {
+      free(r);
+      return tinynv_fail("the status queue never empties (%u records taken): gsp-rm is writing faster than it is read",
+                         taken);
     }
+    char why[192] = "";
+    int rc = tinynv_gspq_recv(&io, q, r, why, sizeof why);
+    if (rc == TINYNV_GSPQ_EMPTY) { free(r); return 0; }
+    if (rc != TINYNV_GSPQ_OK) { free(r); return gspq_status(g, rc, "status", why); }
+    const uint8_t *msg = r->payload;
+    const uint32_t len = r->payload_len, func = r->function, result = r->result;
 
-    if (mh.function == TINYNV_MSG_EVENT_GSP_RUN_CPU_SEQUENCER && run_cpu_seq(g, msg, mh.length)) { free(msg); return -1; }
-    else if (mh.function == TINYNV_MSG_EVENT_OS_ERROR_LOG && mh.length > 12)
-      fprintf(stderr, "tinynv: gsp log: %.*s\n", (int)(mh.length - 12), (const char *)msg + 12);
-    if (mh.function == TINYNV_MSG_EVENT_OS_ERROR_LOG || mh.function == TINYNV_MSG_EVENT_MMU_FAULT_QUEUED) {
+    if (func == TINYNV_MSG_EVENT_GSP_RUN_CPU_SEQUENCER && run_cpu_seq(g, msg, len)) { free(r); return -1; }
+    else if (func == TINYNV_MSG_EVENT_OS_ERROR_LOG && len > 12)
+      fprintf(stderr, "tinynv: gsp log: %.*s\n", (int)(len - 12), (const char *)msg + 12);
+    if (func == TINYNV_MSG_EVENT_OS_ERROR_LOG || func == TINYNV_MSG_EVENT_MMU_FAULT_QUEUED) {
       gsp->err_state = 1;
       // Keep what it said. An MMU fault arrives as a notification - the addresses live in a fault buffer this driver
       // does not register yet - so the payload is often short and sometimes empty, and saying so is still better than
       // the driver claiming something was logged when nothing was.
-      gsp->err_fn = mh.function;
-      gsp->err_len = mh.length;
-      uint32_t keep = mh.length < sizeof(gsp->err_head) ? mh.length : (uint32_t)sizeof(gsp->err_head);
-      if (msg && keep) memcpy(gsp->err_head, msg, keep);
+      gsp->err_fn = func;
+      gsp->err_len = len;
+      uint32_t keep = len < sizeof(gsp->err_head) ? len : (uint32_t)sizeof(gsp->err_head);
+      if (keep) memcpy(gsp->err_head, msg, keep);
       fprintf(stderr, "tinynv: gsp-rm reported %s (event %u, %u byte payload)\n",
-              mh.function == TINYNV_MSG_EVENT_MMU_FAULT_QUEUED ? "an mmu fault - some engine touched an address that is "
-                                                                 "not mapped, so look at what a descriptor points at"
-                                                               : "an error log",
-              mh.function, mh.length);
+              func == TINYNV_MSG_EVENT_MMU_FAULT_QUEUED ? "an mmu fault - some engine touched an address that is "
+                                                          "not mapped, so look at what a descriptor points at"
+                                                        : "an error log",
+              func, len);
       for (uint32_t i = 0; i < keep; i += 16) {
         fprintf(stderr, "tinynv:   %04x:", i);
         for (uint32_t j = i; j < i + 16 && j < keep; j++) fprintf(stderr, " %02x", gsp->err_head[j]);
@@ -327,22 +334,22 @@ static int rpc_drain(tinynv_gpu_t *g, uint32_t want, int *seen, uint8_t **reply,
       }
     }
 
-    // advance past however many slots this message occupied
-    uint32_t slots = (mh.length + q->tx.msgSize - 1) / q->tx.msgSize;
-    if (!slots) slots = 1;
-    nv_wr32(&gsp->queues.view, q->rx_off, (nv_rd32(&gsp->queues.view, q->rx_off) + slots) % q->tx.msgCount);
-    __sync_synchronize();
-
-    uint32_t result = mh.rpc_result, func = mh.function;
-    if (result) { free(msg); return tinynv_fail("gsp-rm refused rpc %u with result %#x", func, result); }
-    // stop at the message that was asked for, rather than draining whatever else has arrived behind it. the read pointer
-    // is already past it, so the rest of the queue is still there to be read next time.
+    // the read pointer is already past it (gspq.c consumed it)
+    if (result) { free(r); return tinynv_fail("gsp-rm refused rpc %u with result %#x", func, result); }
+    // stop at the message that was asked for, rather than draining whatever else has arrived behind it, so the rest of
+    // the queue is still there to be read next time.
     if (func == want) {
       if (seen) *seen = 1;
-      if (reply) { *reply = msg; *reply_len = mh.length; } else free(msg);
+      if (reply) {
+        uint8_t *copy = malloc(len ? len : 1);
+        if (!copy) { free(r); return tinynv_fail("out of memory for a %u byte rpc reply", len); }
+        memcpy(copy, msg, len);
+        *reply = copy;
+        *reply_len = len;
+      }
+      free(r);
       return 0;
     }
-    free(msg);
   }
 }
 
@@ -353,7 +360,7 @@ static void fault_report(tinynv_gpu_t *g);
 // idea why, which is exactly the position this was written from. Returns 1 if the firmware has reported an error.
 int tinynv_gsp_poll(tinynv_gpu_t *g) {
   int seen = 0;
-  if (!g->gsp.stat_q.base) return 0;               // the queue does not exist before the firmware is up
+  if (!g->gsp.stat_q.base || !g->gsp.stat_q.rx_off) return 0;   // the queue does not exist before the firmware is up
   if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL)) return 1; // a refusal is itself news, and it has been recorded
   // The event says a fault happened. Where it happened has to be asked for, and this is the only moment anyone is
   // looking - so ask now, while the answer still describes the fault that is being reported rather than a later one.
@@ -375,7 +382,8 @@ static int init_wait_report(tinynv_gpu_t *g, double elapsed) {
   tinynv_gsp_t *gsp = &g->gsp;
   tinynv_dev_t *d = &g->dev;
   icd_dev_t *pci = d->pci;
-  uint32_t rp = nv_rd32(&gsp->queues.view, gsp->stat_q.rx_off);
+  // the read pointer is this side's own; the other two are the card's word, read from offsets checked at attach
+  uint32_t rp = gsp->stat_q.ptr;
   uint32_t wp = nv_rd32(&gsp->queues.view, gsp->stat_q.base + offsetof(tinynv_msgq_tx_header_t, writePtr));
   uint32_t took = nv_rd32(&gsp->queues.view, gsp->cmd_q.rx_off); // how far gsp-rm has read OUR queue
   uint32_t logput[3] = {0, 0, 0};
@@ -472,7 +480,7 @@ static int rpc_wait(tinynv_gpu_t *g, uint32_t want, double timeout_s, const char
   // we did not act on and the bug is here.
   tinynv_gsp_t *gsp = &g->gsp;
   if (want == TINYNV_MSG_EVENT_GSP_INIT_DONE && gsp->stat_q.base) {
-    uint32_t rp = nv_rd32(&gsp->queues.view, gsp->stat_q.rx_off);
+    uint32_t rp = gsp->stat_q.ptr;
     uint32_t wp = nv_rd32(&gsp->queues.view, gsp->stat_q.base + offsetof(tinynv_msgq_tx_header_t, writePtr));
     fprintf(stderr, "tinynv: at the timeout the status queue read pointer is %u and gsp-rm's write pointer is %u (%s); "
                     "%u register sequence(s) were handled and the firmware %s reported an error\n",
@@ -1819,10 +1827,17 @@ int tinynv_gsp_init_hw(tinynv_gpu_t *g) {
   // the status queue's header does not exist until GSP-RM writes it, so attaching to it is the wait for the firmware to
   // start. on this card that is several seconds.
   if (rpcq_attach(g, &gsp->stat_q, gsp->cmd_q_off + gsp->queue_size, "status")) return -1;
-  // each side keeps its read position in the other's header, so the queues have to be told about each other
-  tinynv_msgq_tx_header_t cmd_tx;
-  nv_rd_block(&gsp->queues.view, gsp->cmd_q_off, &cmd_tx, sizeof(cmd_tx));
-  gsp->stat_q.rx_off = gsp->cmd_q_off + cmd_tx.rxHdrOff;
+  // each side keeps its read position in the other's header, so the queues have to be told about each other. Our own
+  // header is taken from the copy validated at its attach, not read again: after the boot it is memory the card writes
+  // too, and this offset is where the driver WRITES (audit C-H1). gsp-rm's is the one just validated.
+  tinynv_gspq_io_t io;
+  char why[192] = "";
+  if (gsp_qio(gsp, &io)) return -1;
+  if (gsp->cmd_q.base != gsp->cmd_q_off ||
+      tinynv_gspq_check_header(&gsp->cmd_q.tx, gsp->cmd_q.base, gsp->queue_size, io.span, why, sizeof why))
+    return gspq_corrupt(g, "command", *why ? why : "it is not where init_rm_args put it");
+  gsp->cmd_q.entries = gsp->cmd_q.base + gsp->cmd_q.tx.entryOff;
+  gsp->stat_q.rx_off = gsp->cmd_q.base + gsp->cmd_q.tx.rxHdrOff;
   gsp->cmd_q.rx_off = gsp->stat_q.base + gsp->stat_q.tx.rxHdrOff;
 
   // Sixty seconds unless told otherwise: every boot that has worked got its notice in a few, and a longer wait is for

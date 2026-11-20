@@ -579,6 +579,16 @@ Then F8 and F9, which guard the resource model, not a parser.
 
 ---
 
+## Status after the module C work (branch feat/module-c)
+
+One row per finding: what was done, and the test that was red before the fix and is green after it (`make test`,
+`libicuda/test/drv/run.sh`, module C section). "Card" names what only a run on the card can confirm.
+
+| ID | Status | Red-to-green test | Card |
+|---|---|---|---|
+| H1 | **fixed (rewritten)**: `bringup/gspq.c` holds the queue rules (NVIDIA 570.86.16 `msgqRxLink`, `msgqTxGetFreeSpace`, `GspMsgQueueReceiveStatus`); every header field, pointer, element count, length, checksum and sequence number is checked on a private copy before use; the pointers this side owns are kept, never read back; a corrupt queue latches the session `ICD_ST_LOST`. The literal probe still reproduces on macuda 4dfe821 (ASan heap-buffer-overflow, `rpc_drain gsp.c:296`); in iCuda the same record read past the queue allocation, which test_gspq sees through a window with slack | test_gspq (28 of 65 checks red before) | checksum and sequence enforcement were never exercised by a recorded boot (the old reader never read the element header); the firmware is 570.144, the source tree 570.86.16 |
+| L7 | fixed with H1: free space against GSP-RM's read pointer, a 10 s bounded wait that a lost session ends, a record larger than the ring refused | test_gspq send_full, send_bad_peer | |
+
 ## Assumptions (for checking)
 
 - **The queues are host memory reached through a direct pointer** (`pci_tinygpu.c:471`). H1's "host out-of-bounds"

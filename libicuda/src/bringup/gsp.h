@@ -13,18 +13,13 @@
 #include "fw.h"
 #include "mmu.h"
 #include "nv_structs.h"
+#include "gspq.h"
 
 typedef struct tinynv_gpu tinynv_gpu_t;
 
 // One direction of the shared ring. `tx` describes our side of it and is read back from memory rather than assumed;
 // `rx_off` is where the reader's position is kept, which by the queue's convention lives in the *other* queue's header.
-typedef struct {
-  uint64_t base;      // where this queue starts inside the shared allocation
-  uint64_t entries;   // where its message slots start
-  uint64_t rx_off;    // where the read pointer lives, or 0 until the other end exists
-  tinynv_msgq_tx_header_t tx;
-  uint32_t seq;
-} tinynv_rpcq_t;
+// tinynv_rpcq_t, the queues' validated state: gspq.h (audit C-H1)
 
 // A channel the driver submits work to: where its ring is, how the hardware is told the ring has grown, and the token
 // that names it at the doorbell.
@@ -56,7 +51,7 @@ typedef struct {
   // the least useful true sentence a driver can print: an MMU fault means a bad address and an error log means the
   // firmware is complaining about something it was asked to do, and those lead opposite ways.
   uint32_t err_fn;    // the event function number, 0 if none
-  uint32_t err_len;   // how long its payload was
+  uint32_t err_len;   // how long its payload was (the rpc's payload, after its 32 byte header)
   uint8_t err_head[64];   // and the start of it, which is where anything addressable lives
   // Whether the debugger has already been asked where the fault was. One attempt only, and the flag is set before the
   // asking rather than after: the questions are RPCs to firmware that has just reported something wrong, so if one of
