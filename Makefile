@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient \
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient \
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
@@ -124,6 +124,9 @@ $(B)/mock_tg: mock/mock_tg.c $(COMMON) $(COMMON_H) | $(B)
 $(B)/tgbench: bench/tgbench.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ bench/tgbench.c common/tgc.c $(COMMON)
 
+$(B)/decodebench: bench/decodebench.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ bench/decodebench.c common/tgc.c $(COMMON) -lpthread
+
 $(B)/robench: bench/robench.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ bench/robench.c common/tgc.c $(COMMON)
 
@@ -224,6 +227,11 @@ test-toolchain:
 bench: all
 	$(B)/tgbench $(B) $(BENCH_SCALE) | tee $(B)/bench-results.md
 
+# a decode-shaped stream (bench/decodebench.c): direct against through icudad, token by token; DECODE_ARGS are
+# tokens, spinner threads and the gap in us (default 400 0 2000)
+bench-decode: all
+	$(B)/decodebench $(B) $(DECODE_ARGS)
+
 # bench/real-readonly.sh end to end, against a mock standing in for the real server at a fake ${TMPDIR}tinygpu.sock
 test-readonly: all
 	bash test/readonly-script-test.sh $(B)
@@ -270,7 +278,7 @@ test-tsan:
 	@d=$$(mktemp -d $(abspath $(BT))/tsan.XXXXXX) && echo "test-tsan: icudad's reports go to $$d" && \
 	TSAN_OPTIONS=log_path=$$d/tsan:halt_on_error=1 $(BT)/owntest $(BT) pipe_order pipe_eof_next pipe_half_close pipe_drain_clear \
 	  pipe_fault_fd pipe_fault_badstatus pipe_fault_mmiolen pipe_fault_stall eof_owed kill_mid_message drain_stall sigterm \
-	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle recycle_queued && \
+	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle recycle_queued stats stats_off && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-tsan: ThreadSanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-tsan: no ThreadSanitizer report from icudad"
 	$(MAKE) --no-print-directory test-shim-tsan
@@ -293,7 +301,7 @@ clean:
 	if [ -n "$$(git ls-files -- "$$b" 2>/dev/null)" ]; then echo "clean: refusing B='$$b': git tracks files under it" >&2; exit 1; fi; \
 	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
-.PHONY: all libicuda drv-tests fuzz-d test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
+.PHONY: all libicuda drv-tests fuzz-d test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench bench-decode clean
 
 # module E: the CUDA runtime and cuBLAS shims (libicudart.a, libicublas.a) and their tests. A hard include for every
 # goal but `clean`, so a checkout without shim/shim.mk stops here (shim/test/makefile-guard.sh); `clean` alone does not

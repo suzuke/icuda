@@ -861,6 +861,57 @@ static void c_recycle_queued(void) {
   stop();
 }
 
+// ICUDAD_STATS=1 (the statistics line, icudad.c THE STATISTICS): known traffic gives exact counts by command, sync and
+// posted, with their bytes; every upstream reply is timed and nothing else (an unknown command, answered by icudad, is
+// neither counted nor timed); ICUDAD_STATS_MS adds interval lines. stats_off: no line at all without it.
+static int stats_traffic(int fd) {
+  uint32_t v = 0x5a5a0000u;
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 5; i++) ok = !tgc_post(fd, CMD_MMIO_WRITE, 1, 0x2000 + 4 * (uint64_t)i, &v, 4);
+  static uint8_t bulk[4096];   // over TG_BATCH_MAX: icudad sends it on its own (tg_mmio_write)
+  ok = ok && !tgc_post(fd, CMD_MMIO_WRITE, 1, 0x3000, bulk, sizeof(bulk));
+  for (int i = 0; ok && i < 7; i++) {
+    tg_resp_t r;
+    uint32_t got = 0;
+    ok = tgc_rpc(fd, CMD_MMIO_READ, 1, 0x2000 + 4 * (uint64_t)(i % 5), 4, 0, NULL, 0, &r, &got, 4, NULL, NULL) == 0 && got == v;
+  }
+  for (int i = 0; ok && i < 3; i++) ok = cfg_read0(fd);
+  if (ok) {
+    tg_resp_t r;
+    char m[64];
+    size_t tl = 0;
+    ok = tgc_rpc(fd, 200, 0, 0, 0, 0, NULL, 0, &r, m, sizeof(m), &tl, NULL) == 1;   // answered by icudad, status 1
+  }
+  return ok;
+}
+static void c_stats(void) {
+  if (start(NULL, (const char *[]){"ICUDAD_STATS=1", "ICUDAD_STATS_MS=50", NULL}, NULL)) return;
+  int fd = client();
+  int ok = stats_traffic(fd);
+  CHECK(ok, "6 posted writes (5 of 4 B, one of 4096 B), 7 MMIO_READs, 3 CFG_READs and one unknown command, all answered right");
+  usleep(200000);   // a few intervals
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "stats client 1, session", 3000), "the session's statistics line is printed when the client goes");
+  CHECK(tgc_log_has(g_ilog, "stats client 1, session: 10 sync, 6 posted ["), "10 sync, 6 posted (the unknown command is not counted)");
+  CHECK(tgc_log_has(g_ilog, "MMIO_READ 7 (28 B)") && tgc_log_has(g_ilog, "CFG_READ 3 (0 B)") &&
+        tgc_log_has(g_ilog, "MMIO_WRITE 6 (4116 B)"), "counts and bytes by command");
+  CHECK(tgc_log_has(g_ilog, "]; 10 replies timed; queue p50 "), "every upstream reply timed, and only those");
+  CHECK(tgc_log_has(g_ilog, "; in icudad p50 ") && tgc_log_has(g_ilog, "; QoS: request side "), "the times and the threads' QoS");
+  CHECK(count_lines(g_ilog, "stats client 1, ") >= 3, "interval lines with ICUDAD_STATS_MS (%d stats lines)", count_lines(g_ilog, "stats client 1, "));
+  CHECK(tgc_log_has(g_ilog, "stats client 1, 0-"), "the first interval starts at the session's start");
+  CHECK(wait_log(g_ilog, "accepting the next client", 3000) && served_now(), "the teardown and the next client as usual");
+  stop();
+}
+static void c_stats_off(void) {
+  if (start(NULL, NULL, NULL)) return;
+  int fd = client();
+  CHECK(stats_traffic(fd), "the same traffic, answered right");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "accepting the next client", 3000), "the client's teardown");
+  CHECK(!tgc_log_has(g_ilog, "stats"), "no statistics line without ICUDAD_STATS=1");
+  stop();
+}
+
 // ===================== the run =====================
 
 enum { RED, GREEN };
@@ -913,6 +964,8 @@ static const tcase_t CASES[] = {
   {"pipe_fault_mmiolen", c_pipe_fault_mmiolen, RED, "a too-long MMIO_READ reply mid-burst"},
   {"pipe_fault_stall", c_pipe_fault_stall, RED, "a stalled reply mid-burst"},
   {"recycle_queued", c_recycle_queued, RED, "another process ahead of icudad after a recycle"},
+  {"stats", c_stats, RED, "ICUDAD_STATS: counts by command, timed replies, intervals"},
+  {"stats_off", c_stats_off, GREEN, "no statistics line by default (phase 0 has none either)"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 #define CASE_TIMEOUT_MS 20000

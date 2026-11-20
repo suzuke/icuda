@@ -30,6 +30,11 @@
 // reply owed is still handed to it (a half-closed client gets them all); after SIGTERM, a client gone, or an upstream
 // fault, nothing more is handed on and teardown drains the rest.
 //
+// THE STATISTICS (opt-in, ICUDAD_STATS=1; ICUDAD_STATS_MS=N adds a line per N ms): per client, requests by command,
+// sync or posted, with their bytes, and four times for each upstream reply, p50 and p99 (see THE STATISTICS below).
+// Off, each hook is one untaken branch. They exist to count a decode's round trips on the card and to show where a
+// round trip's time goes; they change nothing that is forwarded.
+//
 // THE CLIENT SIDE is as in phase 0: a request goes upstream only once it has arrived whole and passed tg_req_check
 // (common/tg.h: server.c's commands only, lengths and indexes in range, nothing that wraps), so a client that dies
 // mid-message leaves nothing of it upstream; commands server.c does not handle are answered here, status 1, as
@@ -135,6 +140,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -180,6 +186,107 @@ static int g_wedged;
 // per-client counters, printed when the client goes
 static unsigned long g_n_req, g_n_posted, g_n_cmdreg, g_n_map, g_n_mapfd, g_n_dropped, g_n_cut, g_n_refused, g_n_unknown;
 static unsigned long g_n_burst;   // replies taken in bursts (tg_take_ready); the reply side's, read after it is joined
+
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// ---- THE STATISTICS (ICUDAD_STATS=1; off by default, and then each hook is one untaken branch) ----
+// Per client: requests by command, answered (sync: the client waits for the reply, or takes it later) or posted
+// (MMIO_WRITE), with their payload or reply-data bytes; and, for every upstream reply, four times on icudad's clock:
+//   queue     the request whole in icudad (the receive that completed it returned) -> its FIFO entry, just before the
+//             send upstream (a batch goes at the end of the receive, after any bulk write before it in that receive)
+//   upstream  that -> the reply taken off the upstream socket by the reply side (server.c's work, both socket hops,
+//             and the reply side's wake-up)
+//   deliver   that -> the reply handed to the client's socket (out_flush)
+//   in icudad queue + upstream + deliver: the round trip as icudad sees it. The client sees more: its own send, the
+//             request side's wake-up before the receive (the clock starts after it), and its own wake-up.
+// With ICUDAD_STATS_MS=N as well, the reply side prints the same line for each N ms of the session (counts and times
+// of that interval), so a decode can be told apart from the boot before it. The line is printed beside "client N
+// gone". The counters are relaxed atomics (both sides add); the histograms are the reply side's alone, and the
+// session's is read only after the reply side is joined.
+static int g_stats;
+static uint64_t g_stats_ms;
+#define ST_CMDS 16
+static _Atomic uint64_t g_st_n[ST_CMDS], g_st_b[ST_CMDS];   // requests and bytes by command (index cmd, 15: any other)
+enum { H_QUEUE, H_UP, H_DELIVER, H_TOTAL, H_N };
+#define H_BUCKETS 720   // 1 us steps to 128 us, then 16 steps per power of two (about 6%) up to 2^40 us
+typedef struct { uint32_t c[H_N][H_BUCKETS]; uint64_t n; } hist_t;
+static hist_t g_h_sess, g_h_ivl;   // the reply side's
+static int hbucket(uint64_t ns) {
+  uint64_t us = ns / 1000;
+  if (us < 128) return (int)us;
+  int e = 63 - __builtin_clzll(us);   // 7 and up
+  int b = 128 + (e - 7) * 16 + (int)((us >> (e - 4)) & 15);
+  return b < H_BUCKETS ? b : H_BUCKETS - 1;
+}
+static double hvalue(int b) {   // the middle of bucket b, in us
+  if (b < 128) return b + 0.5;
+  int e = (b - 128) / 16 + 7, m = (b - 128) % 16;
+  return (double)((16ull + (uint64_t)m) << (e - 4)) + (double)(1ull << (e - 4)) / 2;
+}
+static double hpct(const uint32_t *c, uint64_t n, double p) {
+  if (!n) return 0;
+  uint64_t want = (uint64_t)(p * (double)(n - 1)) + 1, seen = 0;
+  for (int b = 0; b < H_BUCKETS; b++) if ((seen += c[b]) >= want) return hvalue(b);
+  return hvalue(H_BUCKETS - 1);
+}
+static void hadd(hist_t *h, uint64_t t_in, uint64_t t_q, uint64_t t_rep, uint64_t t_out) {
+  uint64_t v[H_N] = {t_q - t_in, t_rep - t_q, t_out - t_rep, t_out - t_in};
+  for (int k = 0; k < H_N; k++) h->c[k][hbucket(v[k])]++;
+  h->n++;
+}
+static void st_count(uint8_t cmd, uint64_t bytes) {
+  unsigned i = cmd < ST_CMDS - 1 ? cmd : ST_CMDS - 1;
+  atomic_fetch_add_explicit(&g_st_n[i], 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_st_b[i], bytes, memory_order_relaxed);
+}
+static const char *st_name(unsigned i) {
+  static const char *n[ST_CMDS] = {"PROBE", "MAP_BAR", "MAP_SYSMEM_FD", "CFG_READ", "CFG_WRITE", "RESET", "MMIO_READ", "MMIO_WRITE",
+                                   "MAP_SYSMEM", "SYSMEM_READ", "SYSMEM_WRITE", "RESIZE_BAR", "PING", "cmd13", "cmd14", "other"};
+  return n[i];
+}
+// one line: counts since `prev` (NULL: since zero), and the times in h
+static void st_line(const char *what, const uint64_t *prev, const hist_t *h, const char *extra) {
+  char b[1800];
+  size_t o = 0;
+  uint64_t sync = 0, posted = 0;
+  char per[1000];
+  size_t po = 0;
+  per[0] = 0;
+  for (unsigned i = 0; i < ST_CMDS; i++) {
+    uint64_t n = atomic_load_explicit(&g_st_n[i], memory_order_relaxed) - (prev ? prev[i] : 0);
+    uint64_t by = atomic_load_explicit(&g_st_b[i], memory_order_relaxed) - (prev ? prev[ST_CMDS + i] : 0);
+    if (!n) continue;
+    if (i == CMD_MMIO_WRITE) posted += n; else sync += n;
+    if (po < sizeof(per) - 80)
+      po += (size_t)snprintf(per + po, sizeof(per) - po, "%s%s %llu (%llu B)", po ? ", " : "", st_name(i), (unsigned long long)n,
+                             (unsigned long long)by);
+  }
+  o += (size_t)snprintf(b + o, sizeof(b) - o, "stats %s: %llu sync, %llu posted [%s]; %llu replies timed", what, (unsigned long long)sync,
+                        (unsigned long long)posted, per, (unsigned long long)h->n);
+  static const char *hn[H_N] = {"queue", "upstream", "deliver", "in icudad"};
+  for (int k = 0; k < H_N && h->n; k++)
+    o += (size_t)snprintf(b + o, sizeof(b) - o, "; %s p50 %.1f p99 %.1f us", hn[k], hpct(h->c[k], h->n, .5), hpct(h->c[k], h->n, .99));
+  say("%s%s", b, extra);
+}
+static void st_snap(uint64_t *snap) {
+  for (unsigned i = 0; i < ST_CMDS; i++) {
+    snap[i] = atomic_load_explicit(&g_st_n[i], memory_order_relaxed);
+    snap[ST_CMDS + i] = atomic_load_explicit(&g_st_b[i], memory_order_relaxed);
+  }
+}
+static qos_class_t g_qos_reply;   // the reply side's QoS class, read back by it (the statistics; read after the join)
+static void st_qos(qos_class_t *out) { int rel; if (pthread_get_qos_class_np(pthread_self(), out, &rel)) *out = QOS_CLASS_UNSPECIFIED; }
+static const char *qos_name(qos_class_t c) {
+  switch (c) {
+  case QOS_CLASS_USER_INTERACTIVE: return "user-interactive";
+  case QOS_CLASS_USER_INITIATED: return "user-initiated";
+  case QOS_CLASS_DEFAULT: return "default";
+  case QOS_CLASS_UTILITY: return "utility";
+  case QOS_CLASS_BACKGROUND: return "background";
+  default: return "unspecified";
+  }
+}
+static uint64_t g_t_in;   // the request side's: when the receive in hand returned
+static uint64_t g_t_sess;  // when this client's session started (written before the reply side starts)
 // the payload of a request cut mid-send upstream, kept until a drain finishes it (WEDGED retries need it again)
 static uint8_t *g_cut;
 static uint64_t g_cut_len;
@@ -383,6 +490,7 @@ static const char *reason_name(int r) {
 // what phase 1 builds on: the bus-master bit and the DMA mappings, seen as they go by
 static void note_request(const tg_req_t *q) {
   g_n_req++;
+  if (g_stats) st_count(q->cmd, q->cmd == CMD_MMIO_WRITE ? q->arg1 : q->cmd == CMD_MMIO_READ ? q->arg1 : 0);
   if (!tg_req_answered(q->cmd)) g_n_posted++;
   if (q->cmd == CMD_CFG_WRITE && q->arg0 == TG_PCI_COMMAND) {
     g_n_cmdreg++;
@@ -445,7 +553,7 @@ static int grow(uint8_t **b, size_t *cap, size_t need) {
 #define TICK_MS 20   // the reply side looks at the FIFO at least this often while it is empty
 _Static_assert(OWED_LIMIT + TG_BATCH_N <= TG_OWED_MAX, "the engine's owed queue holds a full pipeline");
 enum { I_UP = 1, I_LOCAL };
-static struct item { uint8_t kind, cmd; uint64_t rlen, cap, budget, deadline; } g_q[QMAX];   // rlen: MMIO_READ's data
+static struct item { uint8_t kind, cmd; uint64_t rlen, cap, budget, deadline, t_in, t_q; } g_q[QMAX];   // rlen: MMIO_READ's data
 static _Atomic unsigned g_qh, g_qt;                      // the FIFO, [g_qh, g_qt): the reply side moves g_qh
 static _Atomic uint64_t g_up_in, g_up_out, g_bytes_in, g_bytes_out;   // upstream replies pushed / taken, and their budget
 static _Atomic int g_c_end, g_r_end;                     // why each side ended (0: still going; g_r_end -1: done, no fault)
@@ -470,11 +578,25 @@ static int kq_watch(int fd, int on) {
 static void ctl_wake(void) { (void)!write(g_ctl[1], "x", 1); }
 
 // ---- the reply side ----
+// the statistics' times of the reply being handed on (g_cur), and of those waiting in g_out for the next flush
+static struct { uint64_t in, q, rep; int on; } g_cur;
+#define PEND_MAX 4096
+static uint64_t g_pend[PEND_MAX][3];
+static unsigned g_npend;
+static void st_delivered(uint64_t in, uint64_t q, uint64_t rep, uint64_t out) {
+  hadd(&g_h_sess, in, q, rep, out);
+  hadd(&g_h_ivl, in, q, rep, out);
+}
 static int out_flush(int cfd) {
   if (!g_outn) return 0;
   int rc = cl_send(cfd, g_out, g_outn, -1, tg_deadline_ms(g_client_ms));
   if (rc) g_n_dropped += g_outn;
   g_outn = 0;
+  if (g_stats) {
+    uint64_t now = tg_now_ns();
+    for (unsigned i = 0; i < g_npend && !rc; i++) st_delivered(g_pend[i][0], g_pend[i][1], g_pend[i][2], now);
+    g_npend = 0;
+  }
   return rc ? R_CLIENT_GONE : 0;
 }
 // one reply, header and tail, for the client: into the buffer, or out at once (a descriptor rides on its first byte)
@@ -483,12 +605,18 @@ static int out_reply(int cfd, const tg_resp_t *r, const void *tail, size_t tl, i
     memcpy(g_out + g_outn, r, sizeof(*r));
     if (tl) memcpy(g_out + g_outn + sizeof(*r), tail, tl);
     g_outn += sizeof(*r) + tl;
+    if (g_stats && g_cur.on && g_npend < PEND_MAX) {
+      g_pend[g_npend][0] = g_cur.in;
+      g_pend[g_npend][1] = g_cur.q;
+      g_pend[g_npend++][2] = g_cur.rep;
+    }
     return 0;
   }
   int rc = out_flush(cfd);
   if (!rc && pass < 0 && sizeof(*r) + tl <= OUTBUF) return out_reply(cfd, r, tail, tl, -1);
   uint64_t dl = tg_deadline_ms(g_client_ms);
   if (rc || cl_send(cfd, r, sizeof(*r), pass, dl) || cl_send(cfd, tail, tl, -1, dl)) { g_n_dropped += sizeof(*r) + tl; return R_CLIENT_GONE; }
+  if (g_stats && g_cur.on) st_delivered(g_cur.in, g_cur.q, g_cur.rep, tg_now_ns());
   return 0;
 }
 static void room_made(void) {
@@ -515,6 +643,7 @@ static int deliver_one(int cfd, size_t *took) {
   struct item it = g_q[atomic_load_explicit(&g_qh, memory_order_relaxed) % QMAX];
   *took = 0;
   if (it.kind == I_LOCAL) {   // what server.c's `default` sends (server.c:249-252)
+    g_cur.on = 0;
     consumed(&it, 1);
     tg_resp_t r = {.status = 1, .resp0 = 0, .resp1 = 0};
     return out_reply(cfd, &r, NULL, 0, -1);
@@ -526,6 +655,7 @@ static int deliver_one(int cfd, size_t *took) {
   int pass = -1;
   int rc = tg_take_reply(&g_up, &q, &r, g_rbuf, g_rbuf_cap, &tl, &pass, it.deadline);
   if (rc != 0 && rc != 1) { up_failed(it.cmd, rc); return R_UPSTREAM; }
+  if (g_stats) g_cur.in = it.t_in, g_cur.q = it.t_q, g_cur.rep = tg_now_ns(), g_cur.on = 1;
   consumed(&it, 1);
   *took = sizeof(r) + tl;
   if (q.cmd == CMD_MAP_SYSMEM_FD)
@@ -558,8 +688,10 @@ static int burst(int cfd) {
   int n = tg_take_ready(&g_up, out, m, g_burst, sizeof(g_burst));
   if (n < 0) { up_failed(g_q[h % QMAX].cmd, n); return -R_UPSTREAM; }
   g_n_burst += (unsigned long)n;
+  uint64_t t_rep = g_stats ? tg_now_ns() : 0;
   for (int i = 0; i < n; i++) {
     const struct item *it = &g_q[(h + (unsigned)i) % QMAX];
+    if (g_stats) g_cur.in = it->t_in, g_cur.q = it->t_q, g_cur.rep = t_rep, g_cur.on = 1;
     uint64_t want = out[i].r.status ? out[i].r.resp0 : out[i].q.cmd == CMD_MMIO_READ ? out[i].q.arg1 : 0;
     if (out[i].q.cmd != it->cmd || out[i].tail_len != want) {
       say("internal: a reply to cmd %u with a %zu-byte tail where cmd %u and %llu bytes were expected; the client is dropped",
@@ -583,7 +715,18 @@ static void *reply_side(void *arg) {
   struct rside *rs = arg;
   int cfd = rs->cfd, rc = 0;
   int ready = 0;    // the last wait said the upstream is readable
+  uint64_t st_prev[2 * ST_CMDS] = {0}, st_from = g_t_sess, st_next = st_from + g_stats_ms * 1000000u;
+  if (g_stats) st_qos(&g_qos_reply);
   for (;;) {
+    if (g_stats_ms && tg_now_ns() >= st_next) {
+      char what[80];
+      snprintf(what, sizeof(what), "client %u, %.0f-%.0f ms", g_session, (double)(st_from - g_t_sess) / 1e6, (double)(tg_now_ns() - g_t_sess) / 1e6);
+      st_line(what, st_prev, &g_h_ivl, "");
+      st_snap(st_prev);
+      memset(&g_h_ivl, 0, sizeof(g_h_ivl));
+      st_from = tg_now_ns();
+      st_next = st_from + g_stats_ms * 1000000u;
+    }
     unsigned h = atomic_load_explicit(&g_qh, memory_order_relaxed), t = atomic_load_explicit(&g_qt, memory_order_acquire);
     int c = atomic_load(&g_c_end);
     if (g_term && !c) c = R_TERM;
@@ -684,7 +827,9 @@ static int room(uint64_t budget) {
 }
 static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint64_t budget) {
   unsigned t = atomic_load_explicit(&g_qt, memory_order_relaxed);
-  g_q[t % QMAX] = (struct item){.kind = kind, .cmd = cmd, .rlen = rlen, .cap = cap, .budget = budget, .deadline = tg_deadline_ms(g_up_ms)};
+  uint64_t deadline = tg_deadline_ms(g_up_ms);   // its clock read is the statistics' send time: no second one
+  g_q[t % QMAX] = (struct item){.kind = kind, .cmd = cmd, .rlen = rlen, .cap = cap, .budget = budget, .deadline = deadline,
+                                .t_in = g_t_in, .t_q = deadline - g_up_ms * 1000000u};
   if (kind == I_UP) {
     atomic_fetch_add(&g_up_in, 1);
     atomic_fetch_add(&g_bytes_in, budget);
@@ -767,6 +912,13 @@ static int serve_client(int cfd) {
   atomic_store(&g_r_end, 0);
   g_bn = 0;
   g_bwire = g_bpay = g_outn = 0;
+  g_npend = 0;
+  g_t_sess = tg_now_ns();
+  if (g_stats) {
+    for (unsigned i = 0; i < ST_CMDS; i++) atomic_store(&g_st_n[i], 0), atomic_store(&g_st_b[i], 0);
+    memset(&g_h_sess, 0, sizeof(g_h_sess));
+    memset(&g_h_ivl, 0, sizeof(g_h_ivl));
+  }
   { char b[64]; while (read(g_ctl[0], b, sizeof(b)) > 0) {} }
   struct rside rs = {.cfd = cfd, .kq = kqueue()};
   struct kevent ch[2];
@@ -802,6 +954,7 @@ static int serve_client(int cfd) {
     ssize_t k = recv(cfd, buf, sizeof(buf), 0);
     if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
     if (k <= 0) { rc = k == 0 ? R_EOF : R_CLIENT_ERR; break; }
+    if (g_stats) g_t_in = tg_now_ns();
     for (uint8_t *p = buf, *end = buf + k; p < end && !rc;) {
       if (g_term) { rc = R_TERM; break; }
       if (!checked) {
@@ -1122,7 +1275,8 @@ static void usage(void) {
   fprintf(stderr, "usage: icudad [--readonly | --card] --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n"
                   "  the real server's socket as upstream: --readonly with " TG_REAL_READONLY_ENV "=1, or --card with " TG_REAL_CARD_ENV "=1\n"
                   "  deadlines (ms, from the environment): ICUDAD_UP_TIMEOUT_MS ICUDAD_DRAIN_MS ICUDAD_CLEAR_MS ICUDAD_CLIENT_MS\n"
-                  "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS\n");
+                  "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS\n"
+                  "  ICUDAD_STATS=1: a statistics line per client (requests by command, reply times); ICUDAD_STATS_MS=N: also per N ms\n");
   exit(2);
 }
 
@@ -1144,6 +1298,8 @@ int main(int argc, char **argv) {
   g_retry_ms = env_ms("ICUDAD_RETRY_MS", g_retry_ms);
   g_retry_max_ms = env_ms("ICUDAD_RETRY_MAX_MS", g_retry_max_ms);
   g_reconnect_ms = env_ms("ICUDAD_RECONNECT_MS", g_reconnect_ms);
+  g_stats = getenv("ICUDAD_STATS") && !strcmp(getenv("ICUDAD_STATS"), "1");
+  if (g_stats && getenv("ICUDAD_STATS_MS")) g_stats_ms = env_ms("ICUDAD_STATS_MS", 1000);
   if (g_retry_max_ms < g_retry_ms) g_retry_max_ms = g_retry_ms;
   // checked here, before anything touches either path; tg_connect and tg_listen check again. The upstream alone may
   // be the real socket, and only with --readonly AND ICUDAD_REAL_READONLY_OK=1, or --card AND ICUDAD_REAL_CARD_OK=1
@@ -1223,6 +1379,15 @@ int main(int argc, char **argv) {
         "%lu reply bytes dropped, %lu cut messages dropped, %lu refused, %lu unknown commands answered, %lu replies taken in bursts",
         g_session, reason_name(why), ms_since(t0), g_n_req, g_n_posted, g_n_cmdreg, g_n_mapfd, g_n_map, g_n_dropped, g_n_cut,
         g_n_refused, g_n_unknown, g_n_burst);
+    if (g_stats) {
+      char what[40];
+      snprintf(what, sizeof(what), "client %u, session", g_session);
+      qos_class_t mq;
+      st_qos(&mq);
+      char extra[96];
+      snprintf(extra, sizeof(extra), "; QoS: request side %s, reply side %s", qos_name(mq), qos_name(g_qos_reply));
+      st_line(what, NULL, &g_h_sess, extra);
+    }
     // a buffer grown for a bulk transfer is not kept for the next client
     if (g_msg_cap > (1u << 20)) { free(g_msg); g_msg = NULL; g_msg_cap = 0; }
     if (g_rbuf_cap > (1u << 20)) { free(g_rbuf); g_rbuf = NULL; g_rbuf_cap = 0; }
