@@ -45,6 +45,11 @@ static int cfg_write_flush(tinynv_dev_t *d, uint32_t off, uint32_t val, uint32_t
 
 uint32_t tinynv_rd32(tinynv_dev_t *d, uint64_t off) { return nv_rd32(&d->mmio, off); }
 void tinynv_wr32(tinynv_dev_t *d, uint64_t off, uint32_t v) { nv_wr32(&d->mmio, off, v); }
+int tinynv_rd32_chk(tinynv_dev_t *d, uint64_t off, uint32_t *v, const char *what) {
+  *v = tinynv_rd32(d, off);
+  if (nv_dead(d->pci)) { tinynv_fail_xport(d->pci, ICD_ELOST, what); return -1; }
+  return 0;
+}
 
 // poll until a register satisfies a predicate. a boot that stalls here is a hardware state problem, not a logic one,
 // so the message says which register and what it read rather than just timing out.
@@ -52,10 +57,11 @@ int tinynv_wait_reg(tinynv_dev_t *d, uint64_t off, uint32_t mask, uint32_t want,
   double deadline = tinynv_now_s() + timeout_ms / 1000.0;
   uint32_t v;
   do {
-    if (((v = tinynv_rd32(d, off)) & mask) == want) return 0;
-    if (nv_dead(d->pci)) return tinynv_fail_xport(d->pci, ICD_ELOST, what);   // port: the poll tests icd_state
+    // audit M7: the transport is asked before the value is: a refused read's all ones matched any `want` equal to its
+    // mask and the wait reported success for a register it never read
+    if (tinynv_rd32_chk(d, off, &v, what)) return -1;
+    if ((v & mask) == want) return 0;
   } while (tinynv_now_s() < deadline);
-  // AUDIT C-M7 (dev.c:36-44): left for module work (hot spin, L15; a refused read still reads all ones here)
   return tinynv_fail("%s: register %#llx read %#x (wanted %#x under %#x) after %d ms",
                      what, (unsigned long long)off, v, want, mask, timeout_ms);
 }
@@ -69,10 +75,11 @@ static int wait_gfw_ampere(tinynv_dev_t *d, int timeout_ms) {
   double deadline = tinynv_now_s() + timeout_ms / 1000.0;
   uint32_t plm = 0, scratch = 0;
   do {
-    plm = tinynv_rd32(d, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK);
-    if (nv_dead(d->pci)) return tinynv_fail_xport(d->pci, ICD_ELOST, "waiting for the boot firmware");   // port
+    if (tinynv_rd32_chk(d, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK, &plm, "waiting for the boot firmware")) return -1;
     if (!NV_GET(plm, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK, READ_PROTECTION_LEVEL0)) continue;
-    if (((scratch = tinynv_rd32(d, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05(0))) & 0xff) == 0xff) return 0;
+    // audit M7: the scratch's 0xff is exactly what a refused read returns, so the transport is asked first
+    if (tinynv_rd32_chk(d, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05(0), &scratch, "waiting for the boot firmware")) return -1;
+    if ((scratch & 0xff) == 0xff) return 0;
   } while (tinynv_now_s() < deadline);
   return tinynv_fail("the boot firmware did not finish in %d ms (privilege mask %#x, scratch %#x)", timeout_ms, plm, scratch);
 }
@@ -110,13 +117,16 @@ static int warm_reset(tinynv_dev_t *d, icd_dev_t *pci, uint32_t wpr2_hi) {
     fprintf(stderr, "tinynv: no resident firmware; bus mastering cleared and the card reset anyway (every open resets; "
                     "TINYNV_START_RESET=0 skips it)\n");
   // port: the snapshot's reads are checked, so a failure is not taken for a value (transport.md; dev.c:94-97)
-  // AUDIT C-M7 (dev.c:94-107): left for module work (an all-ones vd still passes the "came back" check below)
-  // AUDIT C-L4 (dev.c:97-98): left for module work (cmd & ~MASTER on a read of 0xffff)
   uint32_t vd, bars[ICD_MAX_BARS], cmd;
   int rc = cfg_rd(pci, 0x00, 4, &vd);
   for (int i = 0; i < ICD_MAX_BARS && rc == ICD_OK; i++) rc = cfg_rd(pci, 0x10 + 4 * i, 4, &bars[i]);
   if (rc == ICD_OK) rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd);
   if (rc != ICD_OK) return cfg_fail(pci, rc, "the config snapshot before the reset");
+  // audit M7, L4: a snapshot that is not a card's. An all-ones (or zero) vendor/device would make the "came back" poll
+  // below pass at once, reporting a reset nobody saw; a command register of 0xffff would be written back nearly whole.
+  if ((vd & 0xffff) != 0x10de || cmd == 0xffff)
+    return tinynv_fail("the config snapshot before the reset is not an nvidia function's (vendor/device %#x, command "
+                       "%#x): the reset would have nothing to compare against", vd, cmd);
 
   if (cfg_write_flush(d, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER, 2)) return -1;
   double t0 = tinynv_now_s();
@@ -135,10 +145,14 @@ static int warm_reset(tinynv_dev_t *d, icd_dev_t *pci, uint32_t wpr2_hi) {
   int restored = 0;
   for (int i = 0; i < ICD_MAX_BARS; i++) {
     uint32_t v;
-    if (cfg_rd(pci, 0x10 + 4 * i, 4, &v) == ICD_OK && v == bars[i]) continue;
+    // port-status open item (dev.c:138): a refused read is a failed reset, not a cleared BAR
+    if ((rc = cfg_rd(pci, 0x10 + 4 * i, 4, &v)) != ICD_OK) return cfg_fail(pci, rc, "reading a BAR after the reset");
+    if (v == bars[i]) continue;
     // port: the BAR restore is checked (transport.md, dev.c:113): a refused restore is a failed reset
-    // AUDIT C-L6 (dev.c:111-115): left for module work (no read-back of the restored BARs)
     if ((rc = icd_cfg_wr(pci, 0x10 + 4 * i, 4, bars[i])) != ICD_OK) return cfg_fail(pci, rc, "restoring a BAR after the reset");
+    // audit L6: and read back, so a restore the function did not take is not reported as one
+    if ((rc = cfg_rd(pci, 0x10 + 4 * i, 4, &v)) != ICD_OK) return cfg_fail(pci, rc, "reading back a restored BAR");
+    if (v != bars[i]) return tinynv_fail("BAR %d reads %#x after it was restored to %#x", i, v, bars[i]);
     restored++;
   }
   fprintf(stderr, "tinynv: the card answered %.2f s after the reset%s\n", back,
@@ -166,7 +180,22 @@ int tinynv_dev_start_reset_rule(uint32_t wpr2, const char *start_reset, const ch
   return chain_of_trust;
 }
 
+void tinynv_dev_open_failed(tinynv_dev_t *d) {
+  if (d->master_on && d->pci && !nv_dead(d->pci))
+    icd_latch(d->pci, ICD_ST_LOST, "the open failed after bus mastering was turned on (%s); the session ends so that its "
+              "owner clears bus mastering", tinynv_last_error());
+  icd_bar_close(&d->mmio);
+  icd_bar_close(&d->vram);
+}
+
+static int early_init(tinynv_dev_t *d, icd_dev_t *pci);
 int tinynv_dev_early_init(tinynv_dev_t *d, icd_dev_t *pci) {
+  if (!early_init(d, pci)) return 0;
+  tinynv_dev_open_failed(d);
+  return -1;
+}
+
+static int early_init(tinynv_dev_t *d, icd_dev_t *pci) {
   memset(d, 0, sizeof(*d));
   d->pci = pci;
   int rc = icd_bar_open(pci, 0, 0, 0, &d->mmio);
@@ -210,10 +239,12 @@ int tinynv_dev_early_init(tinynv_dev_t *d, icd_dev_t *pci) {
   // writes 0x7, and 0x7 with these two bits set is still 0x7. It only does anything on a register the oracle never saw,
   // because the oracle never opened a card it had just reset.
   // port: checked (transport.md, dev.c:183-184): a refused PCI_COMMAND write means the card never became a bus master
-  // AUDIT C-H2 (dev.c:184): left for module work (every later failure in this open returns with MASTER on)
-  // AUDIT C-L4 (dev.c:183-184): left for module work
+  // audit H2: every failure from here on goes through tinynv_dev_open_failed (the wrapper above)
   uint32_t cmd;
   if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd)) != ICD_OK) return cfg_fail(pci, rc, "reading PCI_COMMAND");
+  // audit L4: 0xffff is no command register (a function not answering), and OR-ing bits into it would write every one
+  if (cmd == 0xffff) return tinynv_fail("PCI_COMMAND reads 0xffff: the function does not answer in config space");
+  d->master_on = 1;   // before the write: a write that landed and a read-back that did not still leaves it on
   if (cfg_write_flush(d, PCI_COMMAND, cmd | PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY, 2)) return -1;
 
   // THE FIRST READING WAS MADE THROUGH A WINDOW THAT MAY HAVE BEEN OFF. If it answered all ones, it said nothing about
@@ -227,9 +258,9 @@ int tinynv_dev_early_init(tinynv_dev_t *d, icd_dev_t *pci) {
                       "resident and the first reading could not see it\n", wpr2);
       d->wpr2_was_up = 1;
       if (warm_reset(d, pci, wpr2)) return -1;
-      // AUDIT C-H2 (dev.c:198): left for module work
       uint32_t cmd2;
       if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd2)) != ICD_OK) return cfg_fail(pci, rc, "reading PCI_COMMAND");
+      if (cmd2 == 0xffff) return tinynv_fail("PCI_COMMAND reads 0xffff after the reset: the function does not answer");
       if (cfg_write_flush(d, PCI_COMMAND, cmd2 | PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY, 2)) return -1;
     }
   }
@@ -261,14 +292,15 @@ int tinynv_dev_early_init(tinynv_dev_t *d, icd_dev_t *pci) {
     d->cfg_saved = 1;
     // The PCI Express capability, for the link registers. Walked the standard way: the pointer at 0x34, then each
     // capability's id and next pointer, stopping at id 0x10 or at the end of the list.
-    // port: a failed read ends the walk with no capability found (the link lines then say gen 0)
+    // port-status open item (dev.c:266-271): a read the transport did not make fails the open, as every other config
+    // read here does, rather than ending the walk as if the list had ended
     uint32_t cap = 0, id;
-    if (cfg_rd(pci, 0x34, 1, &cap) != ICD_OK) cap = 0;
+    if ((rc = cfg_rd(pci, 0x34, 1, &cap)) != ICD_OK) return cfg_fail(pci, rc, "reading the capability pointer");
     cap &= 0xfc;
     for (int guard = 0; cap && cap != 0xfc && guard < 48; guard++) {
-      if (cfg_rd(pci, cap, 1, &id) != ICD_OK) break;
+      if ((rc = cfg_rd(pci, cap, 1, &id)) != ICD_OK) return cfg_fail(pci, rc, "walking the capability list");
       if (id == 0x10) { d->pcie_cap = cap; break; }
-      if (cfg_rd(pci, cap + 1, 1, &cap) != ICD_OK) break;
+      if ((rc = cfg_rd(pci, cap + 1, 1, &cap)) != ICD_OK) return cfg_fail(pci, rc, "walking the capability list");
       cap &= 0xfc;
     }
     unsigned gen = 0, width = 0;
@@ -364,8 +396,8 @@ int tinynv_dev_restore_decode(tinynv_dev_t *d) {
   if (!lost) return 0;
 
   // port: the restore's writes are checked (transport.md, dev.c:315); a refused one is reported as not taken
-  // AUDIT C-L6 (dev.c:315-316): left for module work (BARs rewritten low-then-high with decode possibly on)
-  int back = 1;
+  // audit L6: memory decode goes off before the BARs are rewritten, so no half-written 64-bit BAR is ever decoded
+  int back = icd_cfg_wr(pci, PCI_COMMAND, 2, cmd & ~(uint32_t)PCI_COMMAND_MEMORY) == ICD_OK;
   for (int i = 0; i < 6; i++) back &= icd_cfg_wr(pci, 0x10 + 4 * i, 4, d->cfg_bars[i]) == ICD_OK;
   back &= cfg_write_flush(d, PCI_COMMAND, d->cfg_cmd | PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2) == 0;
 
@@ -398,8 +430,8 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
   int rc = cfg_rd(pci, 0x00, 4, &vd);
   if (rc != ICD_OK) return cfg_fail(pci, rc, "reading vendor/device before a reset");
   if (vd == 0xffffffffu || vd == 0) return tinynv_fail("the card does not answer in config space (%#x): a reset cannot reach it", vd);
-  // AUDIT C-L4 (dev.c:344-345): left for module work
   if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd)) != ICD_OK) return cfg_fail(pci, rc, "reading PCI_COMMAND before a reset");
+  if (cmd == 0xffff) return tinynv_fail("PCI_COMMAND reads 0xffff before a reset: the function does not answer");   // audit L4
   if (cfg_write_flush(d, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER, 2)) return -1;
   double t0 = tinynv_now_s();
   if ((rc = icd_reset(pci)) != ICD_OK) return cfg_fail(pci, rc, "the function level reset");
@@ -413,13 +445,19 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
   for (int i = 0; i < 6; i++)
     if ((rc = icd_cfg_wr(pci, 0x10 + 4 * i, 4, d->cfg_bars[i])) != ICD_OK) return cfg_fail(pci, rc, "restoring a BAR after the reset");
   if (cfg_write_flush(d, PCI_COMMAND, d->cfg_cmd | PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY, 2)) return -1;
-  uint32_t id = tinynv_rd32(d, NV_PMC_BOOT_0);
+  uint32_t id;
+  if (tinynv_rd32_chk(d, NV_PMC_BOOT_0, &id, "reading the chip id after the reset")) return -1;
   if (id == 0xffffffffu || id == 0) return tinynv_fail("after the reset the chip id reads %#x: the windows did not come back", id);
   if (d->fmc_boot ? tinynv_wait_reg(d, NV_THERM_I2CS_SCRATCH, 0xffffffff, 0xff, 10000, "waiting for the boot firmware after the reset")
                   : wait_gfw_ampere(d, 10000)) return -1;
-  uint32_t wpr2 = tinynv_rd32(d, NV_PFB_PRI_MMU_WPR2_ADDR_HI);
-  if (wpr2 && wpr2 != 0xffffffffu)
-    return tinynv_fail("the reset left the write-protected region up (hi %#x): the card is not cold", wpr2);
+  // audit L18: all ones is not "down" - it is a read that was refused, or a window that stopped decoding - so only a
+  // genuine zero is a cold card
+  uint32_t wpr2;
+  if (tinynv_rd32_chk(d, NV_PFB_PRI_MMU_WPR2_ADDR_HI, &wpr2, "reading the write-protected region after the reset")) return -1;
+  if (wpr2 == 0xffffffffu)
+    return tinynv_fail("after the reset the write-protected region reads all ones: the window is not decoding, so whether "
+                       "the card is cold is unknown");
+  if (wpr2) return tinynv_fail("the reset left the write-protected region up (hi %#x): the card is not cold", wpr2);
   d->wpr2_hi_now = 0;
   d->wpr2_was_up = 1;
   fprintf(stderr, "tinynv: the card was reset and is cold again %.2f s later: configuration put back, boot firmware done, region down\n",
@@ -427,20 +465,35 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
   return 0;
 }
 
-int tinynv_dev_mmu_init(tinynv_dev_t *d) {
-  // how much video memory there is, asked before the window onto it is mapped, in that order, because the oracle does
-  d->vram_size = (uint64_t)tinynv_rd32(d, NV_PGC6_AON_SECURE_SCRATCH_GROUP_42) << 20;
+static int mmu_init(tinynv_dev_t *d) {
+  // how much video memory there is, asked before the window onto it is mapped, in that order, because the oracle does.
+  // audit M2: one register says it, and everything below the top of memory is computed from it, so it is bounded: a
+  // read the transport did not make is refused, and a size outside 1 GB .. 256 GB (all ones reads as 4 PB, a small one
+  // underflows the reservations under the top) is not one this driver can lay the firmware out in.
+  uint32_t mb = 0;
+  if (tinynv_rd32_chk(d, NV_PGC6_AON_SECURE_SCRATCH_GROUP_42, &mb, "reading the video memory size")) return -1;
+  if (mb < TINYNV_VRAM_MIN_MB || mb > TINYNV_VRAM_MAX_MB)
+    return tinynv_fail("the gpu reports %u MB of video memory (%#x): outside the %u MB .. %u MB this driver lays out", mb, mb,
+                       TINYNV_VRAM_MIN_MB, TINYNV_VRAM_MAX_MB);
+  d->vram_size = (uint64_t)mb << 20;
 
   // the second BAR is the window onto video memory. over thunderbolt, and on boards without resizable BARs, it shows
   // only the first 256 MB of it, which is why page tables and anything the cpu must reach have to live down there.
   int rc = icd_bar_open(d->pci, 1, 0, 0, &d->vram);
   if (rc != ICD_OK) return cfg_fail(d->pci, rc, "opening BAR1");
-  // AUDIT C-L5 (dev.c:376-377): left for module work (the old window is dropped before the new one is open)
-  icd_bar_close(&d->mmio);                                   // the early mapping goes before the oracle's second one
-  if ((rc = icd_bar_open(d->pci, 0, 0, 0, &d->mmio)) != ICD_OK) return cfg_fail(d->pci, rc, "re-opening BAR0");
+  // audit L5: the new BAR0 window is opened before the old one is dropped, so a refusal leaves the early one in place.
+  // Closing a window is no device operation, so the order the recording sees is unchanged.
+  icd_bar_t mmio;
+  if ((rc = icd_bar_open(d->pci, 0, 0, 0, &mmio)) != ICD_OK) return cfg_fail(d->pci, rc, "re-opening BAR0");
+  icd_bar_close(&d->mmio);
+  d->mmio = mmio;
   d->large_bar = d->vram.size >= d->vram_size;
-  if (!d->vram_size) return tinynv_fail("the gpu reports no video memory");
   return 0;
+}
+int tinynv_dev_mmu_init(tinynv_dev_t *d) {
+  if (!mmu_init(d)) return 0;
+  tinynv_dev_open_failed(d);   // audit H2
+  return -1;
 }
 
 // port: icd_quiesce's answer is returned (transport.md): ICD_BM_UNKNOWN means the card may still reach host memory,

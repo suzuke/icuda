@@ -4,7 +4,10 @@
 //   1: free live allocation n % live         3: allocate n + 1 bytes (not a page multiple)
 // Invariants: an allocation covers what was asked, overlaps nothing live, and its first and last pages translate
 // through the page tables; after a free neither does; a refusal is the only alternative. Everything live is freed at
-// the end of each input, so inputs are independent apart from the allocators' fragmentation.
+// the end of each input, and every input starts from a freshly initialised manager over a zeroed window: page-table
+// pages are kept for the device's life by design (pt.c), so without that the tree and the allocators' fragmentation
+// carried from input to input, the inputs were not independent, and the 5-minute run's one timeout was that history
+// (exec/s fell from 512 to 152 over 23k inputs; the input alone runs in 40 ms).
 #include "mmu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
@@ -14,8 +17,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#define WINDOW (128u << 20)
-#define VRAM (32ull << 30)
+#define WINDOW (16u << 20)    // the boot region and the page-table reservation (VRAM / 512) live in it
+#define VRAM (4ull << 30)
+#include "tlsf.h"
 #define REGS (16u << 20)
 static tinynv_dev_t dev;
 static tinynv_mm_t mm;
@@ -28,6 +32,7 @@ static int bar_info(icd_dev_t *p, int bar, uint64_t *base, uint64_t *size) {
 static const struct icd_dev_ops stub_ops = {.bar_info = bar_info};
 static icd_dev_t stub_pci = {.ops = &stub_ops, .name = "fuzz"};
 static uint32_t *regs;
+static void *window;
 static int reg_rd(const icd_bar_t *m, uint64_t off, void *dst, size_t n) {
   (void)m;
   for (size_t i = 0; i < n; i += 4) {
@@ -46,7 +51,7 @@ static const struct icd_bar_ops reg_ops = {.rd = reg_rd, .wr = reg_wr};
 
 int LLVMFuzzerInitialize(int *argc, char ***argv) {
   (void)argc; (void)argv;
-  void *window = calloc(1, WINDOW);
+  window = calloc(1, WINDOW);
   regs = calloc(1, REGS);
   FUZZ_CHECK(!(!window || !regs));
   stub_pci.gen = atomic_load(&icd_proc_gen);
@@ -57,8 +62,20 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
   dev.vram_size = VRAM;
   dev.mmu_ver = 3;
   dev.pci = &stub_pci;
-  FUZZ_CHECK(!(tinynv_mm_init(&mm, &dev)));
   return 0;
+}
+
+static void fresh_mm(void) {
+  static int started;
+  if (started) {
+    tinynv_tlsf_free_all(mm.boot.alloc);
+    tinynv_tlsf_free_all(mm.ptable.alloc);
+    tinynv_tlsf_free_all(mm.pa.alloc);
+    tinynv_tlsf_free_all(mm.va);
+  }
+  started = 1;
+  memset(window, 0, WINDOW);
+  FUZZ_CHECK(!tinynv_mm_init(&mm, &dev));
 }
 
 static int mapped(uint64_t va) {
@@ -74,6 +91,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   static tinynv_vmap_t live[MAXLIVE];
   uint64_t asked[MAXLIVE];
   int n = 0;
+  fresh_mm();
   for (size_t i = 0; i + 3 <= size && i < 3 * 64; i += 3) {
     uint32_t op = data[i] % 4, arg = data[i + 1] | (uint32_t)data[i + 2] << 8;
     if (op == 1) {

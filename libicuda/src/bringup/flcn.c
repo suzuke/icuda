@@ -358,8 +358,9 @@ static int kfsp_send_msg(tinynv_gpu_t *g, uint32_t nvdm_type, const void *payloa
   do {
     head = tinynv_rd32(d, NV_PFSP_MSGQ_HEAD(0));
     tail = tinynv_rd32(d, NV_PFSP_MSGQ_TAIL(0));
-    if (head != tail) break;
+    // audit M7: asked before the comparison, since a head that read and a tail that did not differ
     if (nv_dead(d->pci)) return tinynv_fail_xport(d->pci, ICD_ELOST, "waiting for the fsp's answer");   // port
+    if (head != tail) break;
   } while (tinynv_now_s() < deadline);
   if (head == tail) return tinynv_fail("the fsp did not answer the chain of trust message in 10 s (head and tail both %#x)", head);
 
@@ -407,7 +408,10 @@ static int flcn_vbios_init_hw(tinynv_gpu_t *g) {
   // FWSEC halts whether or not it did the work, so the region itself is the test. Only when it failed is the error code
   // it leaves in the vbios scratch read (NVIDIA checks it first; the oracle never reads it, so on the recorded path the
   // read would be a divergence) - the region being placed is the whole of what matters, and the code says why it was not.
-  if (!tinynv_rd32(d, NV_PFB_PRI_MMU_WPR2_ADDR_HI)) {
+  // audit M7: "placed" is any non-zero value, which a refused read's all ones is; the transport is asked first
+  uint32_t wpr2_after = 0;
+  if (tinynv_rd32_chk(d, NV_PFB_PRI_MMU_WPR2_ADDR_HI, &wpr2_after, "reading the write-protected region after fwsec")) return -1;
+  if (!wpr2_after) {
     uint32_t sc = tinynv_rd32(d, NV_PBUS_VBIOS_SCRATCH(0x0e));
     return tinynv_fail("fwsec ran and halted but the write-protected region is still unplaced (frts error code %#x)", sc >> 16);
   }
@@ -429,7 +433,9 @@ static int flcn_vbios_init_hw(tinynv_gpu_t *g) {
       if (flcn_execute_hs(g, f->sec2, f->scrubber.image.paddr, f->scrubber.code_off, f->scrubber.data_off,
                           0, f->scrubber.code_off, f->scrubber.code_sz, 0, 0, f->scrubber.data_sz,
                           0x0, 1, 13, NULL, NULL)) return -1;
-      uint32_t h2 = tinynv_rd32(d, 0x001180fc) >> 29;
+      uint32_t h2 = 0;
+      if (tinynv_rd32_chk(d, 0x001180fc, &h2, "reading the scrubber's handoff")) return -1;
+      h2 >>= 29;
       fprintf(stderr, "libtinynv: ada scrubber ran on sec2: handoff %u -> %u%s\n", h, h2, h2 >= 3 ? "" : " (NOT DONE)");
       if (h2 < 3) return tinynv_fail("the ada scrubber halted without setting its handoff (%u)", h2);
     } else {
@@ -448,7 +454,9 @@ static int flcn_vbios_init_hw(tinynv_gpu_t *g) {
   if (mbx[0]) return tinynv_fail("booter_load refused to unpack gsp-rm: mailbox %#x %#x", mbx[0], mbx[1]);
 
   tinynv_wr32(d, f->falcon + NV_PFALCON_FALCON_OS, 0);
-  if (!NV_GET(tinynv_rd32(d, f->falcon + NV_PRISCV_RISCV_CPUCTL), NV_PRISCV_RISCV_CPUCTL, ACTIVE_STAT))
+  uint32_t cpuctl = 0;   // audit M7: ACTIVE_STAT is set in all ones
+  if (tinynv_rd32_chk(d, f->falcon + NV_PRISCV_RISCV_CPUCTL, &cpuctl, "reading whether the gsp core runs")) return -1;
+  if (!NV_GET(cpuctl, NV_PRISCV_RISCV_CPUCTL, ACTIVE_STAT))
     return tinynv_fail("booter_load reported success but the gsp core is not running");
   return 0;
 }
@@ -565,7 +573,8 @@ int tinynv_flcn_unload_hw(tinynv_gpu_t *g) {
                       0, f->unload.code_off, f->unload.code_sz, 0, 0, f->unload.data_sz, 0x10, 1, 3, &arg, mbx)) return -1;
   if (mbx[0]) return tinynv_fail("booter_unload refused to tear the region down: mailbox %#x %#x", mbx[0], mbx[1]);
 
-  uint32_t wpr2 = tinynv_rd32(d, NV_PFB_PRI_MMU_WPR2_ADDR_HI);
+  uint32_t wpr2 = 0;
+  if (tinynv_rd32_chk(d, NV_PFB_PRI_MMU_WPR2_ADDR_HI, &wpr2, "reading the write-protected region after booter_unload")) return -1;
   if (wpr2) return tinynv_fail("booter_unload reported success but the write-protected region is still up (hi %#x)", wpr2);
   f->unloaded = 1;
   fprintf(stderr, "tinynv: gsp-rm unloaded and its region torn down in %.2f s: the card is cold, and the next open needs no reset\n",

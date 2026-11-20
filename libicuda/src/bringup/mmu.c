@@ -192,11 +192,16 @@ int tinynv_mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev) {
   // 2026-09-19; the flat 64 MB before that was related to none of them and left the top ~169 MB of this region inside
   // what the firmware owns, unnoticed only because no run had ever come within that of the top. The boot reads the
   // wpr2 registers afterwards and refuses the open if this arithmetic turns out short (tinynv_mm_check_fw_carveout).
+  // audit M2: the subtractions below are checked here as well as at the register, so the manager never sizes a region
+  // from an underflow whatever set vram_size
+  if (dev->vram_size < TINYNV_FW_RESERVE_TOP + 4 * MB || dev->vram_size > TINYNV_MM_SIZE_MAX)
+    return tinynv_fail("%#llx bytes of video memory is outside what the memory manager lays out", (unsigned long long)dev->vram_size);
   uint64_t managed = dev->vram_size - TINYNV_FW_RESERVE_TOP;
   mm->reserve_ptable = !dev->large_bar;
 
   uint64_t ptable_size = mm->reserve_ptable ? round_up(managed / 512, MB) : 0;
   uint64_t rest = 2 * MB + ptable_size;
+  if (rest >= managed) return tinynv_fail("%#llx bytes of video memory leave no room past the page tables", (unsigned long long)dev->vram_size);
   mm->boot = (tinynv_region_t){.name = "boot", .base = 0, .size = 2 * MB};
   mm->ptable = (tinynv_region_t){.name = "page table", .base = 2 * MB, .size = ptable_size};
   mm->pa = (tinynv_region_t){.name = "video memory", .base = rest, .size = managed - rest};
