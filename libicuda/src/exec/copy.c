@@ -67,7 +67,7 @@ static int ce_submit(tinynv_exec_t *ex, const uint64_t want[2], uint64_t dst, ui
   if (bytes && tinynv_cmd_copy(&c, dst, src, bytes)) return -1;
   if (tinynv_cmd_copy_release(&c, ex->sem.va + SEM_CE, at)) return -1;
   __atomic_thread_fence(__ATOMIC_SEQ_CST);   // the batch is in host memory before its ring entry is written
-  if (tinynv_submit(ex->g, &ex->g->gsp.ce_copy_q, ex->ce_cmd.va + (uint64_t)slot * CE_CMD_SLOT_BYTES, c.n)) return -1;
+  if (exi_submit(ex, &ex->g->gsp.ce_copy_q, ex->ce_cmd.va + (uint64_t)slot * CE_CMD_SLOT_BYTES, c.n)) return -1;
   ex->ce_reserved = at;
   ex->ce_cmd_val[slot] = at;
   ex->ce_acq_q[0] = acq[0];
@@ -317,7 +317,7 @@ int tinynv_exec_ce_route_init(tinynv_exec_t *ex) {
   { const char *cs = getenv("TINYNV_CE_CLASS"); if (cs) cls = (uint32_t)strtoul(cs, NULL, 0); }
   tinynv_cmdbuf_t c = {.words = (uint32_t *)host, .n = 0, .cap = CE_CMD_SLOT_BYTES / 4};
   int bad = tinynv_cmd_copy_setup(&c, ex->sem.va + SEM_CE, 0, cls);
-  if (!bad) { __atomic_thread_fence(__ATOMIC_SEQ_CST); bad = tinynv_submit(ex->g, &gsp->ce_copy_q, ex->ce_cmd.va, c.n); }
+  if (!bad) { __atomic_thread_fence(__ATOMIC_SEQ_CST); bad = exi_submit(ex, &gsp->ce_copy_q, ex->ce_cmd.va, c.n); }
   if (!bad) { ex->ce_reserved = 1; ex->ce_cmd_val[0] = 1; bad = exi_ce_wait(ex, 1, 2.0); }
   // 2. one 4 KB host-to-host copy in the production shape: acquires on both graphics slots (satisfied - the setup batches
   //    were waited for), the transfer, the copy engine's own release. Its bytes are compared, so a release that landed
@@ -330,6 +330,13 @@ int tinynv_exec_ce_route_init(tinynv_exec_t *ex) {
                     CE_CHECK_BYTES);
     if (!bad) bad = exi_ce_wait(ex, ex->ce_reserved, 2.0);
     if (!bad) mismatch = memcmp(src, dst, CE_CHECK_BYTES) != 0;
+  }
+  // A submission that failed is not a channel to fall back from: the submit path is stopped for the whole gpu (submit.c;
+  // the failed batch's entry and pointer may be in the ring) and the exec is poisoned, so the boot fails here.
+  if (ex->poisoned) {
+    fprintf(stderr, "libtinynv: TINYNV_CE_ROUTE was asked for and its bring-up could not submit to the copy engine %#x "
+                    "channel: %s\n", gsp->ce_engine, ex->poison_why);
+    return -1;
   }
   if (bad || mismatch) {
     fprintf(stderr, "libtinynv: TINYNV_CE_ROUTE was asked for and is NOT in effect: the copy engine %#x channel %s (%s). "

@@ -19,7 +19,15 @@ int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) {
 
 // The ring, announced (or an asynchronous announcement completed) from inside the exec. A ring that fails leaves
 // staged work unannounced, whose values may then never be released (D-H3): every such failure poisons, with its
-// cause. The only ring calls in the exec are these two and the submit path's own (batch.c), which poisons too.
+// cause. The only ring calls in the exec are these two and the submit path's own (batch.c), which poisons too; the
+// copy channel's whole submissions go through exi_submit. Behind all of them submit.c latches the path broken itself
+// (g->submit_broken), which exi_refuse turns into a poison for any caller that did not.
+int exi_submit(tinynv_exec_t *ex, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
+  if (!tinynv_submit(ex->g, q, cmdbuf_va, dwords)) return 0;
+  char why[200];
+  snprintf(why, sizeof why, "%s", tinynv_last_error());
+  return exi_poison(ex, "a batch could not be submitted (%s)", why);
+}
 int exi_ring(tinynv_exec_t *ex) {
   if (!tinynv_submit_ring(ex->g)) return 0;
   char why[200];
@@ -419,7 +427,7 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
       ex->relock(ex->lock_arg);
       ex->waiters--;
       if (ex->closing) return tinynv_fail("the gpu was put down while this wait was in progress");
-      if (ex->poisoned || ex->g->submit_broken) return exi_refuse(ex);
+      if (ex->poisoned) return exi_refuse(ex);
       t = exi_now();
     }
     if (t >= next_probe) {

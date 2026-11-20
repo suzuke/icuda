@@ -110,6 +110,21 @@ int main(void) {
           tinynv_last_error());
     icd_close(g.dev.pci);
   }
+  { // (2026-11-20) a stage that fails behind an announcement in flight: the path latches broken, nothing rings, and the
+    // fence read's reply is taken (dropped), not left owed on a session that is still alive
+    open_gpu();
+    CHECK(!tinynv_submit_stage(&g, &q, 0x1000, 8) && !tinynv_submit_ring_send(&g) && g.ring_pending,
+          "owed: the first announcement did not go out: %s", tinynv_last_error());
+    tinynv_queue_t none = q;
+    none.entries = 0;   // "this channel has no ring": a refusal that leaves the session alive
+    int rc = tinynv_submit_stage(&g, &none, 0x2000, 8);
+    CHECK(rc == -1 && g.submit_broken && !g.ring_pending && doorbells == 0, "owed: rc %d, broken %d, pending %d, %d doorbells",
+          rc, g.submit_broken, g.ring_pending, doorbells);
+    CHECK(g.ring_tok.state == 0 && icd_state(g.dev.pci, NULL, 0) == ICD_ST_OK,
+          "owed: the fence read's reply is left untaken (token state %d) or the session latched (%d)", g.ring_tok.state,
+          icd_state(g.dev.pci, NULL, 0));
+    icd_close(g.dev.pci);
+  }
   printf(fails ? "%d of %d checks failed\n" : "submit failures: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }

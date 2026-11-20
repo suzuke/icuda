@@ -459,6 +459,13 @@ static int breaks(tinynv_gpu_t *g, int rc) {
     snprintf(g->submit_why, sizeof g->submit_why, "%s", tinynv_last_error());
     g->submit_broken = 1;
     g->nstaged = 0;          // staged and never to be announced: the doorbell that would is never rung
+    // an announcement in flight (a stage failed behind it) has its fence read's reply taken and dropped, not left owed
+    // on the connection; nothing is rung on it
+    if (g->ring_pending && g->ring_tok_rc == ICD_OK) {
+      uint32_t got;
+      (void)icd_rd_take(&g->dev.vram, &g->ring_tok, &got, 4);
+      g->ring_tok_rc = ICD_EINVAL;
+    }
     g->ring_pending = 0;
     g->ring_n = 0;
   }

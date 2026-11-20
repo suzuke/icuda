@@ -53,6 +53,8 @@ static uint64_t slot_of(uint64_t addr) { return (addr - sem_base) / 128; }
 static uint8_t ce_host[1 << 16] __attribute__((aligned(4096)));
 static const uint64_t CE_VA = 0x40000000ull;
 static int alloc_fail, copy_corrupt, ce_hold;
+// ce_submit_fail = n: the n-th copy-channel submission from now fails, latching the submit path as submit.c does
+static int ce_submit_fail;
 
 // ---- recording stand-ins (dword counts as in submit.c) ----
 int tinynv_cmd_wait(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t value) { rec(EV_WAIT, slot_of(addr), value); return take(c, 6); }
@@ -93,6 +95,12 @@ static void mirror(int slot, uint64_t v) { uint64_t o; memcpy(&o, sem_host + slo
 int tinynv_submit(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
   (void)cmdbuf_va; (void)dwords;
   int qi = q == &g->gsp.ce_copy_q ? Q_CE : q == &g->gsp.copy_q ? Q_COPY : Q_COMPUTE;
+  if (g->submit_broken) return tinynv_fail("test: the submit path is stopped (%s)", g->submit_why);
+  if (qi == Q_CE && ce_submit_fail && --ce_submit_fail == 0) {
+    g->submit_broken = 1;
+    snprintf(g->submit_why, sizeof g->submit_why, "ce_submit_fail");
+    return tinynv_fail("test: the copy channel's submission failed (ce_submit_fail)");
+  }
   for (int i = 0; i < nev && cur && cur->flush_n > 1; i++)   // a chain's linked descriptors, as test_upload_order
     if (ev[i].batch == batch && ev[i].kind == EV_LAUNCH && ev[i].b == 0 && ev[i].a == cur->chain[0].va) {
       int links = cur->flush_n - 1;
@@ -580,6 +588,26 @@ int main(void) {
             "whole: the self-check is not a copy released as ce value 2");
       submitted_only("whole", base_off);
     }
+  }
+  // (second verifier, 2026-11-20) the bring-up's own submissions failing - the bind (copy.c's setup submit) and the
+  // self-check copy (ce_submit). Not a channel to fall back from: the submit path is stopped for the whole gpu and the
+  // failed batch may sit in the ring, so the boot fails, poisoned, and nothing more is submitted on any queue
+  for (int which = 1; which <= 2; which++) {
+    const char *nm = which == 1 ? "bind" : "self-check";
+    tinynv_exec_t *ex = fresh(0);
+    gpu->gsp.ce_ready = 1;
+    ex->sync = 0;
+    alloc_fail = copy_corrupt = ce_hold = 0;
+    setenv("TINYNV_CE_ROUTE", "1", 1);
+    ce_submit_fail = which;
+    int rc = tinynv_exec_ce_route_init(ex);
+    CHECK(rc == -1 && ex->poisoned && !ex->ce_route, "submit/%s: the bring-up returned %d (poisoned %d, ce_route %d); a "
+          "failed submission must fail the boot", nm, rc, ex->poisoned, ex->ce_route);
+    int before = nev;
+    CHECK(tinynv_exec_upload(ex, U, data, STAGE_HALF) == -1 && nev == before, "submit/%s: an upload after the failed "
+          "bring-up went on (%d events)", nm, nev - before);
+    ce_submit_fail = 0;
+    gpu->submit_broken = 0;
   }
   unsetenv("TINYNV_CE_ROUTE");
   printf(fails ? "%d of %d checks failed\n" : "ce route: all %d checks passed\n", fails ? fails : checks, checks);

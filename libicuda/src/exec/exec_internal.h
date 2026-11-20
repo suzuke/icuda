@@ -146,6 +146,7 @@ void exi_postmortem_desc(tinynv_exec_t *ex, uint64_t head_off);   // diag.c
 int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int exi_flush_held(tinynv_exec_t *ex);      // the chain and every held upload handed over (flush.c)
 int exi_ring(tinynv_exec_t *ex);            // tinynv_submit_ring, poisoning on failure (timeline.c)
+int exi_submit(tinynv_exec_t *ex, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords);   // tinynv_submit, likewise
 int exi_ring_complete(tinynv_exec_t *ex);   // tinynv_submit_ring_complete, likewise
 int exi_refuse(tinynv_exec_t *ex);
 #endif

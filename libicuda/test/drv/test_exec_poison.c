@@ -91,10 +91,20 @@ int main(void) {
     CHECK(!tinynv_exec_upload(ex, 0x500000, data, sizeof data), "ce: control upload: %s", tinynv_last_error());
     h_fail_submit = 1;
     CHECK(tinynv_exec_upload(ex, 0x600000, data, sizeof data) == -1, "ce: the failed routed upload did not fail");
+    CHECK(ex->poisoned, "ce: the exec is not poisoned when the failed routed upload returns");
     CHECK(tinynv_exec_idle(ex) == -1 && poisoned_says("idle"), "ce: idle after the failed routed upload says all is done");
     ex->ce_route = 0;
     after_poison(ex, "ce", "h_fail_submit");
     gpu->gsp.ce_copy_q.entries = 0; gpu->gsp.ce_ready = 0; gpu->gsp.ce_engine = 0;
+  }
+  { // the backstop: the gpu's submit path latched broken by a caller that did not poison (submit.c sets the latch on
+    // any failure, whoever called it). Every exec entry turns it into a poison before touching anything
+    tinynv_exec_t *ex = fresh();
+    gpu->submit_broken = 1;
+    snprintf(gpu->submit_why, sizeof gpu->submit_why, "test: latched by another caller");
+    int before = count(EV_SUBMIT);
+    after_poison(ex, "latch", "latched by another caller");
+    CHECK(count(EV_SUBMIT) == before, "latch: %d submissions after the latch", count(EV_SUBMIT) - before);
   }
   { // the control: nothing failed, nothing is poisoned
     tinynv_exec_t *ex = fresh();
