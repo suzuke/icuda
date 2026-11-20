@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  icudad under launchd, phase 1 (docs/roadmap.md row 1; launchd/README.md says why each key is what it is).
+  Written by launchd/install.sh from launchd/icudad.plist.in; the installer never loads it. A per-user LaunchAgent:
+  the TinyGPU server, its socket (${DARWIN_USER_TEMP_DIR}tinygpu.sock) and the GUI session it lives in are the user's.
+  The job is icuda-supervise, which starts icudad and runs icuda-bmclear the moment icudad is gone by anything but its
+  own verified exit 0. ExitTimeOut covers the supervisor's stop grace plus the clear's hard bound (test/install-test.sh
+  checks the sum); KeepAlive restarts the pair after any exit but 0, throttled to once every ThrottleInterval.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@SUPERVISE@</string>
+    <string>--bmclear</string>
+    <string>@BMCLEAR@</string>
+    <string>--real</string>
+    <string>--grace-s</string>
+    <string>100</string>
+    <string>--clear-deadline-ms</string>
+    <string>20000</string>
+    <string>--</string>
+    <string>@ICUDAD@</string>
+    <string>--card</string>
+    <string>--confirm-start</string>
+    <string>--listen</string>
+    <string>@LISTEN@</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ICUDAD_REAL_CARD_OK</key>
+    <string>1</string>
+    <key>ICUDA_BMCLEAR_REAL_OK</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ExitTimeOut</key>
+  <integer>150</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>StandardInPath</key>
+  <string>/dev/null</string>
+  <key>StandardOutPath</key>
+  <string>@LOG@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG@</string>
+</dict>
+</plist>

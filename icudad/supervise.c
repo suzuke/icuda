@@ -1,0 +1,335 @@
+// icuda-supervise: the parent launchd keeps alive (launchd/, phase 1). It starts icudad, waits on it, and the moment
+// icudad is gone by anything but its own verified exit 0, it runs the one-shot bus-master clear (icuda-bmclear) on the
+// server's socket, then exits so that launchd starts the pair again.
+//
+//   icuda-supervise --bmclear PATH (--sock PATH | --real) [--grace-s N] [--clear-deadline-ms N] [--no-clear-first]
+//                   -- ICUDAD [ICUDAD ARGS...]
+//
+// WHY A PARENT AND NOT launchd ALONE. launchd has no "run this when the job exits abnormally" hook (launchd.plist(5):
+// KeepAlive only restarts, throttled to once every ThrottleInterval, 10 s by default). The clear must come at once:
+// when icudad dies its upstream closes, server.c ends the session and the dext's Stop_Impl completes every DMA mapping
+// with bus mastering still on (TinyGPUDriverUserClient.cpp:78-97), and macuda saw DART faults 52 ms after a server's
+// session ended under a decoding card, a panic within about 30 s. A restarted icudad clearing at its start would come
+// 10 s late at best, and never if it fails to start. This parent is already waiting: kevent(EVFILT_PROC, NOTE_EXIT)
+// wakes it, and the clear is spawned before anything else is done.
+//
+// WHAT IT IS, kept small: one thread, no socket of its own (the clear's connection is the clear's), no signal handler
+// (signals are read from a kqueue, EVFILT_SIGNAL, with their delivery ignored), nothing in its descriptors reaches its
+// children (POSIX_SPAWN_CLOEXEC_DEFAULT; stdin /dev/null, stdout and stderr shared, which launchd points at the log).
+// It never signals anything but its own two children (icudad, by the pid posix_spawn gave it; the clear, only past its
+// own hard alarm), never starts a server, never touches TinyGPU.app.
+//
+// THE STEPS
+//   1 the socket: --sock PATH, or --real (${DARWIN_USER_TEMP_DIR}tinygpu.sock from confstr, what launchd uses: launchd's
+//     environment cannot move it). If it is the real server's socket, ICUDA_BMCLEAR_REAL_OK=1 must be set (the clear's
+//     own opt-in, which the clear checks again), else exit 2 before anything runs: a supervisor that could not clear
+//     after a crash must not start icudad. icudad's argv must not carry --upstream: the supervisor appends
+//     "--upstream SOCK" itself, so icudad and the clear can never be pointed at two different servers.
+//   2 clear first (unless --no-clear-first): the clear runs once before icudad starts, whatever it returns. It covers a
+//     supervisor that was itself killed with icudad (launchd's SIGKILL of the job's process group after ExitTimeOut, a
+//     user's kill -9), which left nobody to clear; and the dext turns bus mastering on at its own start
+//     (TinyGPUDriver.cpp:57-60).
+//   3 icudad: posix_spawn, default signal actions, an empty mask, the same process group (so launchd's cleanup of the
+//     job's group reaches it), stdio as the supervisor's.
+//   4 a stop (SIGTERM, SIGINT, SIGHUP, SIGQUIT and the other catchable signals icudad itself treats as a stop) is passed
+//     on to icudad as the same signal; icudad then clears, reads back and exits 0, or stays WEDGED retrying. THE STOP
+//     GRACE: --grace-s after the first stop (default 100), if icudad still runs, the supervisor SIGKILLs it and runs the
+//     clear. That is the operator's choice (b) in icudad's header (kill, then the one-shot clear at once, accepting the
+//     window between the two), made automatically, because the alternative is worse: launchd's own SIGKILL after
+//     ExitTimeOut takes the whole process group, icudad and this supervisor, and then nobody clears at all. So the
+//     grace plus the clear's hard bound must end before ExitTimeOut: the plist sets ExitTimeOut 150, with grace 100 and
+//     the clear's 20 s deadline (34.5 s hard bound, below), and test/install-test.sh checks that sum on the plist the
+//     installer writes. The grace is above icudad's own worst stop with its default deadlines (75 s, icudad.c header).
+//   5 icudad gone. Exit 0 is icudad's own verified clear (it exits 0 only after reading bit 2 back clear, or in
+//     --readonly, which maps no DMA): nothing to do, exit 0, and launchd (KeepAlive SuccessfulExit=false) leaves it
+//     stopped. ANYTHING ELSE runs the clear at once, before the log line: a signal (SIGKILL, SIGSEGV, SIGABRT, ...), exit
+//     1 (the server ended the session, or a failed start: harmless to clear after), exit 2 (refused to start:
+//     harmless too). Fail-safe: one rule, no list of exit codes to keep in step with icudad.
+//   6 the clear is waited on up to its hard bound (the deadline + 2 x 5 s calls + 3 s, plus 1.5 s); past that it is
+//     SIGKILLed (it never got that far in any test: it has an alarm of its own). Signals meanwhile are noted, not
+//     passed on: there is nobody left to pass them to, and the clear is the one thing that must finish.
+//
+// EXIT STATUS: 0 icudad exited 0 (its own verified clear); 1 icudad ended otherwise, and the clear read bus mastering
+// back off; 3 icudad ended otherwise, and the clear did NOT confirm it off (its status and reason are on the line
+// before); 2 usage or a refused setup (nothing started); 4 icudad could not be started (the clear first still ran).
+// Every exit but 0 makes launchd start the pair again after ThrottleInterval.
+#include "../common/tg.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/event.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...) {   // one write per line, with the time: launchd's log has none of its own
+  char line[2048], ts[32];
+  time_t now = time(NULL);
+  struct tm tm;
+  strftime(ts, sizeof(ts), "%F %T", localtime_r(&now, &tm));
+  int h = snprintf(line, sizeof(line), "%s icuda-supervise[%d]: ", ts, (int)getpid());
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(line + h, sizeof(line) - (size_t)h - 1, fmt, ap);
+  va_end(ap);
+  size_t len = (size_t)h + (n < 0 ? 0 : (size_t)n < sizeof(line) - (size_t)h - 1 ? (size_t)n : sizeof(line) - (size_t)h - 2);
+  line[len++] = '\n';
+  (void)!write(2, line, len);
+}
+static uint64_t now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+static void usage(void) {
+  fprintf(stderr, "usage: icuda-supervise --bmclear PATH (--sock PATH | --real) [--grace-s N] [--clear-deadline-ms N] [--no-clear-first]\n"
+                  "                       -- ICUDAD [ICUDAD ARGS...]   (no --upstream: the supervisor adds it)\n"
+                  "  exit: 0 icudad's own clear; 1 icudad died, the one-shot clear confirmed bus master off; 3 it did not;\n"
+                  "        2 usage or refused setup; 4 icudad could not be started\n");
+  exit(2);
+}
+static unsigned long arg_num(const char *name, const char *v, unsigned long lo, unsigned long hi) {
+  char *end;
+  errno = 0;
+  unsigned long long x = strtoull(v, &end, 10);
+  if (errno || !*v || *end || x < lo || x > hi) {
+    fprintf(stderr, "icuda-supervise: %s %s: want a whole number from %lu to %lu\n", name, v, lo, hi);
+    exit(2);
+  }
+  return (unsigned long)x;
+}
+
+// the signals icudad treats as a stop (icudad.c TERM_SIGS), which the supervisor passes on; SIGTRAP and SIGSYS are left
+// out (from another process they are a stop for icudad too, but launchd never sends them)
+static const int STOP_SIGS[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT};
+#define NSTOP ((int)(sizeof(STOP_SIGS) / sizeof(STOP_SIGS[0])))
+static const char *sname(int s) {
+  switch (s) {
+  case SIGHUP: return "SIGHUP";
+  case SIGINT: return "SIGINT";
+  case SIGQUIT: return "SIGQUIT";
+  case SIGILL: return "SIGILL";
+  case SIGTRAP: return "SIGTRAP";
+  case SIGABRT: return "SIGABRT";
+  case SIGEMT: return "SIGEMT";
+  case SIGFPE: return "SIGFPE";
+  case SIGKILL: return "SIGKILL";
+  case SIGBUS: return "SIGBUS";
+  case SIGSEGV: return "SIGSEGV";
+  case SIGSYS: return "SIGSYS";
+  case SIGPIPE: return "SIGPIPE";
+  case SIGALRM: return "SIGALRM";
+  case SIGTERM: return "SIGTERM";
+  case SIGXCPU: return "SIGXCPU";
+  case SIGXFSZ: return "SIGXFSZ";
+  case SIGVTALRM: return "SIGVTALRM";
+  case SIGPROF: return "SIGPROF";
+  case SIGUSR1: return "SIGUSR1";
+  case SIGUSR2: return "SIGUSR2";
+  default: return "a signal";
+  }
+}
+
+static int g_kq = -1;
+static const char *g_bmclear, *g_sock;
+static unsigned long g_clear_deadline_ms = 20000;
+
+// spawn argv with default signal actions, an empty mask, stdin /dev/null, nothing else inherited but stdout/stderr
+static int spawn(pid_t *pid, char *const argv[]) {
+  posix_spawnattr_t at;
+  posix_spawn_file_actions_t fa;
+  sigset_t all, none;
+  sigfillset(&all);
+  sigdelset(&all, SIGKILL);
+  sigdelset(&all, SIGSTOP);
+  sigemptyset(&none);
+  posix_spawnattr_init(&at);
+  posix_spawnattr_setsigdefault(&at, &all);
+  posix_spawnattr_setsigmask(&at, &none);
+  posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT);
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addinherit_np(&fa, 1);
+  posix_spawn_file_actions_addinherit_np(&fa, 2);
+  int rc = posix_spawn(pid, argv[0], &fa, &at, argv, environ);
+  posix_spawn_file_actions_destroy(&fa);
+  posix_spawnattr_destroy(&at);
+  return rc;
+}
+// watch pid's exit on the kqueue; 0 watched, 1 already gone (reap it with waitpid)
+static int watch_exit(pid_t pid) {
+  struct kevent ch;
+  EV_SET(&ch, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+  if (kevent(g_kq, &ch, 1, NULL, 0, NULL) == 0) return 0;
+  return 1;   // ESRCH: it exited before the watch was set
+}
+static void describe(int st, char *out, size_t n) {
+  if (WIFEXITED(st)) snprintf(out, n, "exited %d", WEXITSTATUS(st));
+  else if (WIFSIGNALED(st)) snprintf(out, n, "died of %s (signal %d)%s", sname(WTERMSIG(st)), WTERMSIG(st), WCOREDUMP(st) ? ", core dumped" : "");
+  else snprintf(out, n, "ended (status %#x)", st);
+}
+// wait for pid on the kqueue until deadline_ms (0: no deadline). A stop signal that arrives is recorded in *sig (the
+// first one) and, with fwd, passed on to pid; with fwd the wait then returns 2, so the caller can start its grace.
+// 1 exited (*st filled), 0 the deadline passed, 2 a stop came (fwd only).
+static int g_stop_seen;   // a stop came while nothing could take it (the clear running)
+static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int *sig, int *st) {
+  for (;;) {
+    pid_t w = waitpid(pid, st, WNOHANG);
+    if (w == pid) return 1;
+    struct timespec ts, *tp = NULL;
+    if (deadline_ms) {
+      uint64_t now = now_ms();
+      if (now >= deadline_ms) return 0;
+      uint64_t left = deadline_ms - now;
+      ts.tv_sec = (time_t)(left / 1000);
+      ts.tv_nsec = (long)(left % 1000) * 1000000L;
+      tp = &ts;
+    }
+    struct kevent ev[8];
+    int k = kevent(g_kq, NULL, 0, ev, 8, tp), got = 0;
+    if (k < 0 && errno != EINTR) { say("kevent: %s", strerror(errno)); usleep(100000); }
+    for (int i = 0; i < k; i++) {
+      if (ev[i].filter != EVFILT_SIGNAL) continue;
+      int s = (int)ev[i].ident;
+      if (sig && !*sig) *sig = s;
+      got = 1;
+      if (fwd) {
+        say("%s received: passed on to icudad (pid %d)", sname(s), (int)pid);
+        kill(pid, s);
+      } else {
+        g_stop_seen = s;
+        say("%s received while the clear runs: noted, not passed on (the clear finishes first)", sname(s));
+      }
+    }
+    if (got && fwd) return 2;
+  }
+}
+
+// THE CLEAR: icuda-bmclear on the socket, waited on to its hard bound. Its exit status (0: off and read back), or -1.
+static int run_clear(const char *why, uint64_t t_seen) {
+  char dl[32];
+  snprintf(dl, sizeof(dl), "%lu", g_clear_deadline_ms);
+  char *argv[] = {(char *)g_bmclear, "--sock", (char *)g_sock, "--deadline-ms", dl, NULL};
+  uint64_t t0 = now_ms();
+  pid_t pid;
+  int rc = spawn(&pid, argv);
+  if (rc) { say("CLEAR NOT RUN: %s could not be started (%s), after %s. Operator: run it by hand now: %s --sock %s", g_bmclear, strerror(rc), why, g_bmclear, g_sock); return -1; }
+  say("one-shot clear started (pid %d) %llu ms after %s: %s --sock %s --deadline-ms %s", (int)pid, (unsigned long long)(t0 - t_seen), why, g_bmclear,
+      g_sock, dl);
+  watch_exit(pid);
+  // the clear's own alarm: deadline + 2 x 5 s calls + 3 s (icudad/bmclear.c); 1.5 s more here
+  uint64_t bound = t0 + g_clear_deadline_ms + 2 * 5000 + 3000 + 1500;
+  int st = 0, sig = 0;
+  if (!wait_child(pid, bound, 0, &sig, &st)) {
+    say("the clear (pid %d) still runs past its own hard bound: SIGKILL", (int)pid);
+    kill(pid, SIGKILL);
+    waitpid(pid, &st, 0);
+  }
+  char d[96];
+  describe(st, d, sizeof(d));
+  int x = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+  say("one-shot clear %s after %llu ms: %s", d, (unsigned long long)(now_ms() - t0),
+      x == 0 ? "bus master read back OFF"
+             : "bus master NOT confirmed off (see its line above). Operator: read icuda-bmclear's exit status in icudad/bmclear.c; "
+               "with the card in view, run it again by hand, then macuda's preflight");
+  return x;
+}
+
+int main(int argc, char **argv) {
+  int real = 0, clear_first = 1, iarg = -1;
+  unsigned long grace_s = 100;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "--")) { iarg = i + 1; break; }
+    if (!strcmp(argv[i], "--real")) real = 1;
+    else if (!strcmp(argv[i], "--no-clear-first")) clear_first = 0;
+    else if (!strcmp(argv[i], "--sock") && i + 1 < argc) g_sock = argv[++i];
+    else if (!strcmp(argv[i], "--bmclear") && i + 1 < argc) g_bmclear = argv[++i];
+    else if (!strcmp(argv[i], "--grace-s") && i + 1 < argc) grace_s = arg_num("--grace-s", argv[++i], 1, 3600);
+    else if (!strcmp(argv[i], "--clear-deadline-ms") && i + 1 < argc) g_clear_deadline_ms = arg_num("--clear-deadline-ms", argv[++i], 1, 600000);
+    else usage();
+  }
+  if (iarg < 0 || iarg >= argc || !g_bmclear || !*g_bmclear || real == (g_sock != NULL)) usage();
+  for (int i = iarg; i < argc; i++)
+    if (!strcmp(argv[i], "--upstream")) { say("refusing: icudad's arguments carry --upstream; the supervisor adds it (one socket for icudad and the clear)"); return 2; }
+  if (getenv("ICUDAD_UPSTREAM")) { say("refusing: ICUDAD_UPSTREAM is set; the supervisor gives icudad its upstream"); return 2; }
+  char rpath[1024];
+  if (real) {
+    if (tg_real_socket_path(rpath, sizeof(rpath))) { say("refusing: --real, but confstr(_CS_DARWIN_USER_TEMP_DIR) gives no directory"); return 2; }
+    g_sock = rpath;
+  }
+  if (!*g_sock) usage();
+  if (access(g_bmclear, X_OK)) { say("refusing: the clear %s is not executable (%s): icudad is not started without it", g_bmclear, strerror(errno)); return 2; }
+  if (access(argv[iarg], X_OK)) { say("refusing: icudad %s is not executable (%s)", argv[iarg], strerror(errno)); return 2; }
+  int is_real = tg_is_real_socket(g_sock);
+  if (is_real && !tg_real_bmclear_ok()) {
+    say("refusing: %s is the real TinyGPU server's socket and %s=1 is not set: the clear after a crash would be refused, so icudad "
+        "is not started", g_sock, TG_REAL_BMCLEAR_ENV);
+    return 2;
+  }
+  // signals: delivery ignored (so none can end or interrupt this process), each one read from the kqueue
+  signal(SIGPIPE, SIG_IGN);
+  if ((g_kq = kqueue()) < 0) { say("kqueue: %s", strerror(errno)); return 2; }
+  fcntl(g_kq, F_SETFD, FD_CLOEXEC);
+  for (int k = 0; k < NSTOP; k++) {
+    signal(STOP_SIGS[k], SIG_IGN);
+    struct kevent ch;
+    EV_SET(&ch, (uintptr_t)STOP_SIGS[k], EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+    if (kevent(g_kq, &ch, 1, NULL, 0, NULL)) { say("kevent(EVFILT_SIGNAL): %s", strerror(errno)); return 2; }
+  }
+  say("supervising icudad on %s%s; the clear: %s; stop grace %lu s, clear deadline %lu ms", g_sock, is_real ? " (the real server's socket)" : "",
+      g_bmclear, grace_s, g_clear_deadline_ms);
+
+  if (clear_first) {
+    say("clear first, before icudad starts (a supervisor killed with icudad left nobody to clear)");
+    run_clear("the supervisor's start", now_ms());
+    if (g_stop_seen) { say("%s came before icudad started: not starting it; exiting 0 (a stop)", sname(g_stop_seen)); return 0; }
+  }
+  // icudad's argv: as given, then --upstream SOCK
+  int n = argc - iarg;
+  char **iv = calloc((size_t)n + 3, sizeof(char *));
+  if (!iv) { say("out of memory"); return 2; }
+  for (int i = 0; i < n; i++) iv[i] = argv[iarg + i];
+  iv[n] = "--upstream";
+  iv[n + 1] = (char *)g_sock;
+  pid_t ip;
+  int rc = spawn(&ip, iv);
+  if (rc) { say("icudad %s could not be started: %s", iv[0], strerror(rc)); return 4; }
+  say("icudad started, pid %d", (int)ip);
+  int already = watch_exit(ip);
+  int st = 0, sig = 0, exited = 0;
+  if (already) exited = waitpid(ip, &st, 0) == ip;
+  uint64_t t_stop = 0;
+  while (!exited) {
+    int r = wait_child(ip, t_stop ? t_stop + grace_s * 1000u : 0, 1, &sig, &st);
+    if (r == 1) { exited = 1; break; }
+    if (r == 2) {
+      if (!t_stop) { t_stop = now_ms(); say("first stop (%s): icudad has %lu s to clear and exit 0, then it is SIGKILLed and the one-shot clear runs", sname(sig), grace_s); }
+      continue;
+    }
+    say("STOP GRACE OVER: icudad (pid %d) still runs %lu s after %s (WEDGED, or a stop slower than its deadlines). SIGKILL now, then the one-shot "
+        "clear at once: the operator's choice (b) in icudad's header, taken because launchd's SIGKILL after ExitTimeOut would take this "
+        "supervisor too and leave nobody to clear", (int)ip, grace_s, sname(sig));
+    kill(ip, SIGKILL);
+    waitpid(ip, &st, 0);
+    exited = 1;
+  }
+  uint64_t t_gone = now_ms();
+  if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+    say("icudad (pid %d) exited 0: its own verified clear (or --readonly); no one-shot clear needed", (int)ip);
+    return 0;
+  }
+  char d[96], why[160];
+  describe(st, d, sizeof(d));
+  snprintf(why, sizeof(why), "icudad (pid %d) %s", (int)ip, d);
+  int x = run_clear(why, t_gone);   // first, before anything else is logged
+  say("%s; the one-shot clear %s", why, x == 0 ? "read bus master back off: exiting 1 (launchd starts the pair again)" : "did NOT confirm bus master off: exiting 3");
+  return x == 0 ? 1 : 3;
+}

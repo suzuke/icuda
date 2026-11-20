@@ -136,6 +136,28 @@ $(B)/tgtest: test/tgtest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 $(B)/owntest: test/owntest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/owntest.c common/tgc.c $(COMMON)
 
+# ---- phase 1, ownership (roadmap row 1): the one-shot bus-master clear, the supervisor launchd keeps, their tests ----
+# icuda-bmclear (icudad/bmclear.c) clears bus mastering through a fresh server session; icuda-supervise
+# (icudad/supervise.c) starts icudad and runs the clear the moment icudad is gone by anything but its own exit 0.
+OWN_BIN := $(B)/icuda-bmclear $(B)/icuda-supervise
+all: $(OWN_BIN)
+$(B)/icuda-bmclear: icudad/bmclear.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ icudad/bmclear.c $(CONN) $(COMMON)
+$(B)/icuda-supervise: icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ icudad/supervise.c $(COMMON)
+# the clear against mock_tg (normal, bmstuck, server gone, slow, queued behind another client, ...)
+test-bmclear: all
+	bash test/bmclear-test.sh $(B)
+# the installer, against a fake prefix and a fake LaunchAgents directory only (it never runs launchctl)
+test-install: all
+	bash test/install-test.sh $(B)
+# icudad killed (SIGKILL, SIGSEGV, SIGABRT) under the supervisor with bus mastering on, on mocks: the clear runs and
+# verifies, the mock ends with bit 2 clear; the stop grace; the clear first
+test-own-crash: all
+	bash test/own-crash-test.sh $(B)
+.PHONY: test-bmclear test-install test-own-crash
+# ---- end phase 1 ----
+
 # the card fault test's stand-in for macuda's client (test/card/fakeclient.c), for the mock rehearsal only
 $(B)/card_fakeclient: test/card/fakeclient.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/card/fakeclient.c common/tgc.c $(COMMON)
@@ -213,6 +235,9 @@ test: all
 	$(B)/tgtest $(B)
 	$(B)/conntest $(B)
 	$(B)/owntest $(B)
+	bash test/bmclear-test.sh $(B)
+	bash test/install-test.sh $(B)
+	bash test/own-crash-test.sh $(B)
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
@@ -263,6 +288,7 @@ test-asan:
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
 	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
+	bash test/bmclear-test.sh $(BA) && bash test/own-crash-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \
 	$(MAKE) --no-print-directory B=$(BA) test-shim-run && \
