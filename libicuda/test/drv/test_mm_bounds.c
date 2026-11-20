@@ -237,7 +237,21 @@ static void invalidate_refused(void) {
   CHECK(mm.wedged, "a teardown that was not confirmed did not stop further allocations");
 }
 
+// L12: an unaligned mapping is refused before any table is touched
+static void map_unaligned(void) {
+  uint8_t *copy = malloc(WINDOW);
+  if (!copy) return;
+  memcpy(copy, (const void *)dev.vram.ptr, WINDOW);
+  tinynv_paddr_range_t r = {.paddr = 0x7000000, .size = 0x800};
+  int rc = tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000000800ull, 0x800, &r, 1, 0);
+  size_t changed = 0;
+  for (size_t i = 0; i < WINDOW; i++) changed += copy[i] != ((uint8_t *)dev.vram.ptr)[i];
+  CHECK(rc != 0 && !changed, "an unaligned mapping returned %d and changed %zu bytes of the page tables", rc, changed);
+  free(copy);
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
+    {"map_unaligned", map_unaligned},
     {"invalidate_refused", invalidate_refused},
     {"m3_corrupt_pde", m3_corrupt_pde},
     {"h4_stale_ours", h4_stale_ours}, {"h4_foreign_writer", h4_foreign_writer},

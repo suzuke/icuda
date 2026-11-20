@@ -537,6 +537,7 @@ int tinynv_flcn_unload_prepare(tinynv_gpu_t *g) {
 
   uint8_t *image;
   size_t len;
+  tinynv_fw_free(&f->unload.fw);   // audit L16: a second prepare re-parses into the same slot
   if (flcn_parse_booter(g, "booter_unload", BOOTER_UNLOAD_SHA_GA102, &f->unload, &image, &len)) return -1;
   if (len > f->booter.image.size) {
     free(image);

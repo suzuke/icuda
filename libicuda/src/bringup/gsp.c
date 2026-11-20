@@ -15,6 +15,7 @@
 #include "tinynv_internal.h"
 #include "nv_regs.h"
 #include "gspseq.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -859,7 +860,7 @@ int tinynv_gsp_init_objects(tinynv_gpu_t *g) {
   // would fully explain both hardware outcomes seen 2026-09-18 (a NULL-deref crash and, on a different build, a
   // hang ending in a real DART fault) as one root cause landing two different ways, not two different bugs.
   for (uint32_t i = 0; i < gsp->nengines; i++)
-    fprintf(stderr, "tinynv: engine %-16s type 0x%x runlist %u numPbdmas %u pbdmaIds [%u,%u]\n",
+    fprintf(stderr, "tinynv: engine %-16.16s type 0x%x runlist %u numPbdmas %u pbdmaIds [%u,%u]\n",   // audit L8: not NUL-terminated by contract
             info->entries[i].engineName, gsp->engines[i], gsp->runlists[i],
             info->entries[i].numPbdmas, info->entries[i].pbdmaIds[0], info->entries[i].pbdmaIds[1]);
   free(info);
@@ -1318,6 +1319,10 @@ static int new_queue(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t offset, uint32
     return tinynv_fail("the error notifier is at %#llx, above what this field can carry in 32 bits",
                        (unsigned long long)q->notifier.ranges[0].paddr);
   p.hObjectError = (uint32_t)q->notifier.ranges[0].paddr;
+  // audit L9: the same 32-bit field for the ring's memory, checked the same way
+  if (gsp->fifo_mem.ranges[0].paddr > 0xffffffffull)
+    return tinynv_fail("the channel's ring memory is at %#llx, above what its handle can carry in 32 bits",
+                       (unsigned long long)gsp->fifo_mem.ranges[0].paddr);
   p.hObjectBuffer = (uint32_t)gsp->fifo_mem.ranges[0].paddr;
   p.hUserdMemory[0] = (uint32_t)gsp->fifo_mem.ranges[0].paddr;
   p.userdOffset[0] = (uint64_t)entries * 8 + offset;
@@ -1895,7 +1900,8 @@ int tinynv_gsp_init_hw(tinynv_gpu_t *g) {
   // finding out whether a boot that does not is slow or stuck (see init_wait_report).
   double init_timeout = 60.0;
   const char *t = getenv("TINYNV_INIT_TIMEOUT");
-  if (t && atof(t) > 0) init_timeout = atof(t);
+  // audit L16: a finite timeout, at most ten minutes ("inf" passed the old > 0 test and made the wait unbounded)
+  if (t && isfinite(atof(t)) && atof(t) > 0) init_timeout = atof(t) < 600.0 ? atof(t) : 600.0;
   if (nv_live(g->dev.pci)) {
     // where the buffers GSP-RM writes to are, so a fault record's addresses can be read against them
     const tinynv_bootmem_t *m[] = {&gsp->queues, &gsp->logbuf, &gsp->rm_args, &gsp->libos_args};

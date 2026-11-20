@@ -408,6 +408,14 @@ static int mmu_invalidate(tinynv_mm_t *mm, uint64_t root) {
 
 int tinynv_mm_map_range(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint64_t size, const tinynv_paddr_range_t *paddrs, int npaddrs,
                         uint32_t flags) {
+  // audit L12: page-aligned or refused at the door. A sub-page size or address descended past the leaf and wrote a
+  // table-format entry into a leaf slot before failing (unreachable from today's callers, which all round).
+  if ((vaddr | size) & (PAGE - 1))
+    return tinynv_fail("mapping %#llx+%#llx: not page aligned", (unsigned long long)vaddr, (unsigned long long)size);
+  for (int i = 0; i < npaddrs; i++)
+    if ((paddrs[i].paddr | paddrs[i].size) & (PAGE - 1))
+      return tinynv_fail("mapping %#llx+%#llx: physical range %d (%#llx+%#llx) is not page aligned", (unsigned long long)vaddr,
+                         (unsigned long long)size, i, (unsigned long long)paddrs[i].paddr, (unsigned long long)paddrs[i].size);
   uint64_t total = 0;
   for (int i = 0; i < npaddrs; i++) total += paddrs[i].size;
   if (total != size) return tinynv_fail("mapping %#llx bytes from ranges totalling %#llx", (unsigned long long)size,
