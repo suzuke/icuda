@@ -553,7 +553,13 @@ static int alloc_status_fatal(uint32_t cls) {
     default: return 0;
   }
 }
-static int control_status_fatal(uint32_t cmd) {
+// A status seen on every working boot is not a refusal. GPU_PROMOTE_CTX on the user client's subdevice comes back
+// 0x57 on macuda's working boots (227 times in its logs, e.g. logs/shim-simple-20261118-105251.log) and on iCuda's
+// first card boot (2026-11-20): the promotion it asks for still takes effect, since the channel then runs. Only that
+// exact pair is let through; any other status of a fatal control still fails the call.
+int tinynv_gsp_control_status_fatal(uint32_t cmd, uint32_t status) {
+  if (status == 0) return 0;
+  if (cmd == TINYNV_CTRL_CMD_GPU_PROMOTE_CTX && status == 0x57u) return 0;
   switch (cmd) {
     case TINYNV_CTRL_CMD_FIFO_GET_DEVICE_INFO_TABLE: case TINYNV_CTRL_CMD_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO:
     case TINYNV_CTRL_CMD_STATIC_KGR_GET_INFO: case TINYNV_CTRL_CMD_GPU_PROMOTE_CTX:
@@ -607,7 +613,7 @@ static int rm_control_as(tinynv_gpu_t *g, uint32_t client, uint32_t object, uint
   g->gsp.last_ctrl_status = head.status;
   if (head.status) {  // reported; enforced only for the controls whose output is used (audit M9)
     fprintf(stderr, "tinynv: gsp-rm returned status %#x for control %#x on object %#x\n", head.status, cmd, object);
-    if (control_status_fatal(cmd))
+    if (tinynv_gsp_control_status_fatal(cmd, head.status))
       return tinynv_fail("gsp-rm refused control %#x on object %#x: status %#x", cmd, object, head.status);
   }
   return 0;

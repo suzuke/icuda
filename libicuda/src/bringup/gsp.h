@@ -181,6 +181,8 @@ int tinynv_gsp_init_queues(tinynv_gpu_t *g);
 // How much video memory GSP-RM believes it can still allocate. Zero is a meaningful answer and the one this driver
 // expects, because nothing has ever given it any.
 int tinynv_gsp_free_heap(tinynv_gpu_t *g, uint64_t *out);
+// audit M9: 1 when a non-zero RM status on this control must fail the call (gsp.c)
+int tinynv_gsp_control_status_fatal(uint32_t cmd, uint32_t status);
 
 int tinynv_gsp_sensors_init(tinynv_gpu_t *g, uint64_t poll_mask, uint32_t freq_ms);
 // A consistent copy of one field, or zero if the firmware was mid-write every time we looked. `ts` of zero in the

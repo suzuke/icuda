@@ -178,6 +178,12 @@ static void m9_short_reply(void) {   // the header alone, no parameters: the cal
         "(rc %d, heap %#llx)", rc, (unsigned long long)heap);
   done();
 }
+static void m9_promote_0x57(void) {   // the status every working boot gets on GPU_PROMOTE_CTX passes; others do not
+  CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_CMD_GPU_PROMOTE_CTX, 0x57) == 0, "m9_promote_0x57: 0x57 on PROMOTE_CTX failed the boot");
+  CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_CMD_GPU_PROMOTE_CTX, 0x1f) == 1, "m9_promote_0x57: 0x1f on PROMOTE_CTX passed");
+  CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_GET_GSP_RM_FREE_HEAP, 0x57) == 1, "m9_promote_0x57: 0x57 passed on another fatal control");
+  CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_CMD_GPU_PROMOTE_CTX, 0) == 0, "m9_promote_0x57: status 0 failed");
+}
 static void m9_control_status(void) {   // a full reply carrying RM's refusal of a control whose output is used
   if (booted()) return;
   struct { tinynv_rpc_rm_control_t h; tinynv_gsp_free_heap_t p; } r;
@@ -512,6 +518,7 @@ int main(int argc, char **argv) {
   ok_one();
   m9_control_ok();
   m9_short_reply();
+  m9_promote_0x57();
   m9_control_status();
   m9_root_status();
   restore_fails();
