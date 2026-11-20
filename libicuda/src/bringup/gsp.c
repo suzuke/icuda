@@ -14,6 +14,7 @@
 #include "gpu.h"
 #include "tinynv_internal.h"
 #include "nv_regs.h"
+#include "gspseq.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,93 +62,65 @@ static uint64_t id8_of(const char *s) {
 // `return` silently from every falcon step that failed, after which the caller sat in a 60 s wait for a start-up notice
 // that could never come and reported only the wait - the real failure was overwritten before anyone read it. On the
 // 3060 (2026-09-17) that was three boots in a row with nothing between the sequence line and the timeout.
-static int seq_fail(uint32_t op, unsigned nops, size_t i, size_t have, const char *why) {
-  char inner[256]; snprintf(inner, sizeof inner, "%s", tinynv_last_error());
-  fprintf(stderr, "tinynv: register sequence ABORTED at operation %u (op %#x, word %zu of %zu): %s%s%s\n",
-          nops, op, i, have, why, *inner ? " - " : "", inner);
-  return tinynv_fail("register sequence aborted at operation %u (op %#x): %s%s%s", nops, op, why, *inner ? " - " : "", inner);
+//
+// The program itself runs in gspseq.c, bounded (audit M6): registers inside BAR0, delays of at most 100 ms, and the
+// whole sequence inside `budget_s`, which the caller takes from its own deadline. What follows is the device it runs on.
+static int seq_rd(void *ctx, uint32_t off, uint32_t *v) {
+  tinynv_gpu_t *g = ctx;
+  *v = tinynv_rd32(&g->dev, off);
+  return nv_dead(g->dev.pci) ? -1 : 0;
 }
-static int run_cpu_seq(tinynv_gpu_t *g, const uint8_t *msg, size_t len) {
+static int seq_wr(void *ctx, uint32_t off, uint32_t v) {
+  tinynv_gpu_t *g = ctx;
+  tinynv_wr32(&g->dev, off, v);
+  return nv_dead(g->dev.pci) ? -1 : 0;
+}
+static int seq_poll(void *ctx, uint32_t off, uint32_t mask, uint32_t val, double timeout_s) {
+  tinynv_gpu_t *g = ctx;
+  return tinynv_wait_reg(&g->dev, off, mask, val, (unsigned)(timeout_s * 1000.0), "a register poll gsp-rm asked for");
+}
+static void seq_sleep(void *ctx, uint32_t us) {
+  (void)ctx;
+  struct timespec ts = {.tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000L};
+  nanosleep(&ts, NULL);
+}
+static double seq_now(void *ctx) { (void)ctx; return tinynv_now_s(); }
+// The four that drive the GSP falcon itself, which is why flcn.c exposes these.
+static int seq_falcon(void *ctx, uint32_t op) {
+  tinynv_gpu_t *g = ctx;
+  switch (op) {
+    case 0x5:
+      if (tinynv_flcn_reset(g, g->flcn.falcon, 0)) return tinynv_fail("the gsp falcon did not come out of reset");
+      tinynv_flcn_disable_ctx_req(&g->dev, g->flcn.falcon);
+      return 0;
+    case 0x6: tinynv_flcn_start_cpu(&g->dev, g->flcn.falcon); return 0;
+    case 0x7: return tinynv_flcn_wait_cpu_halted(&g->dev, g->flcn.falcon) ? tinynv_fail("the gsp falcon never halted") : 0;
+    // Resume: the gsp falcon comes back on its riscv core with gsp-rm's arguments in the mailbox, then SEC2 is started
+    // and has to say it handed off. SEC2's own mailbox reports a refusal, as it does for booter_load.
+    case 0x8: {
+      if (tinynv_flcn_reset(g, g->flcn.falcon, 1)) return tinynv_fail("the gsp falcon did not come out of reset on its riscv core");
+      tinynv_wr32(&g->dev, NV_PGSP_FALCON_MAILBOX0, (uint32_t)g->gsp.libos_args_sysmem);
+      tinynv_wr32(&g->dev, NV_PGSP_FALCON_MAILBOX1, (uint32_t)(g->gsp.libos_args_sysmem >> 32));
+      tinynv_flcn_start_cpu(&g->dev, g->flcn.sec2);
+      if (tinynv_wait_reg(&g->dev, NV_PGC6_BSI_SECURE_SCRATCH_14, 1u << NV_PGC6_BSI_SECURE_SCRATCH_14_BOOT_STAGE_3_HANDOFF_LO,
+                          1u << NV_PGC6_BSI_SECURE_SCRATCH_14_BOOT_STAGE_3_HANDOFF_LO, 10000, "waiting for sec2 to hand off"))
+        return tinynv_fail("sec2 never handed off");
+      uint32_t mbx = tinynv_rd32(&g->dev, g->flcn.sec2 + NV_PFALCON_FALCON_MAILBOX0);
+      if (mbx) return tinynv_fail("sec2 refused the sequencer's resume step: mailbox %#x", mbx);
+      return 0;
+    }
+  }
+  return tinynv_fail("falcon step %#x", op);
+}
+static int run_cpu_seq(tinynv_gpu_t *g, const uint8_t *msg, size_t len, double budget_s) {
   // say so, every time. The recorded 5090 boot never takes this path; the recorded 3060 boot takes it once, and replays
   // through this code with no divergence, so on an Ampere card one request is the expected shape of a boot and a second
   // is news.
   g->gsp.cpu_seq_requests++;
   fprintf(stderr, "tinynv: gsp-rm asked the driver to run a register sequence (%zu bytes, request %u)\n", len, g->gsp.cpu_seq_requests);
-  // rpc_run_cpu_sequencer_v17_00 is FORTY bytes, not thirty-two: bufferSizeDWord at 0, cmdIndex at 4, then a register
-  // save area of EIGHT words, and only then the commands. This read 32 and took the command count from the last word of
-  // that, which is regSaveArea[5], and then started decoding at regSaveArea[6]. Nothing caught it because the recorded
-  // 5090 boot never sends a sequence at all, so until an Ampere card asked for one this function had never run.
-  const size_t hdr = 40;
-  if (len < hdr) return tinynv_fail("register sequence request is %zu bytes, shorter than its %zu byte header", len, hdr);
-  uint32_t cmd_index;
-  memcpy(&cmd_index, msg + 4, 4);
-  const uint32_t *w = (const uint32_t *)(const void *)(msg + hdr);
-  size_t have = (len - hdr) / 4, i = 0;
-  if (cmd_index < have) have = cmd_index;
-
-#define NEXT(out) do { if (i >= have) return seq_fail(op, nops, i, have, "the sequence ended inside an operation"); memcpy(&(out), &w[i++], 4); } while (0)
-#define STEP(call, why) do { if (call) return seq_fail(op, nops, i, have, why); } while (0)
-  uint32_t op = 0; unsigned nops = 0;
-  while (i < have) {
-    uint32_t addr, val, mask, us;
-    NEXT(op); nops++;
-    switch (op) {
-      case 0x0: NEXT(addr); NEXT(val); tinynv_wr32(&g->dev, addr, val); break;
-      case 0x1:
-        NEXT(addr); NEXT(val); NEXT(mask);
-        tinynv_wr32(&g->dev, addr, (tinynv_rd32(&g->dev, addr) & ~mask) | (val & mask));
-        break;
-      case 0x2: {
-        uint32_t ignored;
-        NEXT(addr); NEXT(mask); NEXT(val); NEXT(ignored); NEXT(ignored);
-        STEP(tinynv_wait_reg(&g->dev, addr, mask, val, 10000, "a register poll gsp-rm asked for"), "a register poll never matched");
-        break;
-      }
-      case 0x3: {
-        NEXT(us);
-        struct timespec ts = {.tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000L};
-        nanosleep(&ts, NULL);
-        break;
-      }
-      // Save a register into the request's own save area. The oracle decodes that area into a local copy and writes
-      // there, so the stored value goes nowhere and is never read back - but the READ happens, and on a replay a read
-      // that does not happen is a divergence. So the read is what matters and the value is kept beside it.
-      case 0x4: {
-        uint32_t index;
-        NEXT(addr); NEXT(index);
-        uint32_t v = tinynv_rd32(&g->dev, addr);
-        if (index < sizeof(g->gsp.cpu_seq_saved) / sizeof(g->gsp.cpu_seq_saved[0])) g->gsp.cpu_seq_saved[index] = v;
-        break;
-      }
-      // The remaining four ask the driver to drive the GSP falcon itself, which is why flcn.c exposes these.
-      case 0x5:
-        STEP(tinynv_flcn_reset(g, g->flcn.falcon, 0), "the gsp falcon did not come out of reset");
-        tinynv_flcn_disable_ctx_req(&g->dev, g->flcn.falcon);
-        break;
-      case 0x6: tinynv_flcn_start_cpu(&g->dev, g->flcn.falcon); break;
-      case 0x7: STEP(tinynv_flcn_wait_cpu_halted(&g->dev, g->flcn.falcon), "the gsp falcon never halted"); break;
-      // Resume: the gsp falcon comes back on its riscv core with gsp-rm's arguments in the mailbox, then SEC2 is started
-      // and has to say it handed off. SEC2's own mailbox reports a refusal, as it does for booter_load.
-      case 0x8: {
-        STEP(tinynv_flcn_reset(g, g->flcn.falcon, 1), "the gsp falcon did not come out of reset on its riscv core");
-        tinynv_wr32(&g->dev, NV_PGSP_FALCON_MAILBOX0, (uint32_t)g->gsp.libos_args_sysmem);
-        tinynv_wr32(&g->dev, NV_PGSP_FALCON_MAILBOX1, (uint32_t)(g->gsp.libos_args_sysmem >> 32));
-        tinynv_flcn_start_cpu(&g->dev, g->flcn.sec2);
-        STEP(tinynv_wait_reg(&g->dev, NV_PGC6_BSI_SECURE_SCRATCH_14,
-                             1u << NV_PGC6_BSI_SECURE_SCRATCH_14_BOOT_STAGE_3_HANDOFF_LO,
-                             1u << NV_PGC6_BSI_SECURE_SCRATCH_14_BOOT_STAGE_3_HANDOFF_LO, 10000,
-                             "waiting for sec2 to hand off"), "sec2 never handed off");
-        uint32_t mbx = tinynv_rd32(&g->dev, g->flcn.sec2 + NV_PFALCON_FALCON_MAILBOX0);
-        if (mbx) { tinynv_fail("sec2 refused the sequencer's resume step: mailbox %#x", mbx); return seq_fail(op, nops, i, have, "sec2 refused"); }
-        break;
-      }
-      default: tinynv_fail("gsp-rm asked for register operation %#x, which this driver does not know", op); return seq_fail(op, nops, i, have, "unknown operation");
-    }
-  }
-#undef NEXT
-#undef STEP
-  fprintf(stderr, "tinynv: register sequence done: %u operations, %zu of %zu words\n", nops, i, have);
-  return 0;
+  tinynv_seq_io_t io = {.ctx = g, .bar0_size = g->dev.mmio.size, .rd = seq_rd, .wr = seq_wr, .poll = seq_poll,
+                        .sleep_us = seq_sleep, .now = seq_now, .falcon = seq_falcon};
+  return tinynv_gsp_seq_run(&io, msg, len, budget_s, g->gsp.cpu_seq_saved, NULL);
 }
 
 // --- the shared ring ------------------------------------------------------------------------------------------------
@@ -289,7 +262,8 @@ static int rpc_send(tinynv_gpu_t *g, uint32_t func, const void *payload, size_t 
 // Two kinds of message are acted on rather than merely delivered: a request to run a register sequence on GSP-RM's
 // behalf, and a log line, which is the only way to see what the firmware thinks went wrong. Each sees the record's
 // payload as gspq.c copied and checked it, and only `payload_len` bytes of it.
-static int rpc_drain(tinynv_gpu_t *g, uint32_t want, int *seen, uint8_t **reply, uint32_t *reply_len) {
+// `deadline` (tinynv_now_s) bounds a register sequence that arrives in the queue: it runs inside the caller's wait.
+static int rpc_drain(tinynv_gpu_t *g, uint32_t want, int *seen, uint8_t **reply, uint32_t *reply_len, double deadline) {
   tinynv_gsp_t *gsp = &g->gsp;
   tinynv_rpcq_t *q = &gsp->stat_q;
   tinynv_gspq_io_t io;
@@ -312,7 +286,7 @@ static int rpc_drain(tinynv_gpu_t *g, uint32_t want, int *seen, uint8_t **reply,
     const uint8_t *msg = r->payload;
     const uint32_t len = r->payload_len, func = r->function, result = r->result;
 
-    if (func == TINYNV_MSG_EVENT_GSP_RUN_CPU_SEQUENCER && run_cpu_seq(g, msg, len)) { free(r); return -1; }
+    if (func == TINYNV_MSG_EVENT_GSP_RUN_CPU_SEQUENCER && run_cpu_seq(g, msg, len, deadline - tinynv_now_s())) { free(r); return -1; }
     else if (func == TINYNV_MSG_EVENT_OS_ERROR_LOG && len > 12)
       fprintf(stderr, "tinynv: gsp log: %.*s\n", (int)(len - 12), (const char *)msg + 12);
     if (func == TINYNV_MSG_EVENT_OS_ERROR_LOG || func == TINYNV_MSG_EVENT_MMU_FAULT_QUEUED) {
@@ -363,7 +337,7 @@ static void fault_report(tinynv_gpu_t *g);
 int tinynv_gsp_poll(tinynv_gpu_t *g) {
   int seen = 0;
   if (!g->gsp.stat_q.base || !g->gsp.stat_q.rx_off) return 0;   // the queue does not exist before the firmware is up
-  if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL)) return 1; // a refusal is itself news, and it has been recorded
+  if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL, tinynv_now_s() + 10.0)) return 1; // a refusal is itself news, and it has been recorded
   // The event says a fault happened. Where it happened has to be asked for, and this is the only moment anyone is
   // looking - so ask now, while the answer still describes the fault that is being reported rather than a later one.
   if (g->gsp.err_state) fault_report(g);
@@ -445,7 +419,7 @@ static int rpc_wait(tinynv_gpu_t *g, uint32_t want, double timeout_s, const char
     // Free checks only (lost.c): the latch, and the transport's own. This loop runs on the recorded boot, where any
     // new bus operation would be one the recording never made.
     if (tinynv_gpu_lost(g) || tinynv_gpu_note_transport(g, "an rpc wait")) return tinynv_gpu_lost_fail(g);
-    if (rpc_drain(g, want, &seen, reply, reply_len)) return -1;
+    if (rpc_drain(g, want, &seen, reply, reply_len, deadline)) return -1;
     if (seen) {
       if (report && tinynv_now_s() - start > 5.0)
         fprintf(stderr, "tinynv: the start-up notice arrived after %.1f s\n", tinynv_now_s() - start);
@@ -517,7 +491,7 @@ static int rpc_call(tinynv_gpu_t *g, uint32_t func, void *head, size_t head_len,
     int seen = 0;
     fprintf(stderr, "tinynv: a previous rpc gave up waiting; emptying the reply queue so a late answer cannot be "
                     "mistaken for this one\n");
-    if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL)) return -1;
+    if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL, tinynv_now_s() + 10.0)) return -1;
     g->gsp.rpc_desync = 0;
   }
   size_t total = head_len + params_len;
@@ -1621,13 +1595,17 @@ static int init_boot_binary_image(tinynv_gpu_t *g) {
 // the payload within the bound the firmware reservation was sized for.
 int tinynv_gsp_bl_parse(const uint8_t *b, size_t n, tinynv_riscv_ucode_desc_t *desc, const uint8_t **data, size_t *data_len) {
   tinynv_nvfw_bin_hdr_t h;
-  if (!b || n < sizeof(h)) return tinynv_fail("the riscv bootloader is truncated");
+  if (!b || n < sizeof(h)) { tinynv_fail("the riscv bootloader is truncated"); return -1; }
   memcpy(&h, b, sizeof(h));
-  if ((uint64_t)h.data_offset + h.data_size > n || (uint64_t)h.header_offset + sizeof(*desc) > n)
-    return tinynv_fail("the riscv bootloader's header points outside the file");
-  if (h.data_size > TINYNV_FW_BOOTBIN_BOUND)   // same reason as the image bound above
-    return tinynv_fail("the riscv bootloader is %u bytes, past the %llu MB the firmware reservation was sized for "
-                       "(fw_layout.h)", h.data_size, (unsigned long long)(TINYNV_FW_BOOTBIN_BOUND >> 20));
+  if ((uint64_t)h.data_offset + h.data_size > n || (uint64_t)h.header_offset + sizeof(*desc) > n) {
+    tinynv_fail("the riscv bootloader's header points outside the file");
+    return -1;
+  }
+  if (h.data_size > TINYNV_FW_BOOTBIN_BOUND) {   // same reason as the image bound above
+    tinynv_fail("the riscv bootloader is %u bytes, past the %llu MB the firmware reservation was sized for "
+                "(fw_layout.h)", h.data_size, (unsigned long long)(TINYNV_FW_BOOTBIN_BOUND >> 20));
+    return -1;
+  }
   memcpy(desc, b + h.header_offset, sizeof(*desc));
   *data = b + h.data_offset;
   *data_len = h.data_size;
@@ -1903,7 +1881,7 @@ int tinynv_gsp_unload(tinynv_gpu_t *g) {
   uint32_t mbx;
   for (;;) {
     int seen = 0;
-    if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL)) return -1;
+    if (rpc_drain(g, 0xffffffffu, &seen, NULL, NULL, tinynv_now_s() + 10.0)) return -1;
     mbx = tinynv_rd32(&g->dev, NV_PGSP_FALCON_MAILBOX0);
     if (mbx == 0x80000000u) break;
     if (nv_dead(g->dev.pci)) return tinynv_fail_xport(g->dev.pci, ICD_ELOST, "waiting for gsp-rm to halt");   // port
