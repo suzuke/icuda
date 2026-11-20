@@ -460,5 +460,147 @@ env TMPDIR="$D/rmd/" bash "$SCRIPT" --dry-run --run-model > "$D/rmd.out" 2>&1
 check 'has "$D/rmd.out" "client          $HERE/build/first-model/bin/llama-simple" && has "$D/rmd.out" "$HERE/build/first-model/bin/llama-simple -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 The.*capital"' \
   "--dry-run --run-model: iCuda's binary, the model, 32 tokens, the CPU reference"
 
+echo "22: --run-bench: a stand-in for llama-bench; PASS only for this build, on the card, with a pp and a tg row"
+# fake-bench MODE: what iCuda's llama-bench prints around card_fakeclient (which opens the session, turns bus mastering
+# on and off, exits 0): the build and device lines on stderr, the markdown table on stdout (as the real binary printed
+# it on the null device here). gpu must PASS; each other mode changes one thing that must not. mc is macuda's binary
+# (its build line is libtinynv's), for --macuda-client.
+FB="$D/fake-bench.sh"
+cat > "$FB" <<EOF
+#!/bin/bash
+m=\${FB_MODE:-\$1}
+env | grep -E '^(TINYNV_|ICUDA_|ICUDAD_|TINYCUDART_|TINYCUBLAS_|MACUDA_)' | sed 's/^/fake-bench: env /' >&2
+build="[icudart] libicuda build $EXPECT"; dev="  Device 0: GA106 (sm_86), compute capability 8.6, VMM: no, VRAM: 12006 MiB"
+pp="pp256 |    12113.35 ± 329.82" tg="tg128 |       282.40 ± 20.76" bm=finish rc=0
+[ "\${FB_MC:-0}" = 1 ] && build="[tinycudart] libtinynv build 7d3177c"   # macuda's binary, for macuda-bench.sh
+case \$m in
+cpu)      echo "[icudart] no GPU: tinynv_init failed" >&2; echo "ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected" >&2; dev= ;;
+notg)     tg= ;;
+twopp)    tg="pp256 |    12000.00 ± 1.00" ;;   # two pp rows, no tg
+nosd)     tg="tg128 |       282.40" ;;
+oldbuild) build="[icudart] libicuda build icuda 0123456789ab" ;;
+exit1)    rc=1 ;;
+nobm)     bm=finish-nobm ;;
+mc)       build="[tinycudart] libtinynv build 7d3177c" ;;
+mcnone)   build= ;;
+esac
+[ -n "\$build" ] && echo "\$build" >&2
+[ -n "\$dev" ] && { echo "ggml_cuda_init: found 1 CUDA devices (Total VRAM: 12006 MiB):" >&2; echo "\$dev" >&2; }
+# straight on a fake ${TMPDIR}tinygpu.sock (macuda-bench.sh), the stand-in would refuse it as the real socket: give it
+# another TMPDIR (the guard on the machine's own temp dir stays)
+TMPDIR="$D/fb-tmp/" "$B/card_fakeclient" "\$bm" > /dev/null || exit \$?
+echo "| model                          |       size |     params | backend    | ngl |            test |                  t/s |"
+echo "| ------------------------------ | ---------: | ---------: | ---------- | --: | --------------: | -------------------: |"
+echo "| qwen2 1B Q8_0                  | 638.74 MiB |   630.17 M | CUDA       |  99 |           \$pp |"
+[ -n "\$tg" ] && echo "| qwen2 1B Q8_0                  | 638.74 MiB |   630.17 M | CUDA       |  99 |           \$tg |"
+echo; echo "build: 401563f10 (12499)"
+exit \$rc
+EOF
+chmod +x "$FB"
+start_mock bn
+run_script bn KC_FAKE_CLIENT="$FB" KC_FAKE_MODE=gpu TINYNV_ARCH_CHECK=0 TINYCUDART_TRACE=1 MACUDA_SPLIT_GRAPHS=1 ICUDA_TIMEOUT_MS=5 -- --owner-present --run-bench; rc=$?
+L=$(logdir bn)
+check '[ $rc = 0 ] && has "$D/bn.out" "VERDICT: PASS (bench, iCuda.s llama-bench ($EXPECT): pp256 12113.35 ± 329.82 t/s, tg128 282.40 ± 20.76 t/s on the card through icudad"' "run-bench on the card: PASS (rc $rc; $D/bn.out)"
+check 'case "$L" in *-bench) true ;; *) false ;; esac && [ ! -e "$L/cpu-ref.out" ] && ! has "$D/bn.out" "lsof: client"' "no CPU reference and no pairing check (lsof) around the bench ($L)"
+check 'has "$D/bn.out" "pp256 t/s (mean ± sd over 3): *12113.35 ± 329.82" && has "$D/bn.out" "tg128 t/s (mean ± sd over 3): *282.40 ± 20.76" && has "$D/bn.out" "device: *Device 0: GA106 (sm_86), compute capability 8.6, .*; on the card: yes"' \
+  "the result prints pp and tg with their ±, and the device"
+check '[ "$(grep -c "^fake-bench: env " "$L/client.err")" = 2 ] && has "$L/client.err" "^fake-bench: env TINYNV_FW_DIR=" && has "$L/client.err" "^fake-bench: env TINYNV_SOCKET=/tmp/icuda-card\."' \
+  "the client's environment is scrubbed (TINYNV_ARCH_CHECK, TINYCUDART_TRACE, MACUDA_SPLIT_GRAPHS, ICUDA_*, ICUDAD_* gone)"
+for c in "cpu:CUDA did not initialize (llama-bench ran on the CPU)" "notg:0 'tg128' row(s) in llama-bench's table, not 1" "twopp:2 'pp256' row(s)" \
+         "nosd:the 'tg128' row's t/s is '282.40', not 'mean ± sd'" "oldbuild:not '$EXPECT'" "exit1:the client exited 1, not 0" "mc:the client's build is 'none'"; do
+  m=${c%%:*} why=${c#*:}
+  start_mock "bn-$m"
+  run_script "bn-$m" KC_FAKE_CLIENT="$FB" KC_FAKE_MODE="$m" -- --owner-present --run-bench; rc=$?
+  check '[ $rc = 1 ] && grep -F "VERDICT: FAIL (" "$D/bn-$m.out" | grep -qF -- "$why" && has "$D/bn-$m.out" "clear on the stop verified: yes"' "bench $m: FAIL naming '$why', icudad still cleared (rc $rc; $D/bn-$m.out)"
+done
+start_mock bnn
+run_script bnn KC_FAKE_CLIENT="$FB" KC_FAKE_MODE=nobm -- --owner-present --run-bench; rc=$?
+check '[ $rc = 2 ] && has "$D/bnn.out" "VERDICT: INCONCLUSIVE (stage 1: the client never turned bus mastering on"' "bench with no bus-master write: INCONCLUSIVE (rc $rc)"
+start_mock bnc MOCK_TG_VENDOR_DEVICE=0x2b8510de
+run_script bnc KC_FAKE_CLIENT="$FB" KC_FAKE_MODE=gpu -- --owner-present --run-bench; rc=$?
+check '[ $rc = 1 ] && has "$D/bnc.out" "not an sm_86 RTX 3060" && ! has "$(logdir bnc)/icudad.log" "client 2 connected"' "bench on another card (a 5090's id): refused after the probe, no client (rc $rc)"
+# a wrong build in the binary itself (KC_BIN, no stand-in): refused before anything connects
+mkdir -p "$D/kbb"
+{ echo "icuda 0123456789ab"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/kbb/llama-bench"; chmod +x "$D/kbb/llama-bench"
+start_mock kbb
+run_script kbb KC_FAKE_CLIENT= KC_BIN="$D/kbb" -- --owner-present --run-bench; rc=$?
+check '[ $rc = 1 ] && [ "$(conns kbb)" = 0 ] && has "$D/kbb.out" "llama-bench carries build .icuda 0123456789ab., not this tree" && has "$D/kbb.out" "docs/bench.zh-TW.md"' "bench KC_BIN with another build: refused before anything connects (rc $rc)"
+# --macuda-client: macuda's binary through icudad, flagged as such; its build line is libtinynv's
+start_mock bm
+run_script bm KC_FAKE_CLIENT="$FB" KC_FAKE_MODE=mc -- --owner-present --run-bench --macuda-client; rc=$?
+check '[ $rc = 0 ] && has "$D/bm.out" "VERDICT: PASS (bench, MACUDA.S BINARY through icudad (libtinynv 7d3177c, not iCuda.s build): pp256 12113.35 ± 329.82 t/s, tg128 282.40 ± 20.76 t/s" && case "$(logdir bm)" in *-bench-macuda) true ;; *) false ;; esac' \
+  "run-bench --macuda-client: PASS, flagged as macuda's binary (rc $rc; $D/bm.out)"
+check '! has "$(logdir bm)/client.err" "^fake-bench: env TINYNV_FW_DIR=" && has "$(logdir bm)/client.err" "card_fakeclient: env TINYGPU_APP=/nonexistent/"' "macuda's binary gets no TINYNV_FW_DIR (it has its own) and a TINYGPU_APP that starts nothing"
+for c in "mcnone:no '[tinycudart] libtinynv build' line" "gpu:no '[tinycudart] libtinynv build' line" "cpu:CUDA did not initialize"; do
+  m=${c%%:*} why=${c#*:}
+  start_mock "bm-$m"
+  run_script "bm-$m" KC_FAKE_CLIENT="$FB" KC_FAKE_MODE="$m" -- --owner-present --run-bench --macuda-client; rc=$?
+  check '[ $rc = 1 ] && grep -F "VERDICT: FAIL (" "$D/bm-$m.out" | grep -qF -- "$why"' "macuda-client $m: FAIL naming '$why' (rc $rc)"
+done
+env TMPDIR="$D/bnd/" bash "$SCRIPT" --macuda-client > "$D/bnd0.out" 2>&1; rc=$?
+check '[ $rc = 2 ] && has "$D/bnd0.out" "goes with --run-bench only"' "--macuda-client alone is refused"
+env TMPDIR="$D/bnd/" bash "$SCRIPT" --dry-run --run-bench > "$D/bnd.out" 2>&1
+check 'has "$D/bnd.out" "client          $HERE/build/bench/bin/llama-bench" && has "$D/bnd.out" "$HERE/build/bench/bin/llama-bench -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && has "$D/bnd.out" "no pairing check"' \
+  "--dry-run --run-bench: iCuda's llama-bench, macuda's parameters"
+env TMPDIR="$D/bnd/" KC_BIN="$D/mcbin" bash "$SCRIPT" --dry-run --run-bench --macuda-client > "$D/bndm.out" 2>&1
+check 'has "$D/bndm.out" "client          $D/mcbin/llama-bench-null" && has "$D/bndm.out" "MACUDA.S binary"' "--dry-run --run-bench --macuda-client: macuda's llama-bench-null"
+
+echo "23: test/card/macuda-bench.sh (the macuda baseline, straight on the socket) on a mock: PASS only on the card with both rows"
+# the stand-in binary: fake-bench.sh with FB_MODE (not a TINYNV_ variable, so the scrub keeps it), followed after its exit
+# by a macuda commit id and an sm_86 cubin, so bin-sm.py and the build-id lookup see what they see in macuda's binary
+MBS="$HERE/test/card/macuda-bench.sh"
+mkdir -p "$D/mbbin"
+{ cat "$FB"; printf '\n7d3177c\n'; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/mbbin/llama-bench-null"; chmod +x "$D/mbbin/llama-bench-null"
+mkdir -p "$D/mb120"
+{ cat "$FB"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin" "$HERE/shim/kernels/copy1d.sm_120.cubin"; } > "$D/mb120/llama-bench-null"; chmod +x "$D/mb120/llama-bench-null"
+# run_mb NAME [ENV=VAL ...] -- ARGS...: macuda-bench.sh with the case's fake TMPDIR and the test-only stubs
+run_mb() {
+  local name=$1; shift
+  local envs=()
+  while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
+  [ -f "$D/$name/preflight.sh" ] || make_preflight "$name" ok
+  env TMPDIR="$D/$name/" MB_LOGROOT="$D/$name/logs" MB_PREFLIGHT="$D/$name/preflight.sh" MB_BIN="$D/mbbin" \
+    MB_SERVER_PGREP="mock_tg --listen $D/$name/tinygpu.sock" MB_GPU_PGREP="mb-fake-gpu-$name-$$" MB_KERNLOG=0 \
+    FB_MC=1 ${envs[@]+"${envs[@]}"} bash "$MBS" "$@" >"$D/$name.out" 2>&1
+}
+mbdir() { ls -d "$D/$1"/logs/macuda-bench-* 2>/dev/null | head -1; }
+start_mock mb
+run_mb mb FB_MODE=mc TINYNV_ARCH_CHECK=0 TINYCUBLAS_TC=0 -- --owner-present --foreground; rc=$?
+L=$(mbdir mb)
+check '[ $rc = 0 ] && has "$D/mb.out" "VERDICT: PASS (macuda baseline: pp256 12113.35 ± 329.82 t/s, tg128 282.40 ± 20.76 t/s on the GA106, libtinynv 7d3177c)"' "macuda-bench on the mock: PASS (rc $rc; $D/mb.out)"
+check 'has "$D/mb.out" "libtinynv build id(s) it carries that are macuda commits: 7d3177c" && has "$D/mb.out" "llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3"' "the build id named, and macuda's own bench arguments"
+check '[ -n "$L" ] && has "$L/bench.err" "card_fakeclient: env TINYNV_SOCKET=$D/mb/tinygpu.sock" && ! grep -q "^fake-bench: env TINYNV_ARCH_CHECK\|^fake-bench: env TINYCUBLAS_TC" "$L/bench.err" && has "$D/mb.out" "inherited env (scrubbed for the bench): TINYNV_ARCH_CHECK=0"' \
+  "straight on the server's socket; the caller's TINYNV_*/TINYCUBLAS_* scrubbed (and said so)"
+check 'has "$D/mb.out" "TinyGPU server pid after: [0-9]* (before: [0-9]*); socket held by [0-9]* on 1 descriptor" && [ "$(grep -c "^call" "$D/mb/pf-env.txt")" = 2 ] && has "$L/DONE" "exit=0"' "preflight before and after, the server pid and its socket checked, DONE written"
+check '[ "$(conns mb)" = 1 ] && ! has "$D/mb.mock.log" "BUS MASTER ON"' "one session on the mock (the bench's), not left mastering"
+for c in "cpu:CUDA did not initialize" "notg:0 'tg128' row(s)" "exit1:the bench exited 1, not 0" "gpu:no '[tinycudart] libtinynv build' line"; do
+  m=${c%%:*} why=${c#*:}
+  start_mock "mb-$m"
+  run_mb "mb-$m" FB_MODE="$m" $([ "$m" = gpu ] && echo FB_MC=0) -- --owner-present --foreground; rc=$?
+  check '[ $rc = 1 ] && grep -F "VERDICT: FAIL (" "$D/mb-$m.out" | grep -qF -- "$why" && { [ "$m" = gpu ] || ! grep -F "VERDICT: FAIL (" "$D/mb-$m.out" | grep -qF "libtinynv build"; }' "macuda-bench $m: FAIL naming '$why' and only that (rc $rc)"
+done
+make_preflight mbpf abort
+start_mock mbpf
+run_mb mbpf FB_MODE=mc -- --owner-present --foreground; rc=$?
+check '[ $rc = 1 ] && has "$D/mbpf.out" "preflight did not say VERDICT: OK" && [ "$(conns mbpf)" = 0 ]' "preflight ABORT: refused, nothing connects (rc $rc)"
+mkdir -p "$D/mbns"
+run_mb mbns FB_MODE=mc -- --owner-present --foreground; rc=$?
+check '[ $rc = 1 ] && has "$D/mbns.out" "no TinyGPU server process matches .* (this script never starts one)" && [ ! -e "$D/mbns/tinygpu.sock" ]' "no server: refused, and none started (rc $rc)"
+start_mock mb120
+run_mb mb120 FB_MODE=mc MB_BIN="$D/mb120" -- --owner-present --foreground; rc=$?
+check '[ $rc = 1 ] && has "$D/mb120.out" "is not sm_86 code only" && [ "$(conns mb120)" = 0 ]' "a binary with sm_120 code: refused before it runs (rc $rc)"
+run_mb mbo FB_MODE=mc -- --foreground; rc=$?
+check '[ $rc = 1 ] && has "$D/mbo.out" "only with the owner present"' "no --owner-present: refused"
+# detached, as the real run launches
+start_mock mbd
+run_mb mbd FB_MODE=mc -- --owner-present; rc=$?
+MD=$(mbdir mbd)
+( eval "$(sed -n 's/^  watch: *//p' "$D/mbd.out")" ) > "$D/mbd.watch" 2>&1
+check '[ $rc = 0 ] && has "$D/mbd.out" "running DETACHED, pid" && has "$D/mbd.watch" "VERDICT: PASS (macuda baseline" && has "$MD/DONE" "exit=0" && has "$MD/run.log" "VERDICT: PASS"' "detached launch: returns at once, the watch command prints DONE's PASS (rc $rc)"
+env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run > "$D/mbdry.out" 2>&1; rc=$?
+check '[ $rc = 0 ] && has "$D/mbdry.out" "pick-bin.sh.*/llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && ! has "$D/mbdry.out" "tools/nv_quiesce.sh" && [ ! -e "$D/mbdry" ]' "macuda-bench --dry-run: the plan, macuda's binary and parameters, nothing created"
+env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run --quiesce > "$D/mbdryq.out" 2>&1
+check 'has "$D/mbdryq.out" "tools/nv_quiesce.sh"' "--dry-run --quiesce shows the cold stop"
+
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]
