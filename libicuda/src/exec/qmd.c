@@ -81,7 +81,7 @@ static uint64_t field_mask(uint32_t lo, uint32_t hi) {
 static int field_ok(uint32_t lo, uint32_t hi, uint32_t bytes) { return lo <= hi && hi < bytes * 8 && hi - lo + 1 + lo % 8 <= 64; }
 
 uint64_t tinynv_qmd_get(const tinynv_qmd_t *q, uint32_t lo, uint32_t hi) {
-  if (!field_ok(lo, hi, TINYNV_QMD_BYTES)) return 0;
+  if (!field_ok(lo, hi, q->v3 ? TINYNV_QMD_V3_BYTES : TINYNV_QMD_BYTES)) return 0;   // the same block set writes
   uint64_t num = 0;
   for (uint32_t i = lo / 8; i <= hi / 8; i++) num |= (uint64_t)q->b[i] << (8 * (i - lo / 8));
   return (num >> (lo % 8)) & field_mask(lo, hi);
