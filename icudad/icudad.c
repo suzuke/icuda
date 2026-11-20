@@ -1298,7 +1298,8 @@ int main(int argc, char **argv) {
   g_retry_ms = env_ms("ICUDAD_RETRY_MS", g_retry_ms);
   g_retry_max_ms = env_ms("ICUDAD_RETRY_MAX_MS", g_retry_max_ms);
   g_reconnect_ms = env_ms("ICUDAD_RECONNECT_MS", g_reconnect_ms);
-  g_stats = getenv("ICUDAD_STATS") && !strcmp(getenv("ICUDAD_STATS"), "1");
+  const char *st = getenv("ICUDAD_STATS");
+  g_stats = st && !strcmp(st, "1");
   if (g_stats && getenv("ICUDAD_STATS_MS")) g_stats_ms = env_ms("ICUDAD_STATS_MS", 1000);
   if (g_retry_max_ms < g_retry_ms) g_retry_max_ms = g_retry_ms;
   // checked here, before anything touches either path; tg_connect and tg_listen check again. The upstream alone may
