@@ -24,11 +24,17 @@
 //              write lands 8 bytes before the image (H1 again, WRITE)
 //   globalnowhere (verifier) .note.nv.tkinfo made a zero-size NOBITS section at a declared 16 MiB, and kfat an object
 //              in it: image.c lays it nowhere, and the lookup hands out 16 MiB in a module of a few hundred bytes (M7)
+//   relinfo0 / relinfofar / relinfoother (second verifier) .rel.debug_frame's sh_info set to 0, to the section count,
+//              and to .text.kfat: the target by sh_info names nothing or another section than the target by name, and
+//              the reader checked whichever existed (L, the sh_info gap)
 // Every arm also runs the global lookups before the image is built, as tinynv_get_global does, so a module whose image
 // or relocation is refused has its lookups exercised too.
 //
 // PRE-REGISTERED (before the rewrite, e0b6146): every malformed arm fails - accepted end to end, or a crash (a signal,
 // or an ASan abort in test-asan). After it every arm is refused with a reason and the accept corpus still loads.
+// PRE-REGISTERED (second verifier, 2026-11-20): relinfo0, relinfofar and relinfoother are accepted end to end before the
+// fix; after it all three are refused. The accept corpus is the fixtures, plus every *.cubin/*.elf under
+// $ICUDA_CUBIN_CORPUS when it is set (run.sh), and every REL/RELA section in it has sh_info and its name agreeing.
 #include "cubin.h"
 #include <signal.h>
 #include <stdio.h>
@@ -117,11 +123,15 @@ static int globals(const tinynv_cubin_t *c, int have_len, size_t ilen, int verbo
 }
 
 // The consumer chain, as tinynv.c and exec.c run it on a module. Exit status: 0 refused somewhere (with a reason),
-// 10 accepted and consumed end to end, 11 a global handed out outside the module. A crash is a signal.
+// 10 accepted and consumed end to end, 11 a global handed out outside the module, 12 refused by the reader for holding
+// no kernels at all (a valid ELF that is not a module: the accept corpus counts it apart). A crash is a signal.
 static int consume(const uint8_t *src, size_t len, int verbose, int tail) {
   uint8_t *img = guarded(src, len, tail);
   tinynv_cubin_t c;
-  if (tinynv_cubin_parse(img, len, &c)) { if (verbose) printf("    refused by the reader: %s\n", tinynv_last_error()); return 0; }
+  if (tinynv_cubin_parse(img, len, &c)) {
+    if (verbose) printf("    refused by the reader: %s\n", tinynv_last_error());
+    return strcmp(tinynv_last_error(), "cubin: no kernels") ? 0 : 12;
+  }
   globals(&c, 0, 0, 0);
   for (int k = 0; k < c.nkernels; k++) {
     tinynv_image_t im;
@@ -200,6 +210,14 @@ static int arm(const char *name, uint8_t *b, size_t len) {
     uint8_t *r = b + g64(rel + 0x18);
     p64(r, 0ull - 8);                                   // r_offset: at = addr[0] + r_offset = 2^64 - 8
     p64(r + 8, (g64(r + 8) & ~0xffffffffull) | 2);      // R_CUDA_64, an eight-byte write
+  } else if (!strcmp(name, "relinfo0") || !strcmp(name, "relinfofar") || !strcmp(name, "relinfoother")) {
+    // (second verifier, 2026-11-20) sh_info that names no section (0, or the section count) or another section than
+    // the name does: the two rules for the target disagree, and which one image.c follows decides what is written
+    uint8_t *rel = shdr(b, ".rel.debug_frame");
+    uint64_t so = g64(b + 0x28);
+    uint16_t se = g16(b + 0x3a), shnum = g16(b + 0x3c);
+    uint32_t other = (uint32_t)((uint64_t)(shdr(b, ".text.kfat") - b - so) / se);
+    p32(rel + 0x2c, !strcmp(name, "relinfo0") ? 0 : !strcmp(name, "relinfofar") ? shnum : other);
   } else if (!strcmp(name, "globalnowhere")) {
     // a zero-size NOBITS section at a declared 16 MiB, and an object in it: no layout places it, the lookup answers 16 MiB
     uint8_t *h = shdr(b, ".note.nv.tkinfo");
@@ -234,7 +252,7 @@ static int arm(const char *name, uint8_t *b, size_t len) {
 
 int main(int argc, char **argv) {
   if (argc < 3) { fprintf(stderr, "usage: %s ARM CUBIN | accept CUBIN...\n", argv[0]); return 2; }
-  int fails = 0, runs = 0;
+  int fails = 0, runs = 0, nomod = 0;
   if (!strcmp(argv[1], "accept")) {
     for (int i = 2; i < argc; i++) {
       size_t len;
@@ -242,10 +260,14 @@ int main(int argc, char **argv) {
       printf("  %s\n", argv[i]);
       int rc = in_child(b, len, 1);
       runs++;
+      if (rc == 12) { nomod++; free(b); continue; }
       if (rc != 10) { printf("  FAIL: %s does not load (child %s %d)\n", argv[i], rc >= 1000 ? "signal" : "status", rc >= 1000 ? rc - 1000 : rc); fails++; }
       free(b);
     }
-    printf(fails ? "accept: %d of %d cubins failed\n" : "accept: all %d cubins parse, lay out and relocate\n", fails ? fails : runs, runs);
+    if (fails) printf("accept: %d of %d cubins failed\n", fails, runs);
+    else printf("accept: all %d cubins parse, lay out and relocate (%d of them hold no kernels, refused as no module)\n",
+                runs - nomod, nomod);
+    if (runs == nomod) { printf("  FAIL: accept: not one module in the corpus\n"); return 1; }
     return fails ? 1 : 0;
   }
   size_t len;

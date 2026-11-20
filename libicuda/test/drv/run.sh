@@ -72,8 +72,16 @@ for a in shent offwrap nobits strwrap; do run test_cubin_malformed pass -- $a $d
 for a in addrwrap relocwrap; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
 run test_cubin_malformed pass -- globalwrap $d/fixtures/abi8-sm80.cubin
 run test_cubin_malformed pass -- kparam $d/fixtures/abi8-sm80.cubin
-for a in relaempty globalnowhere; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
+for a in relaempty globalnowhere relinfo0 relinfofar relinfoother; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
 run test_cubin_malformed pass -- accept $d/fixtures/*.cubin $s/*.cubin
+# a wider accept corpus (cubins not in the tree): every file in it must still parse, lay out and relocate
+corp=${ICUDA_CUBIN_CORPUS:-}
+if [ -n "$corp" ] && [ -d "$corp" ]; then
+  cubins=()
+  while IFS= read -r f; do cubins+=("$f"); done < <(find "$corp" -type f \( -name '*.cubin' -o -name '*.elf' \) | sort)
+  if [ ${#cubins[@]} -gt 0 ]; then run test_cubin_malformed pass -- accept "${cubins[@]}"
+  else skip test_cubin_malformed "ICUDA_CUBIN_CORPUS has no cubins"; fi
+fi
 # NVIDIA-built images, not redistributable (macuda's test/fixtures/README.md says where each comes from)
 nvf=${ICUDA_NV_FIXTURES:-}
 if [ -n "$nvf" ] && [ -f "$nvf/cublaslt-cu128-deviceconstants.sm120.cubin" ]; then run test_global pass -- "$nvf/cublaslt-cu128-deviceconstants.sm120.cubin"

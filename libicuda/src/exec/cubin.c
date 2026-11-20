@@ -227,32 +227,29 @@ static int check_links(const sec_t *sec, int n, const uint8_t *img) {
     if (s->type != SHT_REL && s->type != SHT_RELA) continue;
     uint64_t ent = s->type == SHT_RELA ? 24 : 16;
     const char *tname = after_prefix(s->sname, s->type == SHT_RELA ? ".rela" : ".rel");
-    // its targets: the section sh_info names (ELF's rule), and the first section named after it (image.c's rule, which
-    // matches an EMPTY name too: a section called exactly ".rela" names "", which is section 0's name - verifier,
-    // 2026-11-20, the write landed 8 bytes before the image). Each target must be a section image.c lays out with bytes:
-    // PROGBITS and not section 0. Anything else is refused, so every relocation image.c can follow writes inside one.
-    int t_info = s->info && s->info < (uint32_t)n ? (int)s->info : -1, t_name = -1;
+    // Its target, said twice: by sh_info (ELF's rule) and by its name, the first section named after its .rel/.rela
+    // prefix (image.c's rule, which matches an EMPTY name too: a section called exactly ".rela" names "", section 0's
+    // name - verifier, 2026-11-20, the write landed 8 bytes before the image). Both must name the same section, and it
+    // must be a PROGBITS section other than section 0 (second verifier: sh_info 0, or past the table, or naming another
+    // section than the name does, was accepted). Every REL/RELA section in a 230-file corpus agrees with itself.
+    int t_name = -1;
     for (int j = 0; tname && j < n; j++) if (!strcmp(sec[j].sname, tname)) { t_name = j; break; }
-    if (t_info < 0 && t_name < 0) continue;   // relocates nothing a consumer lays out
-    for (int k = 0; k < 2; k++) {
-      int t = k ? t_name : t_info;
-      if (t >= 0 && (t == 0 || sec[t].type != SHT_PROGBITS))
-        return tinynv_fail("cubin: %s relocates section %d (%s, type %#x), which is not code or data in the image", s->sname,
-                           t, sec[t].sname, sec[t].type);
-    }
+    if (!s->info || s->info >= (uint32_t)n || t_name != (int)s->info)
+      return tinynv_fail("cubin: %s relocates section %u by sh_info and %d by its name; they must be the same section",
+                         s->sname, s->info, t_name);
+    int t_info = (int)s->info;   // == t_name, and not 0
+    if (sec[t_info].type != SHT_PROGBITS)
+      return tinynv_fail("cubin: %s relocates section %d (%s, type %#x), which is not code or data in the image", s->sname,
+                         t_info, sec[t_info].sname, sec[t_info].type);
     const sec_t *symtab = s->link < (uint32_t)n && sec[s->link].type == SHT_SYMTAB ? &sec[s->link] : NULL;
     for (uint64_t o = 0; s->size - o >= ent; o += ent) {
       const uint8_t *r = img + s->off + o;
       uint64_t r_offset = rd64(r);
       uint32_t sym = (uint32_t)(rd64(r + 8) >> 32);
       // the widest relocation writes eight bytes at r_offset (R_CUDA_64; the 32-bit halves write at r_offset + 4)
-      for (int k = 0; k < 2; k++) {
-        int t = k ? t_name : t_info;
-        if (t < 0) continue;
-        if (sec[t].size < 8 || r_offset > sec[t].size - 8)
-          return tinynv_fail("cubin: %s: a relocation at %#llx writes past %s (%llu bytes)", s->sname,
-                             (unsigned long long)r_offset, sec[t].sname, (unsigned long long)sec[t].size);
-      }
+      if (sec[t_info].size < 8 || r_offset > sec[t_info].size - 8)
+        return tinynv_fail("cubin: %s: a relocation at %#llx writes past %s (%llu bytes)", s->sname,
+                           (unsigned long long)r_offset, sec[t_info].sname, (unsigned long long)sec[t_info].size);
       if (symtab && (uint64_t)sym >= symtab->size / SYM_BYTES)
         return tinynv_fail("cubin: %s: a relocation names symbol %u, past the table", s->sname, sym);
     }
