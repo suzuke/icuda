@@ -90,6 +90,9 @@ static inline int tg_cmd_readonly(uint8_t cmd) { return cmd == CMD_CFG_READ || c
 // protocol (bus mastering, DMA): the card fault test only (test/card/kill-client.sh, owner present). Separate from
 // the read-only one on purpose: neither opt-in stands in for the other.
 #define TG_REAL_CARD_ENV "ICUDAD_REAL_CARD_OK"
+// The env var that lets the one-shot bus-master clear (icudad/bmclear.c, icuda-bmclear) reach the real server's socket,
+// and icuda-supervise run it there (phase 1). Its own opt-in, separate from the two above: none stands in for another.
+#define TG_REAL_BMCLEAR_ENV "ICUDA_BMCLEAR_REAL_OK"
 
 static inline int tg_req_answered(uint8_t cmd) { return cmd != CMD_MMIO_WRITE; }
 // OLD (phase 0's test client, tgc.c, still uses it so the red tests can show the old behaviour): the bytes after a
@@ -204,6 +207,20 @@ int tg_real_readonly_ok(int readonly);
 // tg_connect_unguarded for its upstream); the read-only env var does not count here, and no listen path is let through.
 int tg_real_card_ok(int card);
 int tg_connect_unguarded(const char *path);
+// ---- added in phase 1 (ownership); nothing above changed ----
+// 1 only when TG_REAL_BMCLEAR_ENV is exactly "1": the one condition under which icuda-bmclear may connect to the real
+// server's socket (and icuda-supervise start on it). The other two env vars do not count here.
+int tg_real_bmclear_ok(void);
+// The real server's socket for this user, from confstr(_CS_DARWIN_USER_TEMP_DIR), whatever TMPDIR says (the directory
+// the TinyGPU server's ${TMPDIR}tinygpu.sock lives in for a process of the user's session). 0, or -1 when confstr
+// gives nothing or the path does not fit.
+int tg_real_socket_path(char *out, size_t n);
+// One connect, quietly: the fd (SO_NOSIGPIPE, tg_sockbuf, blocking), or -1 with *err set to why: the connect's errno
+// (ECONNREFUSED: nothing listens, or the listener's queue is full; server.c listens with a backlog of 1, which on
+// Darwin 24 holds exactly one connection waiting, and a waiting connection whose peer closed still holds it until
+// accepted: measured), EPERM when path is the real server's socket and allow_real is 0, ENAMETOOLONG for a path that
+// does not fit. Nothing is printed: the caller retries and reports.
+int tg_connect_try(const char *path, int allow_real, int *err);
 // Bind and listen on a fresh unix socket (a stale socket file is unlinked first), refusing the real server's path.
 int tg_listen(const char *path, int backlog);
 // Ask for TG_SOCKBUF both ways, as the real client and server do; the kernel may refuse (kern.ipc.maxsockbuf).

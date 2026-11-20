@@ -74,6 +74,40 @@ int tg_real_card_ok(int card) {
   return card && e && !strcmp(e, "1");
 }
 
+int tg_real_bmclear_ok(void) {
+  const char *e = getenv(TG_REAL_BMCLEAR_ENV);
+  return e && !strcmp(e, "1");
+}
+
+int tg_real_socket_path(char *out, size_t n) {
+  char d[PATH_MAX] = "";
+#ifdef _CS_DARWIN_USER_TEMP_DIR
+  if (!confstr(_CS_DARWIN_USER_TEMP_DIR, d, sizeof(d))) d[0] = 0;
+#endif
+  if (!d[0] || strlen(d) >= sizeof(d) - 1) return -1;
+  real_name(d, out, n);
+  return out[0] && strlen(out) + 1 < n ? 0 : -1;
+}
+
+int tg_connect_try(const char *path, int allow_real, int *err) {
+  struct sockaddr_un addr;
+  *err = 0;
+  if (!allow_real && tg_is_real_socket(path)) { *err = EPERM; return -1; }
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  if (strlen(path) >= sizeof(addr.sun_path)) { *err = ENAMETOOLONG; return -1; }
+  memcpy(addr.sun_path, path, strlen(path) + 1);
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) { *err = errno; return -1; }
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+  int rc;
+  do rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr)); while (rc && errno == EINTR);
+  if (rc) { *err = errno; close(fd); return -1; }
+  tg_sockbuf(fd);
+  return fd;
+}
+
 int tg_connect(const char *path) {
   if (tg_is_real_socket(path)) { fprintf(stderr, "refusing %s: that is the real TinyGPU server's socket\n", path); return -1; }
   return tg_connect_unguarded(path);
