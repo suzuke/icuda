@@ -181,3 +181,25 @@ The port is merged with these left to modules C and D (they do not weaken the tr
 - Low, copy.c:321/331: a gpu lost during the CE bring-up self-check wait falls back to the graphics queue and the exec open returns 0 on a lost gpu (contradicts the comment at copy.c:284). Safe today because raw_stage refuses on a lost gpu (submit.c:325); make the wait's health check poison.
 - Low, err.c sole-session count: open paths that fail after icd_dev_init without icd_close (pci_tinygpu.c:308 and :313, pci_null.c:130) leave the count raised, so later lone sessions lose their cause for the life of the process (never a wrong cause). Call icd_close, or undo the count, on those paths.
 - Card-only: a GP_PUT that already landed in USERD stays advanced after a failed submit; whether the engine fetches it without a doorbell needs the card.
+
+### Module C (branch feat/module-c)
+
+Every module C item above is done; the per-finding record, with each red-to-green test, is the "Status after the module
+C work" section of docs/audit/C-bringup.md. In short: the refused-read items (wait_reg, wait_gfw_ampere, reset_cold's
+WPR2, C-M7/L18) use `tinynv_rd32_chk`; the config statuses at dev.c:138, the capability walk and gsp.c's start-up wait
+fail on a refused read (`tinynv_dev_link` stays report-only); pt.c:352 and gsp.c:1850 have tests (test_mm_bounds
+invalidate_refused, test_gspq restore_fails). Every `AUDIT C-` marker in module C's files is gone; the one left is in
+tinynv.c (module D's file, C-H2) and needs the call below.
+
+For module D (outside module C's files, listed rather than edited):
+- `gpu.c` open: when `tinynv_mm_init` (or anything after `tinynv_dev_early_init`) fails, call
+  `tinynv_dev_open_failed(&g->dev)` and free what `mm_init` took; `tinynv.c`'s failed open (the C-H2 marker) likewise.
+  The rule (C-H2): the driver never clears bus mastering; a failed open after it was asked for ends the session, and the
+  owner (icudad) clears it on the disconnect.
+- `exec.c:804` prints `err_len`, which is now the payload length a consumer may read (gsp.h), not the record length.
+- `tinynv.c:737` passes `n + slack` unchecked; the allocators now refuse anything past 2^44 (C-M1), so a wrapped sum is
+  refused there, but the sum itself should be checked where it is made.
+- L10: the boot retry in `gpu.c` should return boot images' video memory once no falcon holds it.
+
+Test counts added by module C: test_gspq 71 checks (+ seq 16), test_image_bounds 11 cases, test_parsers 12 checks,
+test_mm_bounds 15 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 8 libFuzzer targets (libicuda/test/fuzz).

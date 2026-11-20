@@ -1275,9 +1275,9 @@ static int promote(tinynv_gpu_t *g, uint32_t client, uint32_t object, tinynv_vma
 //
 // Module C (audit H4), investigated offline and NOT settled without the card. What the code and data rule in and out:
 //   - the boot-memory allocator hands out no virtual addresses at all, so the comment's culprit cannot be it;
-//   - 0x1020011000 is 0x11000 past the end of the 512 MB range init_root reserves at the bottom of the address space
-//     (0x1000000000 + 512 MB; that range is described to GSP-RM with COPY_SERVER_RESERVED_PDES), i.e. 17 pages into
-//     the first addresses the general allocator hands out after it;
+//   - if the 512 MB reserve tinynv_gsp_init_objects makes (described to GSP-RM with COPY_SERVER_RESERVED_PDES) was the
+//     first range handed out - its 512 MB alignment and a free 0x1020011000 point that way, unmeasured - then
+//     0x1020011000 is 17 pages past its end, among the first addresses the general allocator hands out after it;
 //   - candidate a (a table page left unzeroed, M4) is ruled out by layout: every table page is in the page-table
 //     reservation, which lies inside the window and was always zeroed; M4 now refuses rather than skips anyway;
 //   - candidate b (entries a freed mapping left behind, L11) needs a release path that skips the unmap; none exists

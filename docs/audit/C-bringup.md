@@ -607,7 +607,7 @@ One row per finding: what was done, and the test that was red before the fix and
 | M4 | **fixed**: zeroing is a contract: `zero_vram` refuses a range past the window (or a failed calloc, or a lost transport) and `palloc` then gives the memory back and refuses; `alloc_boot_mem`'s VRAM path gives its allocation back on every refusal; `alloc_buffer` honours `zero` for host memory (memset of the host mapping, no device operation) and refuses it for video memory (no caller asks; zeroing past the window needs a copy engine). **Deferred:** zeroing through a CE or a sysmem bounce for memory past the window: nothing needs it today, and the refusal makes the gap loud | test_mm_bounds palloc_zero_past_window, boot_mem_past_window, buffer_zero_host (red); boot_mem_control | |
 | L11 | fixed: `alloc_buffer`'s host path frees the DMA buffer (and the address range) when the range or the range list is refused | test_mm_bounds buffer_host_va_refused (red) | |
 | L17 | fixed: faithful mode's per-page `bar_info` passes the base in the base slot | by reading (faithful mode with a non-zero BAR1 base is not in a stub) | |
-| H4 | **deferred, needs the card; pad kept; collisions now logged and classified.** Offline: (a) unzeroed tables ruled out by layout (the table reservation is inside the always-zeroed window; M4 now refuses anyway); (b) stale entries of a freed mapping need a release path that skips the unmap, none exists; (c) a corrupted PDE does not fit an on-demand repro, and M3 now refuses one; (d) GSP-RM writing into the externally owned space rooted at our table fits and only the card can show it; (e) new: the recorded message predates the detailed collision report, and the false "already mapped" that the per-entry walk later fixed gives the same symptom (not datable from this tree). The collision VA, 0x1020011000, is 0x11000 past the 512 MB range reserved for GSP-RM's server PDEs. `map_range` now logs "AUDIT C-H4 collision" with the class (ledger live / freed / never ours; target inside our range, the firmware's carveout, or host memory) and counts `mm.h4_collisions`. Next step on the card: shrink `TINYNV_NOTIFIER_BYTES` to a page and read the class | test_mm_bounds h4_stale_ours (class b), h4_foreign_writer (class c/d, carveout target) | one run with the pad shrunk |
+| H4 | **deferred, needs the card; pad kept; collisions now logged and classified.** Offline: (a) unzeroed tables ruled out by layout (the table reservation is inside the always-zeroed window; M4 now refuses anyway); (b) stale entries of a freed mapping need a release path that skips the unmap, none exists; (c) a corrupted PDE does not fit an on-demand repro, and M3 now refuses one; (d) GSP-RM writing into the externally owned space rooted at our table fits and only the card can show it; (e) new: the recorded message predates the detailed collision report, and the false "already mapped" that the per-entry walk later fixed gives the same symptom (not datable from this tree). The collision VA, 0x1020011000, is 0x11000 past the end of the 512 MB range reserved for GSP-RM's server PDEs if that reserve was the first range handed out (its 512 MB alignment, and the fact that the general allocator handed 0x1020011000 out as free, point that way; not measured). `map_range` now logs "AUDIT C-H4 collision" with the class (ledger live / freed / never ours; target inside our range, the firmware's carveout, or host memory) and counts `mm.h4_collisions`. Next step on the card: shrink `TINYNV_NOTIFIER_BYTES` to a page and read the class | test_mm_bounds h4_stale_ours (class b), h4_foreign_writer (class c/d, carveout target) | one run with the pad shrunk |
 | M3 | **fixed**: `level_down` refuses a child table address outside the page-table reservation (or, on a large-BAR card, outside the managed and boot regions), by name; an unmap that hits it wedges the memory manager as any failed teardown does. Refused rather than latched: the danger is the write through the entry, and the refusal prevents it. **Deferred:** the host-side shadow tree (no read-back at all), a larger change to pt.c's ownership model that belongs with H4's resolution | test_mm_bounds m3_corrupt_pde (red: the unmap wrote 8 bytes into another allocation) | |
 | M9 | **fixed**: `rpc_call` refuses a reply shorter than the request wherever it reads from it (output parameters, or the echoed header of an alloc or control, whose status is read); RM's status is fatal for the core objects (root, device, subdevice, vaspace, channel group, context share, GPFIFO, compute and copy classes) and for the controls whose output is used (device info table, KGR context buffers and info, promote, server-reserved PDEs, free heap). Others stay reported, not enforced; GET_WORK_SUBMIT_TOKEN's known 0x40 is in neither list. **Card check:** that no boot-path call in those lists returns a non-zero status on a working boot (none of the recorded boots in this tree carries RPC replies) | test_gspq m9_short_reply, m9_control_status, m9_root_status (red), m9_control_ok | a boot with the lists enforced |
 | open: tests for port fixes | pt.c:352 (the invalidate's acknowledgement on a latched session) and gsp.c:1850 (the restore after INIT_DONE propagates) now have tests; red shown by removing the fix in a scratch build (mutation), since the port fixed both before this branch | test_mm_bounds invalidate_refused (mutated: waited 1.00 s), test_gspq restore_fails (mutated: rc 0) | |
@@ -619,6 +619,51 @@ One row per finding: what was done, and the test that was red before the fix and
 | L3 | **deferred, needs the card**: decoding the FSP's NVDM reply needs its format checked against a real answer; no recording in this tree has one | | an FSP reply |
 | L15 | **deferred**: each poll iteration is a transport round trip, which paces the loop on the RPC backend; a sleep would change the replays' timing for no measured gain. Revisit with a mapped backend | | |
 | L7 | fixed with H1: free space against GSP-RM's read pointer, a 10 s bounded wait that a lost session ends, a record larger than the ring refused | test_gspq send_full, send_bad_peer | |
+
+### Fuzzing (plan F1-F6, F9, F10)
+
+`make fuzz-c [FUZZ_SECONDS=N]` (libicuda/test/fuzz/run.sh): libFuzzer from Homebrew LLVM when it links
+(`-fsanitize=fuzzer,address,undefined -Wl,-ld_classic`; probed, nothing installed), every target in parallel from synthetic
+seeds (seeds.c; no NVIDIA ROM or firmware in the tree). Without libFuzzer the same harnesses run their seeds and a
+deterministic 100,000-input mutation loop (driver.c) under ASan/UBSan. F7 (cubin.c) is module D's; F8 is folded into F9
+(the allocator sequence drives the page tables).
+
+| Target | What it holds | Found and fixed |
+|---|---|---|
+| F1 fuzz_fwsec | `tinynv_vbios_fwsec_parse` on ROM bytes (fuse and FRTS offset from the tail): IMEM + DMEM inside the image, patches inside it | a ROM-sized malloc from StoredSize (4 GB), now bounded by the ROM first |
+| F2 fuzz_elf | `tinynv_elf_section`: a found section lies inside the blob | none after M8 |
+| F3 fuzz_booter | `tinynv_flcn_booter_parse`: payload, code and data inside the file | none after L2 |
+| F4 fuzz_bl | `tinynv_gsp_bl_parse`: payload inside the file and its bound | none |
+| F5 fuzz_gspq | the queue core over a snapshot, with a racing writer: no access outside the span, element counts, pointer advance and write-out, free space on send, checksum of a built record | none after H1 |
+| F6 fuzz_seq | the register sequencer on a fake device with a virtual clock: BAR0 bounds, alignment, budget | none after M6 |
+| F9 fuzz_pt | allocate/free sequences on a fake card: coverage, no overlap, both ends mapped, freed ranges unmapped, sizes near 2^64 refused | M1 (the seed itself); a timeout that was state carried across inputs (the harness now starts each input from a fresh manager) |
+| F10 fuzz_sha | sha256.c against CommonCrypto | none |
+
+Input counts for the final 5-minute campaign are in the commit that records it.
+
+### Headers imported with the port, reviewed for module C's use
+
+- **nv_regs.h**: every macro bring-up uses (193 values and fields) was compared mechanically with the published hardware
+  headers in the pinned tree (`src/common/inc/swref/published`). 170 match as written. The other 23 match after
+  evaluation: expressions against their value (`(35-3):8` is `32:8`; COMPTAGLINE `(20+35):36` is the Ampere width),
+  zero padding, or an offset folded onto its engine base (falcon2 and RISC-V registers at falcon + 0x1000, as
+  `NV_FALCON2_GSP_BASE` 0x111000 says; FBIF at + 0x600; the virtual-function registers at 0xB80000, as
+  `NV_VIRTUAL_FUNCTION_FULL_PHYS_OFFSET` says). 11 field names are the driver's own spelling and have no vendor
+  counterpart under that name. No wrong value was found.
+- **nv_structs.h**: the layouts that card-written memory and GSP replies are read through match NVIDIA 570.86.16:
+  `msgqTxHeader` (32 bytes; writePtr 16, rxHdrOff 24, entryOff 28), `GSP_MSG_QUEUE_ELEMENT` (48; checkSum 32, seqNum
+  36, elemCount 40), `rpc_message_header_v` (32; length 8, function 12, rpc_result 16), `rpc_gsp_rm_alloc_v03_00`
+  (32; status 16), `rpc_gsp_rm_control_v03_00` (24; status 12). The module's own `vbios_structs.h` (FWSEC v3 44
+  bytes, static-asserted; BIT header 12; ucode table header and entry 6; app interface 4 and 8; DMEM mapper v3 64;
+  nvfw bin header 24, HS header v2 36, load header v2 20) matches too. Two layouts are wider than the vendor's,
+  harmlessly: the BIT token reads a 32-bit DataPtr where the vendor's is 16 bits (vbios.c masks it to 16, and the
+  stride is the header's TokenSize), and the booter's load-header app entry is 16 bytes where nouveau's is 8 (only
+  the first entry's offset and size are read, both checked by L2).
+- **arch_compat.h**: correct for the three architectures it names. One gap, low and recorded here: BOOT_42
+  architecture 0x17 is all of GA10x, so a GA100 (compute 8.0) would be reported as 8.6, and dev.c would name it GA100
+  and send it to the ga102 firmware directory. The signed images would be refused at boot, so the failure is a
+  confusing boot error, not a wrong instruction set reaching the card. Fix when a GA100 path exists (key on the
+  implementation field).
 
 ## Assumptions (for checking)
 
