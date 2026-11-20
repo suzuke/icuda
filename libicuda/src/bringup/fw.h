@@ -28,6 +28,9 @@ void tinynv_fw_set_root(const char *dir);
 
 // Load <root>/nvidia/<chip_dir>/gsp/<name> and refuse it unless it hashes to sha256_hex. A firmware image is code the
 // GPU's secure boot will execute, so "the file was there" is not good enough: the version is pinned by content.
+// The SHA-256 is mandatory (audit L14): a load with no pinned hash is refused. Files over TINYNV_FW_FILE_MAX are refused
+// before they are read.
+#define TINYNV_FW_FILE_MAX (256ull << 20)
 int tinynv_fw_load(const char *chip_dir, const char *name, const char *sha256_hex, tinynv_blob_t *out);
 void tinynv_fw_free(tinynv_blob_t *b);
 

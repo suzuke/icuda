@@ -178,11 +178,16 @@ int main(int argc, char **argv) {
   // Which image to probe for depends on how the chip boots, not on the driver's preferences: the chain-of-trust path
   // needs the FMC the FSP verifies, and the vbios path needs booter_load, which SEC2 runs to unpack GSP-RM. Probing for
   // the FMC on an Ampere card reported "firmware is missing" about a tree that had everything that card needs.
-  tinynv_blob_t probe;
+  // module C (audit L14): tinynv_fw_load now refuses a load with no pinned hash, so presence is a plain open of the path
+  // it would read
   const char *first_image = g.dev.fmc_boot ? "fmc-" TINYNV_FW_VER ".bin" : "booter_load-" TINYNV_FW_VER ".bin";
-  int have_fw = !rc && !tinynv_fw_load(g.dev.fw_name, first_image, NULL, &probe);
+  char probe_path[1024];
+  snprintf(probe_path, sizeof probe_path, "%s/nvidia/%s/gsp/%s", tinynv_fw_root(), g.dev.fw_name, first_image);
+  FILE *probe = !rc && *tinynv_fw_root() ? fopen(probe_path, "rb") : NULL;
+  int have_fw = probe != NULL;
+  if (probe) fclose(probe);
   int allow_no_fw = getenv("TINYNV_ALLOW_NO_FIRMWARE") != NULL;
-  if (have_fw) tinynv_fw_free(&probe);
+  if (have_fw) {}
   else if (!rc) {
     printf("no firmware under %s: %s\n", *tinynv_fw_root() ? tinynv_fw_root() : "(nowhere configured)", tinynv_last_error());
     printf("  this run stops after bring-up and covers 12 of the operations the firmware boot needs.\n");

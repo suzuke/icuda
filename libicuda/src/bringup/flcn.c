@@ -73,10 +73,12 @@ static int flcn_dma(tinynv_dev_t *d, uint64_t base, uint32_t cmd, uint32_t dest,
   if (flcn_dma_free(d, base)) return -1;
   tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFBASE, (uint32_t)(src >> 8));
   tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFBASE1, (uint32_t)((src >> 8) >> 32) & 0x1ff);
-  for (uint32_t done = 0; done < size; done += 256) {
+  // audit M5: u64, so a size past 0xffffff00 cannot wrap the counter and loop forever (the sizes are bounded by the
+  // parsers too)
+  for (uint64_t done = 0; done < size; done += 256) {
     if (flcn_dma_free(d, base)) return -1;
-    tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFMOFFS, dest + done);
-    tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFFBOFFS, mem_off + done);
+    tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFMOFFS, (uint32_t)(dest + done));
+    tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFFBOFFS, (uint32_t)(mem_off + done));
     tinynv_wr32(d, base + NV_PFALCON_FALCON_DMATRFCMD, cmd);
   }
   return tinynv_wait_reg(d, base + NV_PFALCON_FALCON_DMATRFCMD, FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE),
@@ -244,6 +246,12 @@ int tinynv_flcn_booter_parse(const uint8_t *b, size_t n, const char *which, tiny
   memcpy(image, b + bh.data_offset, bh.data_size);
   memcpy(image + patch_loc, b + sig_off, sig_len);
 
+  // audit L2: the code and data the falcon is told to load are inside the payload
+  if ((uint64_t)app.offset + app.size > bh.data_size || (uint64_t)lh.os_data_offset + lh.os_data_size > bh.data_size) {
+    free(image);
+    return tinynv_fail("%s's code (%#x+%#x) or data (%#x+%#x) is outside its %#x byte payload", which, app.offset, app.size,
+                       lh.os_data_offset, lh.os_data_size, bh.data_size);
+  }
   out->code_off = app.offset;
   out->code_sz = app.size;
   out->data_off = lh.os_data_offset;
@@ -254,8 +262,8 @@ int tinynv_flcn_booter_parse(const uint8_t *b, size_t n, const char *which, tiny
 }
 
 static int flcn_prep_booter(tinynv_gpu_t *g, const char *which, const char *sha_ga102, tinynv_booter_t *out) {
-  uint8_t *image;
-  size_t len;
+  uint8_t *image = NULL;   // C-SA1: initialised, so no path hands an indeterminate pointer on
+  size_t len = 0;
   if (flcn_parse_booter(g, which, sha_ga102, out, &image, &len)) return -1;
   // video memory: SEC2's dma engine fetches this and is given a physical address
   int rc = tinynv_alloc_boot_mem(&g->mm, len, image, 0, &out->image);

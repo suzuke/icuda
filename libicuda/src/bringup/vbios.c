@@ -38,7 +38,10 @@
 
 // read a packed structure out of the rom buffer, refusing anything that would run off the end
 static int rom_get(const uint8_t *rom, size_t rom_len, size_t off, void *dst, size_t n, const char *what) {
-  if (off > rom_len || n > rom_len - off) return tinynv_fail("the vbios %s is at %#zx+%#zx, past the %#x byte rom", what, off, n, (unsigned)rom_len);
+  if (off > rom_len || n > rom_len - off) {
+    tinynv_fail("the vbios %s is at %#zx+%#zx, past the %#zx byte rom", what, off, n, rom_len);
+    return -1;
+  }
   memcpy(dst, rom + off, n);
   return 0;
 }
@@ -73,29 +76,29 @@ static int find_expansion_rom(const uint8_t *rom, size_t rom_len, size_t *out) {
 
 // Find the production FWSEC entry through the BIT table and its falcon ucode table, and return where its descriptor is.
 static int find_fwsec_desc(const uint8_t *rom, size_t rom_len, size_t exp_off, size_t *desc_off, size_t *desc_size) {
-  tinynv_bit_header_t bit;
+  tinynv_bit_header_t bit = {0};   // zeroed so the analyzer can see every path initialises it (C-SA7)
   if (rom_get(rom, rom_len, BIT_HEADER_OFFSET, &bit, sizeof bit, "bit header")) return -1;
   if (bit.Signature != BIT_SIGNATURE)
     return tinynv_fail("the bit table at %#x has signature %#x, not %#x: this is not a vbios this driver can read",
                        BIT_HEADER_OFFSET, bit.Signature, BIT_SIGNATURE);
 
   for (unsigned i = 0; i < bit.TokenEntries; i++) {
-    tinynv_bit_token_t tok;
+    tinynv_bit_token_t tok = {0};
     if (rom_get(rom, rom_len, BIT_HEADER_OFFSET + bit.HeaderSize + (size_t)i * bit.TokenSize, &tok, sizeof tok, "bit token")) return -1;
     if (tok.TokenId != TINYNV_BIT_TOKEN_FALCON_DATA || tok.DataVersion != 2 || tok.DataSize < TINYNV_BIT_DATA_FALCON_DATA_V2_SIZE_4) continue;
 
-    tinynv_bit_falcon_data_t fd;
+    tinynv_bit_falcon_data_t fd = {0};
     if (rom_get(rom, rom_len, tok.DataPtr & 0xffff, &fd, sizeof fd, "falcon data token")) return -1;
     size_t table = exp_off + fd.FalconUcodeTablePtr;
 
-    tinynv_falcon_ucode_table_hdr_t hdr;
+    tinynv_falcon_ucode_table_hdr_t hdr = {0};
     if (rom_get(rom, rom_len, table, &hdr, sizeof hdr, "falcon ucode table header")) return -1;
     for (unsigned j = 0; j < hdr.EntryCount; j++) {
-      tinynv_falcon_ucode_table_entry_t ent;
+      tinynv_falcon_ucode_table_entry_t ent = {0};
       if (rom_get(rom, rom_len, table + hdr.HeaderSize + (size_t)j * hdr.EntrySize, &ent, sizeof ent, "falcon ucode table entry")) return -1;
       if (ent.ApplicationID != TINYNV_FALCON_UCODE_ENTRY_APPID_FWSEC_PROD) continue;
 
-      tinynv_falcon_ucode_desc_hdr_t dh;
+      tinynv_falcon_ucode_desc_hdr_t dh = {0};
       if (rom_get(rom, rom_len, exp_off + ent.DescPtr, &dh, sizeof dh, "falcon ucode descriptor header")) return -1;
       *desc_off = exp_off + ent.DescPtr;
       *desc_size = dh.vDesc >> 16; // the descriptor's own length, signature block included
@@ -129,7 +132,7 @@ static int fwsec_patch(uint8_t *image, size_t image_len, const tinynv_falcon_uco
 
   // Where the image keeps its interface table, and in it, the entry that says where its command buffer is. Everything
   // is relative to the end of the code segment, because that is where the data segment starts.
-  size_t app_hdr_off = desc->IMEMLoadSize + desc->InterfaceOffset;
+  size_t app_hdr_off = (size_t)desc->IMEMLoadSize + desc->InterfaceOffset;   // audit L1: widened before the sum
   tinynv_falcon_app_if_hdr_t app;
   if (app_hdr_off > image_len || sizeof app > image_len - app_hdr_off) return tinynv_fail("the fwsec interface table is outside its own image");
   memcpy(&app, image + app_hdr_off, sizeof app);
@@ -146,18 +149,18 @@ static int fwsec_patch(uint8_t *image, size_t image_len, const tinynv_falcon_uco
   if (!found_mapper) return tinynv_fail("the fwsec image declares no dmem mapper, so there is nowhere to put the command");
 
   tinynv_falcon_dmem_mapper_t mapper;
-  size_t mapper_off = desc->IMEMLoadSize + dmem_offset;
+  size_t mapper_off = (size_t)desc->IMEMLoadSize + dmem_offset;
   if (mapper_off > image_len || sizeof mapper > image_len - mapper_off) return tinynv_fail("the fwsec dmem mapper is outside its own image");
   memcpy(&mapper, image + mapper_off, sizeof mapper);
   mapper.init_cmd = cmd_id;
   memcpy(image + mapper_off, &mapper, sizeof mapper);
 
-  size_t cmd_off = desc->IMEMLoadSize + mapper.cmd_in_buffer_offset;
+  size_t cmd_off = (size_t)desc->IMEMLoadSize + mapper.cmd_in_buffer_offset;
   size_t cmd_len = cmd_id == FWSEC_FRTS_CMD ? sizeof cmd : sizeof cmd.readVbiosDesc;
   if (cmd_off > image_len || cmd_len > image_len - cmd_off) return tinynv_fail("the fwsec command buffer is outside its own image");
   memcpy(image + cmd_off, &cmd, cmd_len);
 
-  size_t pkc_off = desc->IMEMLoadSize + desc->PKCDataOffset;
+  size_t pkc_off = (size_t)desc->IMEMLoadSize + desc->PKCDataOffset;
   if (pkc_off > image_len || FWSEC_SIG_BYTES > image_len - pkc_off) return tinynv_fail("the fwsec signature slot is outside its own image");
   memcpy(image + pkc_off, sig, FWSEC_SIG_BYTES);
   return 0;
@@ -196,7 +199,15 @@ int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_o
           fuse, version, index, out->desc.SignatureCount);
   const uint8_t *sig = rom + sig_off + selected;
 
-  size_t image_len = (out->desc.StoredSize + 0xff) & ~(size_t)0xff;
+  size_t image_len = ((size_t)out->desc.StoredSize + 0xff) & ~(size_t)0xff;
+  // audit M5: the falcon loads IMEMLoadSize bytes of code from the image's start and DMEMLoadSize bytes of data right
+  // after it, so both must be inside the image (NVIDIA's s_vbiosNewFwsecUcodeDescV3: imem <= size, data offset < size,
+  // data end <= size). The DMA loop would otherwise fetch whatever VRAM follows, and before it was u64 it never ended.
+  if (out->desc.IMEMLoadSize >= image_len || out->desc.DMEMLoadSize > image_len - out->desc.IMEMLoadSize) {
+    tinynv_fail("the fwsec descriptor loads %#x bytes of code and %#x of data from a %#zx byte image",
+                out->desc.IMEMLoadSize, out->desc.DMEMLoadSize, image_len);
+    goto done;
+  }
   if (!(image = malloc(image_len ? image_len : 1))) { tinynv_fail("no memory for the fwsec image"); goto done; }
   if (rom_get(rom, rom_len, desc_off + desc_size, image, image_len, "fwsec image")) goto done;
 
