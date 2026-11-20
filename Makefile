@@ -29,7 +29,17 @@ LIB_SRC := $(ICD) $(CONN) $(COMMON) $(DRV_G) $(DRV_C) $(DRV_D)
 LIB_OBJ := $(patsubst %.c,$(B)/obj/%.o,$(LIB_SRC))
 $(B)/obj/%.o: %.c $(DRV_H) $(CONN_H) $(COMMON_H)
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(DRV_INC) -c $< -o $@
+	$(CC) $(CFLAGS) $(DRV_INC) $(OBJ_DEFS) -c $< -o $@
+# tinynv_build_id(): the commit this libicuda came from, "-dirty" with uncommitted changes (macuda baked it in the same
+# way; the shim logs it at init, so a run's log says which code ran). The stamp is rewritten only when the id changes,
+# so a plain `make` stays a no-op.
+ICUDA_BUILD_ID := $(shell git describe --always --dirty --abbrev=12 2>/dev/null || echo nogit)
+$(B)/build-id.stamp: FORCE
+	@mkdir -p $(@D); echo '$(ICUDA_BUILD_ID)' | cmp -s - $@ || echo '$(ICUDA_BUILD_ID)' > $@
+$(B)/obj/libicuda/src/drv/build_id.o: $(B)/build-id.stamp
+$(B)/obj/libicuda/src/drv/build_id.o: OBJ_DEFS = -DTINYNV_BUILD_ID='"icuda $(ICUDA_BUILD_ID)"'
+FORCE:
+.PHONY: FORCE
 # built into a temporary name and moved over, so an archive never keeps a member whose source was removed
 $(B)/libicuda.a: $(LIB_OBJ)
 	ar rcs $@.tmp $^ && mv $@.tmp $@

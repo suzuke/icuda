@@ -5,7 +5,10 @@
 //   null_stream  a NULL stream is the null device's host path, and refused by name on a card, with nothing written
 //   lost         tinynv_device_lost: NONE on the null device and on a healthy session, TRANSPORT on a latched one
 //   sm_fits      tinynv_sm_fits is the arch_compat rule; tinynv_module_kernel_count/_name list what get_kernel finds
-//   usage: test_shim_api <vecadd cubin> [case ...]      (no case: all four)
+//   boot_gate    a boot on that session gets past the crash handler's install and fails at the card's first refused
+//                op instead (the install returns how many handlers it set; the boot took any count above 0 for an
+//                error, so no card could ever be opened: found by the first model's offline run against mock_tg)
+//   usage: test_shim_api <vecadd cubin> [case ...]      (no case: all five; boot_gate last, the boot touches g_dev)
 #include "tinynv.h"
 #include "tinynv_internal.h"
 #include "arch_compat.h"
@@ -139,12 +142,23 @@ static void sm_fits(void) {
   tinynv_module_unload(m);
 }
 
+static void boot_gate(void) {
+  attach_card(0);
+  tinynv_devptr_t p = 0;
+  tinynv_status_t st = tinynv_malloc(dev, 4096, &p);
+  const char *e = tinynv_last_error();
+  CHECK(st != TINYNV_OK, "a boot on a session that refuses every op does not succeed");
+  CHECK(!strstr(e, "crash handler"), "the boot got past the crash handler's install (%s)", e);
+  CHECK(nops > 0, "the boot reached the card's ops (%d)", nops);
+  tinynv_test_attach(NULL);
+}
+
 int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: %s <vecadd cubin> [ptr_kind|null_stream|lost|sm_fits ...]\n", argv[0]); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: %s <vecadd cubin> [ptr_kind|null_stream|lost|sm_fits|boot_gate ...]\n", argv[0]); return 2; }
   cubin_path = argv[1];
   if (tinynv_init() != TINYNV_OK || tinynv_device_get(&dev, 0) != TINYNV_OK) { printf("init: %s\n", tinynv_last_error()); return 1; }
   static const struct { const char *name; void (*fn)(void); } cases[] = {
-    {"ptr_kind", ptr_kind}, {"null_stream", null_stream}, {"lost", lost}, {"sm_fits", sm_fits}};
+    {"ptr_kind", ptr_kind}, {"null_stream", null_stream}, {"lost", lost}, {"sm_fits", sm_fits}, {"boot_gate", boot_gate}};
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
     int want = argc == 2;
     for (int a = 2; a < argc; a++) want |= !strcmp(argv[a], cases[i].name);

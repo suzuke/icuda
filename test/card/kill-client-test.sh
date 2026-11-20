@@ -374,5 +374,53 @@ check 'has "$D/w2.out" "THE RUN DIED WITHOUT DONE"' "a dead pid and no DONE: the
 ( eval "$(watch_cmd "$D/w3" 10)" ) > "$D/w3.out" 2>&1
 check 'has "$D/w3.out" "VERDICT: PASS (late)" && ! has "$D/w3.out" "RUN DIED" && ! has "$D/w3.out" "NO RUN PID"' "a pid that appears late, then DONE: DONE is printed"
 
+echo "21: --run-model (the first model): a stand-in for iCuda's llama-simple; PASS only on the card, FAIL on a CPU fallback"
+# fake-llama MODE: with no TINYNV_SOCKET, the CPU reference's lines (exit 0); with one, llama.cpp's device lines for MODE
+# around card_fakeclient (gpu: the card's device and a full offload; cpu: CUDA failed, CPU fallback, still exit 0 with
+# coherent text; nobm: as gpu, bus mastering never turned on). Every case decodes "Paris".
+FL="$D/fake-llama.sh"
+cat > "$FL" <<EOF
+#!/bin/bash
+echo "fake-llama: ICUDA_NULL_DEVICE=\${ICUDA_NULL_DEVICE-unset} TINYNV_FW_DIR=\${TINYNV_FW_DIR-unset}" >&2
+if [ -z "\${TINYNV_SOCKET:-}" ]; then
+  echo "[icudart] no GPU: the driver opened its null device (no TINYNV_SOCKET), which computes nothing; reporting no CUDA device." >&2
+  echo "ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected" >&2
+  echo "The capital of France is Paris. (cpu)"; echo "main: decoded 32 tokens in 0.50 s, speed: 64.00 t/s" >&2; exit 0
+fi
+echo "[icudart] libicuda build icuda fake" >&2
+case \$1 in
+cpu) echo "[icudart] no GPU: tinynv_init failed" >&2; echo "ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected" >&2
+     echo "load_tensors: offloaded 0/25 layers to GPU" >&2; m=finish ;;
+*)   echo "  Device 0: NVIDIA GeForce RTX 3060, compute capability 8.6, VMM: no, VRAM: 12288 MiB" >&2
+     echo "load_tensors: offloaded 25/25 layers to GPU" >&2; m=finish; [ "\$1" = nobm ] && m=finish-nobm ;;
+esac
+"$B/card_fakeclient" "\$m" > /dev/null; rc=\$?
+echo "The capital of France is Paris. (card)"; echo "main: decoded 32 tokens in 0.20 s, speed: 160.00 t/s" >&2; exit \$rc
+EOF
+chmod +x "$FL"
+start_mock rm
+run_script rm KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu ICUDA_NULL_DEVICE=1 -- --owner-present --run-model; rc=$?
+L=$(logdir rm)
+check '[ $rc = 0 ] && has "$D/rm.out" "VERDICT: PASS (first model: 32 tokens decoded on the card through icudad"' "run-model on the card: PASS (rc $rc; $D/rm.out)"
+check 'case "$L" in *-model) true ;; *) false ;; esac && has "$L/cpu-ref.out" "Paris. (cpu)" && has "$D/rm.out" "text (CPU reference): *The capital of France is Paris. (cpu)" && has "$D/rm.out" "text (card): *The capital of France is Paris. (card)"' \
+  "the CPU reference ran first, with no socket, and both texts are in the result ($L)"
+check 'has "$L/client.err" "fake-llama: ICUDA_NULL_DEVICE=unset TINYNV_FW_DIR=.*/cuda-shim/libtinynv/third_party/firmware" && has "$L/client.err" "card_fakeclient: env TINYNV_SOCKET=/tmp/icuda-card\."' \
+  "the client: null mode dropped, firmware named, through icudad's socket"
+check 'has "$D/rm.out" "offload: *offloaded 25/25 layers to GPU; on the card: yes" && has "$D/rm.out" "build: *\[icudart\] libicuda build icuda fake"' "the result names the build, device and offload"
+start_mock rmc
+run_script rmc KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=cpu -- --owner-present --run-model; rc=$?
+check '[ $rc = 1 ] && has "$D/rmc.out" "VERDICT: FAIL (.*CUDA did not initialize (llama.cpp ran on the CPU).*the shim found no GPU.*no card device.*not every layer offloaded"' \
+  "a CPU fallback with exit 0, a bus-master write and coherent text: FAIL, not PASS (rc $rc)"
+check 'has "$D/rmc.out" "teardown of client 2 done" && has "$D/rmc.out" "clear on the stop verified: yes"' "icudad still cleared after it"
+start_mock rmn
+run_script rmn KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=nobm -- --owner-present --run-model; rc=$?
+check '[ $rc = 2 ] && has "$D/rmn.out" "VERDICT: INCONCLUSIVE (stage 1: the client never turned bus mastering on"' "no bus-master write: INCONCLUSIVE (rc $rc)"
+start_mock rmf
+run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu MACUDA="$D/no-macuda" -- --owner-present --run-model; rc=$?
+check '[ $rc = 1 ] && has "$D/rmf.out" "no GSP firmware at $D/no-macuda/cuda-shim/libtinynv/third_party/firmware" && [ "$(conns rmf)" = 0 ]' "no firmware: refused before anything connects (rc $rc)"
+env TMPDIR="$D/rmd/" bash "$SCRIPT" --dry-run --run-model > "$D/rmd.out" 2>&1
+check 'has "$D/rmd.out" "client          $HERE/build/first-model/bin/llama-simple" && has "$D/rmd.out" "-u TINYNV_SOCKET $HERE/build/first-model/bin/llama-simple -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 The.*capital"' \
+  "--dry-run --run-model: iCuda's binary, the model, 32 tokens, the CPU reference"
+
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]

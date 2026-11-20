@@ -329,7 +329,11 @@ static int device_boot(tinynv_device_t d) {
       return tinynv_fail("the exit teardown could not be registered, so the card is not opened: %s", icd_last_error());
     d->teardown_registered = 1;
   }
-  if (icd_crash_install() != ICD_OK)
+  // icd_crash_install returns how many signals carry its handler (icuda_pci.h), not a status: a count above 0 is the
+  // normal case, and 0 is a host that owns every one of them (audit M6 leaves those alone). Only a negative count would
+  // be an error, and it has none today. (The port compared it with ICD_OK, which refused every boot that installed
+  // anything: test_shim_api boot_gate.)
+  if (icd_crash_install() < 0)
     return tinynv_fail("the crash handler could not be installed, so the card is not opened: %s", icd_last_error());
   // audit C-H2: a failed open returns before `booted` hands the card to the teardown, so it is ended here: every step
   // of tinynv_gpu_open that runs after bus mastering went on already calls tinynv_dev_open_failed, and this call is

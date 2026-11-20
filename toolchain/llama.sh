@@ -9,17 +9,20 @@
 #   M16  LLAMA_OPENSSL defaults OFF (macuda: ON, which linked Homebrew's OpenSSL dylibs by absolute path), and
 #        -ffile-prefix-map keeps the build path out of the objects
 #   a failed configure or build exits non-zero (as in macuda), and the log tail is shown
-# Usage: llama.sh --llama <llama.cpp checkout> [--jobs N] [--dry-run]
+# Usage: llama.sh --llama <llama.cpp checkout> [--build <dir>] [--jobs N] [--dry-run]
+#   --build  the CMake build directory (default <llama>/build-null); an absolute path elsewhere leaves the checkout
+#            untouched, so a checkout another project owns can be built from read-only
 #   GGML_NATIVE (default ON), GGML_CPU_ARM_ARCH, LLAMA_OPENSSL (default OFF) as in macuda setup.sh
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
-d="" jobs=""
+d="" jobs="" bdir=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     --dry-run) ICB_DRY=1;;
     --llama) d=${2:?}; shift;;
     --jobs) jobs=${2:?}; shift;;
+    --build) bdir=${2:?}; shift;;
     *) icb_die "unknown argument: $1 (see --help)";;
   esac
   shift
@@ -35,7 +38,8 @@ d=$(cd "$d" && pwd -P)
 icb_check_llama "$d"
 if [ -z "$jobs" ]; then if [ "$ICB_DRY" = 1 ]; then jobs=8; else jobs=$(sysctl -n hw.ncpu); fi; fi
 case "$jobs" in *[!0-9]*|0) icb_die "--jobs must be a positive integer";; esac
-B=$d/build-null
+B=${bdir:-$d/build-null}
+case "$B" in /*) ;; *) icb_die "--build must be an absolute path";; esac
 pm="-ffile-prefix-map=$d=llama.cpp"
 cfg=(cmake -S "$d" -B "$B" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
   -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=ON "-DGGML_NATIVE=${GGML_NATIVE:-ON}"
