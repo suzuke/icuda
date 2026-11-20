@@ -49,7 +49,7 @@ checked with logging stand-ins for each tool on PATH: the log stayed empty.
 | CUDA image (nvcc and headers) | `nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266`; local Id `sha256:eeb4252fbb86de4ecf06e3a8624ea75d2060f5f476e9cd05656dc1de359ae953`; linux/arm64; CUDA 13.0.3 (nvcc V13.0.88) | `toolchain/pins.env` | `lib.sh`: `repo@digest` only, `--pull=never`, `--network=none`, `--user uid:gid`; the image must already be local and its Id must match; unpinned is refused |
 | llama.cpp | `401563f10ec60754e688cd3165c1343cf4be9642`, no local edits | `pins.env` | `icb_check_llama` (L19); `ICUDA_ALLOW_DIRTY=1` builds it, marked `-dirty` |
 | host LLVM | major 23 (23.1.5 measured) | `pins.env` | `icb_llvm` (M14) |
-| shim cubins | sha256 of each blob at macuda 4dfe821, with source sha256 and nvcc arguments | `toolchain/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
+| shim cubins | sha256 of each committed cubin (shim/kernels, shim/cublas), with source sha256 and nvcc arguments; all 8 reproduced | `toolchain/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
 | ggml-cuda sm_86 fatbins | 208 sha256s | `toolchain/ggml-cuda-sm_86.fatbins` | `verify-cubins.sh --fatbins`; 2 rows reproduced, 206 observed only |
 | macOS SDK | not pinned; chosen by a link test | `sdk.sh` | `SDKROOT` is honoured or refused |
 
@@ -90,60 +90,53 @@ With no image present, every script stops and prints that command.
 
 ## Cubin provenance
 
-The shim's kernels, from `toolchain/cubins.manifest`:
+The shim's kernels, committed beside their sources and listed in `toolchain/cubins.manifest`:
 
-| cubin (macuda path) | sha256 | bytes | first model | nvcc (in the pinned image) |
+| cubin | sha256 | bytes | first model | nvcc (in the pinned image) |
 |---|---|---|---|---|
-| libtinycudart/copy1d.sm_86.cubin | c16f5785e70d53be92df58900e216fb60ea3f8bc2344d065570d104322594174 | 6312 | yes | `-cubin -O3 -arch=sm_86` |
-| libtinycudart/copy2d.sm_86.cubin | f8baee6dcf668c444d80371311a1f8432fcc852c66266cf864e93d7771dfdce3 | 10600 | yes | `-cubin -O3 -arch=sm_86` |
-| libtinycudart/keepalive.sm_86.cubin | bd01c9f97cdf1ffaf835c16e9041ee5dc5aba6b7d2a18060d777c3cadf19b72f | 3496 | yes | `-cubin -O3 -gencode arch=compute_86,code=sm_86` |
-| libtinycublas/gemm.sm_86.cubin | e5c3226769450586c4bc542d3d0eaa9f595b03ba34376ddfdda5e35f46d3e03a | 1804448 | yes | `-cubin -O3 -arch=sm_86` |
-| libtinycudart/copy1d.sm_120.cubin | 03a644f4a55d702f0aa2bf969fa0e716fcf89e2d948f42f0bbcddc7e0ede4c58 | 8056 | no | `-cubin -O3 -arch=sm_120` |
-| libtinycudart/copy2d.sm_120.cubin | 5a7bc3c6cd2b3475e0e9e605d8e06a0a7156b769b949224e0798a4d2b10bde50 | 17976 | no | `-cubin -O3 -arch=sm_120` |
-| libtinycudart/keepalive.sm_120.cubin | 4136f2092f12c11766e6cd7ecb4cbbe4019d4ec8d685375d2d0fb90f919ed961 | 5600 | no | `-cubin -O3 -gencode arch=compute_120a,code=sm_120a` |
-| libtinycublas/gemm.sm_120.cubin | f63671d0242711a298f2b472f379843d79c711e21a8d3e9dad76b2e6e1cd977d | 2214704 | no | `-cubin -O3 -arch=sm_120` |
+| shim/kernels/copy1d.sm_86.cubin | c16f5785e70d53be92df58900e216fb60ea3f8bc2344d065570d104322594174 | 6312 | yes | `-cubin -O3 -arch=sm_86` |
+| shim/kernels/copy2d.sm_86.cubin | f8baee6dcf668c444d80371311a1f8432fcc852c66266cf864e93d7771dfdce3 | 10600 | yes | `-cubin -O3 -arch=sm_86` |
+| shim/kernels/keepalive.sm_86.cubin | bd01c9f97cdf1ffaf835c16e9041ee5dc5aba6b7d2a18060d777c3cadf19b72f | 3496 | yes | `-cubin -O3 -gencode arch=compute_86,code=sm_86` |
+| shim/cublas/gemm.sm_86.cubin | 1d23ebba4df2c17b4038d17b8600a3c559c05115564641228db56edf9ff86c94 | 1822752 | yes | `-cubin -O3 -arch=sm_86` |
+| shim/kernels/copy1d.sm_120.cubin | 03a644f4a55d702f0aa2bf969fa0e716fcf89e2d948f42f0bbcddc7e0ede4c58 | 8056 | no | `-cubin -O3 -arch=sm_120` |
+| shim/kernels/copy2d.sm_120.cubin | 5a7bc3c6cd2b3475e0e9e605d8e06a0a7156b769b949224e0798a4d2b10bde50 | 17976 | no | `-cubin -O3 -arch=sm_120` |
+| shim/kernels/keepalive.sm_120.cubin | 4136f2092f12c11766e6cd7ecb4cbbe4019d4ec8d685375d2d0fb90f919ed961 | 5600 | no | `-cubin -O3 -gencode arch=compute_120a,code=sm_120a` |
+| shim/cublas/gemm.sm_120.cubin | de246e2dfde763d2463974a513893d1917615cbf68bc001af69273c28ad2a8da | 2265248 | no | `-cubin -O3 -arch=sm_120` |
 
-The sources are `libtinycudart/{copy1d,copy2d,keepalive}.cu` and `libtinycublas/gemm.cu` at macuda 4dfe821. Their
-sha256s are in the manifest.
+**All 8 are built here and reproduced** (2026-11-20, branch feat/first-model): `toolchain/build-cubins.sh --arch all
+--twice` built each row from its source in this tree, in the pinned image (`--network=none`, `--user`, source mounted
+read-only), twice, and the two builds were byte-identical.
 
-**All 8 are reproduced.** On 2026-11-20, `toolchain/build-cubins.sh --twice` rebuilt each row from its source in the
-pinned image (`--network=none`, `--user`, source mounted read-only). Both builds of each row were identical to each
-other and to the committed blob.
+- `copy1d`, `copy2d`, `keepalive`: the sources are byte-identical to macuda 4dfe821's and so are the cubins (the
+  manifest's earlier hashes, of macuda's git blobs, are unchanged).
+- `gemm`: built from the M7-fixed `gemm.cu`, so it is new. Against macuda's `gemm.<arch>.cubin` the same 34 kernels are
+  present and only the two scalar kernels, `tinyblas_gemm_f32` and `tinyblas_gemm_f32_ptrs`, have different code, on
+  both architectures. M7's host guard in `cublas.c` is removed with this rebuild.
 
-The image Id was `sha256:eeb4252f…` before and after, and no container was left behind.
+`shim/shim.mk` takes the cubins from `shim/kernels` and `shim/cublas` after `verify-cubins.sh --arch all --root .` has
+checked every hash; macuda is no longer read for them (only `test_pick_image` and `test-shim-red` still read it).
 
-The plain names (`copy1d.cubin` and the rest) are symlinks to sm_120 and are not listed. Verify refuses a symlink.
-`keepalive.sm_86` is listed because macuda's `cuda-shim/Makefile:54` embeds it unconditionally.
+**ggml-cuda, sm_86: all 208 TUs rebuilt** (2026-11-20, `build-ggml-cuda.sh --arch sm_86 --jobs 8`, 434 s, 208 of 208
+compiled, archive written; `ICUDA_COMPAT_H=shim/include/icudart_compat.h`, llama.cpp 401563f10 clean, read-only):
 
-**ggml-cuda, sm_86.** There are 208 TUs, one fatbin each, and each holds exactly one sm_86 ELF. Their hashes are those
-of macuda's local, uncommitted build output (`cuda-shim/build/fatbin-sm_86`, 2026-11-18). Status `observed-local`
-means a hash and nothing more: it is not provenance, and verify says so.
-
-Two of them were rebuilt through this pipeline's `tinycc` and came out byte-identical:
-
-- `acc.cu`
-- `template-instances/mmq-instance-q4_0.cu`
-
-nvcc's output is deterministic here, and this two-TU sample is consistent with the observed set having come from
-this image. The other 206 are unconfirmed. The host half of `acc.cu` also
-compiled, with the 35608-byte fatbin embedded and no `/Users` string in the object.
-
-**Rebuilding all 208.** This was not done, to keep CPU load off a shared machine. The plan:
-
-```
-ICUDA_COMPAT_H=<compat header> toolchain/build-ggml-cuda.sh --arch sm_86 --llama <llama.cpp at 401563f10> --jobs 8
-toolchain/verify-cubins.sh --fatbins build/cuda/sm_86/fatbin
-```
-
-On a full match, flip the status column to `reproduced` in a reviewed commit. On a mismatch, the inputs differed: the
-two candidates are `DEFS_EXTRA` (assumed empty in macuda's build) and the tree.
+- `verify-cubins.sh --fatbins build/cuda/sm_86/fatbin`: **202 of 208 byte-identical** to the manifest (macuda's
+  observed-local build); 6 differ, all `template-instances/fattn-tile-instance-*` (dkq72, 96, 112, 256, 512, 576).
+- **Kernel names and counts are the same in all 208**: 10229 kernels (`.text.<name>` PROGBITS sections of each
+  fatbin's ELF), the same name set per TU on both sides. In the 6 that differ, the differences are in one or two
+  `flash_attn_tile` kernels' code and their `.nv.info`, `.symtab` and `.debug_frame`.
+- **nvcc is not deterministic on those 6.** Rebuilding them again with `--only` gave a third set of bytes for four
+  of them; `dkq72-dv72` came out identical to macuda's, and `dkq512`/`dkq576` repeated our first build. So the mismatch
+  is not an input difference (`DEFS_EXTRA`, the tree), and byte identity cannot be the check for these TUs. The
+  manifest's status column is left as it was (`observed-local`, two `reproduced`); the other 200 were not separately
+  marked.
 
 ## How to verify
 
 ```
-toolchain/verify-cubins.sh                                   # files under ../macuda (or ICUDA_MACUDA_DIR): 8 of 8
-toolchain/verify-cubins.sh --git ../macuda                   # blobs at pins.env ICUDA_MACUDA_COMMIT: 8 of 8
+toolchain/verify-cubins.sh                                   # files in this tree: 8 of 8
+toolchain/verify-cubins.sh --git .                           # blobs at HEAD: 8 of 8
 toolchain/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # 208 of 208, status observed-local + reproduced
+toolchain/verify-cubins.sh --fatbins build/cuda/sm_86/fatbin                   # a fresh build: 202 of 208 (nvcc, above)
 toolchain/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
 shellcheck -x -P SCRIPTDIR toolchain/lib.sh toolchain/tinycc toolchain/*.sh toolchain/test/*.sh test/make-clean-test.sh
 make test-toolchain                                      # the three tests below (also part of make test)

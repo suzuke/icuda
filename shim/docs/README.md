@@ -13,7 +13,7 @@ audit `docs/audit/E-F-shim-build.md`. Each source file names its origin and its 
 | `cudart/hostpool.c`, `hostpool.h` | pinned host memory pool | fix (M8, L8) |
 | `cudart/demangle.cpp` | LLVM's demangler, for kernel-name matching | keep |
 | `cublas/cublas.c` | cuBLAS and cuBLASLt | fix (H2, H5, M6, M7 guard, M10, L12, L13) |
-| `cublas/gemm.cu`, `kernels/*.cu` | device code; the cubins are macuda's committed ones, checked against `toolchain/cubins.manifest` | keep (gemm.cu: M7 one-line fix) |
+| `cublas/gemm.cu`, `kernels/*.cu` | device code; the cubins are committed beside them, built in the pinned image and checked against `toolchain/cubins.manifest` | keep (gemm.cu: M7 one-line fix) |
 | `include/icudart_compat.h` | the classic launch ABI declarations for C++ host code | keep |
 | `shim.mk` | build and test rules, included by the top Makefile | fix (M14, M15, M16 partly) |
 
@@ -52,7 +52,7 @@ unless noted.
 | M4 launch attributes | fixed | `m4_*` |
 | M5 capture per stream, modes, recorded copies, node introspection, recording ended | fixed (introspection returns the real nodes rather than NotSupported) | `m5_*`, `link_smoke` |
 | M6 TF32 only on request | fixed | `m6_*`, `batched_capture` |
-| M7 scalar GEMM `int` index | **partly**: `gemm.cu` fixed; until the cubins are rebuilt from it, a scalar-kernel GEMM with an operand past `INT_MAX` elements is refused with `NOT_SUPPORTED` on the host. The cubin rebuild is module F's (M15: container build, manifest hashes) | `m7_scalar_guard` |
+| M7 scalar GEMM `int` index | fixed: `gemm.cu` and the cubins rebuilt from it (`toolchain/cubins.manifest`; only `tinyblas_gemm_f32` and `tinyblas_gemm_f32_ptrs` changed code); the host guard is removed. The device side has no offline test | `m7_scalar_large` (GREEN: the GEMM now reaches the scalar kernel) |
 | M8 host pool size overflow | fixed | `m8_hostpool`, `link_smoke` |
 | M9 NULL and pre-init dereferences | fixed | `m9_*` |
 | M10 lazy globals in cuBLAS | fixed | `m10_cublas_threads`, `threads` |
@@ -60,7 +60,7 @@ unless noted.
 | M12 capabilities not provided report 0 | fixed | `m12_attrs` |
 | M13 `tinycc` temp files | **deferred**: module F; `tinycc` is not imported | - |
 | M14 unpinned host LLVM | **deferred**: module F; `shim.mk` takes LLVM from one place (`ICUDA_LLVM_PREFIX`) and names it when missing | - |
-| M15 committed cubins without in-tree rebuild | **deferred**: module F; `shim.mk` embeds cubins only after `toolchain/verify-cubins.sh` checks their hashes | - |
+| M15 committed cubins without in-tree rebuild | fixed: committed in this tree beside their sources, every row `reproduced` by `toolchain/build-cubins.sh --twice`; `shim.mk` embeds them only after `toolchain/verify-cubins.sh` checks their hashes | `make test-toolchain` |
 | M16 not relocatable, home path in the release | **deferred**: module F; the shim objects are built with `-ffile-prefix-map` | - |
 | M17 `setup.sh cuda` false success | **deferred**: module F; `setup.sh` is not part of the shim | - |
 | M18 `install.sh` unverified unzip | **deferred**: module F | - |

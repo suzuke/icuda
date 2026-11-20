@@ -9,7 +9,7 @@
 # Inputs from outside this tree, each named when missing:
 #   CUDA_INC            the CUDA 13 headers: build/cuda/cuda-13/include (toolchain/fetch-cuda-headers.sh), else macuda's
 #   ICUDA_LLVM_PREFIX   Homebrew LLVM (LLVM's demangler: headers and libLLVMDemangle.a); default `brew --prefix llvm`
-#   MACUDA              macuda at pins.env ICUDA_MACUDA_COMMIT, for the committed cubins (verified) and test-shim-red
+#   MACUDA              macuda at pins.env ICUDA_MACUDA_COMMIT, for test-shim-red and test_pick_image's two cubins
 # SHIM_ARCH picks the embedded cubins: sm_120 (default), sm_86 (RTX 30/40), or multi (both; the runtime picks).
 
 SB := $(B)/shim
@@ -30,18 +30,20 @@ $(SB)/.inputs: | $(B)
 	@mkdir -p $(SB)
 	@[ -n "$(CUDA_INC)" ] && [ -f "$(CUDA_INC)/cuda_runtime_api.h" ] || { echo "shim: no CUDA 13 headers (CUDA_INC='$(CUDA_INC)'): run toolchain/fetch-cuda-headers.sh, or set CUDA_INC or MACUDA" >&2; exit 1; }
 	@[ -f "$(SHIM_DEMANGLE)" ] && [ -f "$(SHIM_LLVM)/include/llvm/Demangle/Demangle.h" ] || { echo "shim: no LLVM demangler under ICUDA_LLVM_PREFIX='$(SHIM_LLVM)' (brew install llvm, or set ICUDA_LLVM_PREFIX)" >&2; exit 1; }
-	@[ -d "$(MACUDA)/cuda-shim/libtinycudart" ] || { echo "shim: no macuda at MACUDA='$(MACUDA)' (the committed cubins come from there)" >&2; exit 1; }
+	@[ -d "$(MACUDA)/cuda-shim/libtinycudart" ] || { echo "shim: no macuda at MACUDA='$(MACUDA)' (test_pick_image and test-shim-red read it)" >&2; exit 1; }
 	@touch $@
 
-# ---- the cubins: verified against toolchain/cubins.manifest, then embedded ----
+# ---- the cubins: committed beside their sources (shim/kernels, shim/cublas), verified against
+# toolchain/cubins.manifest, then embedded. toolchain/build-cubins.sh rebuilds them in the digest-pinned image. ----
 SHIM_CUBIN_ARCHES := $(if $(filter multi,$(SHIM_ARCH)),sm_86 sm_120,$(SHIM_ARCH))
-$(SB)/cubins.verified: toolchain/cubins.manifest | $(SB)/.inputs
-	bash toolchain/verify-cubins.sh --arch all --root $(MACUDA) > $@.log 2>&1 || { cat $@.log; echo "shim: the committed cubins do not match toolchain/cubins.manifest" >&2; exit 1; }
+SHIM_CUBINS := $(wildcard shim/kernels/*.cubin shim/cublas/*.cubin)
+$(SB)/cubins.verified: toolchain/cubins.manifest $(SHIM_CUBINS) | $(SB)/.inputs
+	bash toolchain/verify-cubins.sh --arch all --root $(CURDIR) > $@.log 2>&1 || { cat $@.log; echo "shim: the committed cubins do not match toolchain/cubins.manifest" >&2; exit 1; }
 	@touch $@
 # icudart_cubin_<name>: the images for SHIM_ARCH end to end (multi: both families; icudart_pick_image chooses by fit)
 $(SB)/cubin/%.cubin: $(SB)/cubins.verified
 	@mkdir -p $(@D)
-	cat $(foreach a,$(SHIM_CUBIN_ARCHES),$(MACUDA)/cuda-shim/$(if $(filter gemm,$*),libtinycublas,libtinycudart)/$*.$(a).cubin) > $@.tmp && mv $@.tmp $@
+	cat $(foreach a,$(SHIM_CUBIN_ARCHES),shim/$(if $(filter gemm,$*),cublas,kernels)/$*.$(a).cubin) > $@.tmp && mv $@.tmp $@
 $(SB)/cubin/icudart_%.c: $(SB)/cubin/%.cubin
 	cd $(SB)/cubin && xxd -i -n icudart_cubin_$* $*.cubin > icudart_$*.c
 $(SB)/cubin/icublas_gemm.c: $(SB)/cubin/gemm.cubin

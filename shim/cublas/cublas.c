@@ -1,7 +1,7 @@
 // shim/cublas/cublas.c - the cuBLAS (and cuBLASLt) entry points ggml-cuda calls, over the GEMM kernels in gemm.cu
 // launched through the cudart shim (so a GEMM is captured, traced and stream-ordered exactly as a ggml kernel is).
 // Origin: macuda cuda-shim/libtinycublas/cublas.c @ 4dfe821. Audit E/F row "libtinycublas/cublas.c": fix (H2, H5, M6,
-// M10; also M7's host guard, L8, L12, L13, L14).
+// M10; M7, L8, L12, L13, L14).
 // Port:
 //   H2   cublasSetStream stores the caller's handle; every GEMM resolves it through the runtime (icudart_stream), so 0 and
 //        cudaStreamLegacy are the legacy stream and cudaStreamPerThread is the calling thread's own stream. An unknown
@@ -14,8 +14,8 @@
 //   M6   f32 GEMMs run on TF32 tensor cores only when asked: compute type 32F_FAST_TF32 / FAST_16F / FAST_16BF, or
 //        compute type 32F (cublasSgemm*) with CUBLAS_TF32_TENSOR_OP_MATH. CUBLAS_DEFAULT_MATH, PEDANTIC and
 //        COMPUTE_32F_PEDANTIC take the scalar f32 kernel (full-precision products). cublasSetMathMode validates its mode.
-//   M7   (host guard) the scalar kernel in the committed cubins indexes with int; until they are rebuilt from the fixed
-//        gemm.cu, a scalar GEMM with an operand past INT_MAX elements is refused NOT_SUPPORTED instead of wrapping.
+//   M7   the scalar kernel indexes in 64 bits (gemm.cu); the embedded cubins are rebuilt from that source
+//        (toolchain/cubins.manifest), so the host guard that refused operands past INT_MAX elements is removed.
 //   M10  the kernel cache is loaded once (pthread_once) and read under a lock; split-K counters are atomic; each handle
 //        has a mutex, so one handle used from several threads in turn is safe.
 //   L12  a split-K launch that fails leaves its counters in an unknown state: they are zeroed again, on the stream,
@@ -309,11 +309,6 @@ static cublasStatus_t check_scalars(const void *alpha, const void *beta) {
     return blas_unsupported("alpha/beta in device memory (CUBLAS_POINTER_MODE_DEVICE)");
   return CUBLAS_STATUS_SUCCESS;
 }
-// M7's host guard: the scalar kernels in the committed cubins index an operand with int
-static int scalar_fits(const gemm_t *g) {
-  long long a = extent_A(g, 1, 0), b = extent_B(g, 1, 0), c = extent_C(g, 1, 0);
-  return a >= 0 && b >= 0 && c >= 0 && a <= INT_MAX && b <= INT_MAX && c <= INT_MAX;
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // launches. Caller holds h->lock and has resolved the stream.
@@ -409,7 +404,6 @@ static int tf32_allowed(const handle_t *h, cublasComputeType_t ct) {
   return ct == CUBLAS_COMPUTE_32F && base == CUBLAS_TF32_TENSOR_OP_MATH;
 }
 static cublasStatus_t launch_scalar(icudart_stream_t *s, const gemm_t *g, float alpha, const void *A, const void *B, float beta, void *C) {
-  if (!scalar_fits(g)) return blas_unsupported("a scalar-kernel GEMM with an operand past INT_MAX elements (cubins not yet rebuilt with the M7 fix)");
   tinynv_kernel_t kern = kernel("tinyblas_gemm_f32");
   if (!kern) return CUBLAS_STATUS_NOT_INITIALIZED;
   struct __attribute__((packed)) { uint64_t A, B, C; int32_t m, n, k, lda, ldb, ldc; float alpha, beta; int32_t opA, opB, in, out; } p;
@@ -494,7 +488,6 @@ cublasStatus_t cublasSgemmStridedBatched(cublasHandle_t h, cublasOperation_t ta,
 static cublasStatus_t batched_captured(icudart_stream_t *s, const gemm_t *g, float alpha, const void *const *Ad, const void *const *Bd,
                                        float beta, void *const *Cd, cublasComputeType_t ct, const handle_t *h) {
   int tc = (g->in == 1 || (g->in == 0 && tf32_allowed(h, ct))) && tc_enabled();
-  if (!tc && !scalar_fits(g)) return blas_unsupported("a scalar-kernel GEMM with an operand past INT_MAX elements (cubins not yet rebuilt with the M7 fix)");
   const char *kname = !tc ? "tinyblas_gemm_f32_ptrs" : g->in == 0 ? "tinyblas_gemm_f32_tc_ptrs" : "tinyblas_gemm_f16_tc_ptrs";
   tinynv_kernel_t kern = kernel(kname);
   if (!kern) return CUBLAS_STATUS_NOT_INITIALIZED;

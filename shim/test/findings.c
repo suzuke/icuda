@@ -601,13 +601,19 @@ static int m6_setmathmode(void) {
   CHECK(cublasSetMathMode(h, CUBLAS_TF32_TENSOR_OP_MATH) == CUBLAS_STATUS_SUCCESS, "TF32 is accepted");
   return 0;
 }
-static int m7_scalar_guard(void) {
+// M7: the embedded cubins are rebuilt from the fixed gemm.cu (toolchain/cubins.manifest), whose scalar kernel indexes
+// in 64 bits, so the host guard that refused such a GEMM is gone: it reaches the scalar kernel. What the kernel does
+// with the index is device code, checked by the manifest's source hash, not here.
+static int m7_scalar_large(void) {
   cublasHandle_t h = blas();
   int lda = 1 << 30;   // A transposed, k=1 by m=3: (3-1)*lda + 1 elements, past INT_MAX
   float *A = dmalloc(((size_t)2 * lda + 64) * 4), *B = dmalloc(4096), *C = dmalloc(4096);
   CHECK(A != NULL, "an 8 GB operand");
-  NO_LAUNCH(cublasSgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, 3, 3, 1, &one, A, lda, B, 1, &zero, C, 3), CUBLAS_STATUS_NOT_SUPPORTED,
-            "the scalar kernel with an operand past INT_MAX elements");
+  int before = mock_count(MOCK_LAUNCH, 0);
+  CHECK(cublasSgemm(h, CUBLAS_OP_T, CUBLAS_OP_N, 3, 3, 1, &one, A, lda, B, 1, &zero, C, 3) == CUBLAS_STATUS_SUCCESS,
+        "the scalar kernel takes an operand past INT_MAX elements");
+  CHECK(mock_count(MOCK_LAUNCH, 0) == before + 1 && strstr(mock_rec(mock_nrec() - 1).name, "tinyblas_gemm_f32"),
+        "and launches it (%s)", mock_rec(mock_nrec() - 1).name);
   return 0;
 }
 
@@ -942,7 +948,7 @@ static const shim_case_t cases[] = {
   { "m5_legacy_capture_refused", "M5", RED, m5_legacy_capture_refused },
   { "m6_math", "M6", RED, m6_math },
   { "m6_setmathmode", "M6", RED, m6_setmathmode },
-  { "m7_scalar_guard", "M7", RED, m7_scalar_guard },
+  { "m7_scalar_large", "M7", GREEN, m7_scalar_large },
   { "m8_hostpool", "M8", RED, m8_hostpool },
   { "m9_free_first", "M9", RED, m9_free_first },
   { "m9_null_out", "M9", RED, m9_null_out },

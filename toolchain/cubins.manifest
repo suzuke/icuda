@@ -1,25 +1,28 @@
-# toolchain/cubins.manifest - the shim's own GPU kernels, as committed in macuda, with source and build command.
-# New file (no macuda origin). Audit E/F M15 (cubin provenance), H6 (image). Checked by toolchain/verify-cubins.sh;
-# rebuilt and compared by toolchain/build-cubins.sh in the digest-pinned image (toolchain/pins.env).
+# toolchain/cubins.manifest - the shim's own GPU kernels, committed beside their sources (shim/kernels, shim/cublas), with
+# source and build command. New file (no macuda origin). Audit E/F M15 (cubin provenance), H6 (image). Checked by
+# toolchain/verify-cubins.sh (and by shim/shim.mk before it embeds them); rebuilt and compared by toolchain/build-cubins.sh
+# in the digest-pinned image (toolchain/pins.env).
 #
-# Hashes: sha256 of the git blobs at macuda ICUDA_MACUDA_COMMIT (4dfe821de82b44ce68d2f2ed9955bc80cf8965e5), computed
-# 2026-11-20 with  git -C macuda cat-file blob 4dfe821:<path> | shasum -a 256 ; the working-tree files were identical.
-# The plain names (copy1d.cubin, copy2d.cubin, keepalive.cubin, gemm.cubin) are symlinks to the sm_120 files and are
-# deliberately not listed: verify-cubins.sh refuses a symlink at any listed path.
-# first_model=yes: needed by the first model (RTX 3060, sm_86). All four are embedded by macuda cuda-shim/Makefile:54
-# and :74 (keepalive unconditionally, though only TINYNV_KEEPALIVE=1 launches it).
+# Provenance (2026-11-20, branch feat/first-model): every row was built by  toolchain/build-cubins.sh --arch all --twice
+# from the listed source in this tree, in the pinned image; each was built twice and the two were byte-identical.
+#   copy1d, copy2d, keepalive: sources byte-identical to macuda 4dfe821's, and the cubins byte-identical to macuda's
+#     committed ones (the hashes this manifest held before, then of macuda's git blobs).
+#   gemm: built from the M7-fixed gemm.cu (64-bit scalar index), so it is NOT macuda's cubin. Against macuda's
+#     gemm.<arch>.cubin the same 34 kernels are present and only tinyblas_gemm_f32 and tinyblas_gemm_f32_ptrs (the scalar
+#     kernels) have different code, on both architectures.
+# first_model=yes: needed by the first model (RTX 3060, sm_86). All four are embedded by shim/shim.mk (keepalive
+# unconditionally, though only TINYNV_KEEPALIVE=1 launches it).
 # nvcc_args: run as  nvcc <nvcc_args> -o <out.cubin> <source basename>  inside the pinned image (build-cubins.sh).
-# status: committed      = hash of the committed blob; the build command is the recorded recipe, not yet re-run here
-#         (2026-11-20: all 8 rows rebuilt twice by build-cubins.sh --twice in the pinned image, byte-identical: reproduced)
+# status: committed      = hash of the committed file; the build command is the recorded recipe, not re-run
 #         reproduced     = build-cubins.sh rebuilt it in the pinned image from the listed source and got this exact hash
 #         not-reproduced = the rebuild did not give this hash (the committed cubin's provenance stays open)
 #
 # columns (tab-separated): path arch sha256 bytes first_model source source_sha256 nvcc_args status
-cuda-shim/libtinycudart/copy1d.sm_86.cubin	sm_86	c16f5785e70d53be92df58900e216fb60ea3f8bc2344d065570d104322594174	6312	yes	cuda-shim/libtinycudart/copy1d.cu	156471ca2cbdafa1c56a7d4f331e593ba6aac5d530a4baf7b5fe7adc48caf28d	-cubin -O3 -arch=sm_86	reproduced
-cuda-shim/libtinycudart/copy2d.sm_86.cubin	sm_86	f8baee6dcf668c444d80371311a1f8432fcc852c66266cf864e93d7771dfdce3	10600	yes	cuda-shim/libtinycudart/copy2d.cu	6306266085da10783e1ab28024b3c9b73d51d5098a3714e3ef6bd60095ef3208	-cubin -O3 -arch=sm_86	reproduced
-cuda-shim/libtinycudart/keepalive.sm_86.cubin	sm_86	bd01c9f97cdf1ffaf835c16e9041ee5dc5aba6b7d2a18060d777c3cadf19b72f	3496	yes	cuda-shim/libtinycudart/keepalive.cu	ff7cd4344bc1cbb2965ee9dbc2dea962e98b03d81fe62ed009d1f29a9157e425	-cubin -O3 -gencode arch=compute_86,code=sm_86	reproduced
-cuda-shim/libtinycublas/gemm.sm_86.cubin	sm_86	e5c3226769450586c4bc542d3d0eaa9f595b03ba34376ddfdda5e35f46d3e03a	1804448	yes	cuda-shim/libtinycublas/gemm.cu	16d041083e455b569b8fb7d3023b1d51c10eb1835866f6601514c06457e1281e	-cubin -O3 -arch=sm_86	reproduced
-cuda-shim/libtinycudart/copy1d.sm_120.cubin	sm_120	03a644f4a55d702f0aa2bf969fa0e716fcf89e2d948f42f0bbcddc7e0ede4c58	8056	no	cuda-shim/libtinycudart/copy1d.cu	156471ca2cbdafa1c56a7d4f331e593ba6aac5d530a4baf7b5fe7adc48caf28d	-cubin -O3 -arch=sm_120	reproduced
-cuda-shim/libtinycudart/copy2d.sm_120.cubin	sm_120	5a7bc3c6cd2b3475e0e9e605d8e06a0a7156b769b949224e0798a4d2b10bde50	17976	no	cuda-shim/libtinycudart/copy2d.cu	6306266085da10783e1ab28024b3c9b73d51d5098a3714e3ef6bd60095ef3208	-cubin -O3 -arch=sm_120	reproduced
-cuda-shim/libtinycudart/keepalive.sm_120.cubin	sm_120	4136f2092f12c11766e6cd7ecb4cbbe4019d4ec8d685375d2d0fb90f919ed961	5600	no	cuda-shim/libtinycudart/keepalive.cu	ff7cd4344bc1cbb2965ee9dbc2dea962e98b03d81fe62ed009d1f29a9157e425	-cubin -O3 -gencode arch=compute_120a,code=sm_120a	reproduced
-cuda-shim/libtinycublas/gemm.sm_120.cubin	sm_120	f63671d0242711a298f2b472f379843d79c711e21a8d3e9dad76b2e6e1cd977d	2214704	no	cuda-shim/libtinycublas/gemm.cu	16d041083e455b569b8fb7d3023b1d51c10eb1835866f6601514c06457e1281e	-cubin -O3 -arch=sm_120	reproduced
+shim/kernels/copy1d.sm_86.cubin	sm_86	c16f5785e70d53be92df58900e216fb60ea3f8bc2344d065570d104322594174	6312	yes	shim/kernels/copy1d.cu	156471ca2cbdafa1c56a7d4f331e593ba6aac5d530a4baf7b5fe7adc48caf28d	-cubin -O3 -arch=sm_86	reproduced
+shim/kernels/copy2d.sm_86.cubin	sm_86	f8baee6dcf668c444d80371311a1f8432fcc852c66266cf864e93d7771dfdce3	10600	yes	shim/kernels/copy2d.cu	6306266085da10783e1ab28024b3c9b73d51d5098a3714e3ef6bd60095ef3208	-cubin -O3 -arch=sm_86	reproduced
+shim/kernels/keepalive.sm_86.cubin	sm_86	bd01c9f97cdf1ffaf835c16e9041ee5dc5aba6b7d2a18060d777c3cadf19b72f	3496	yes	shim/kernels/keepalive.cu	ff7cd4344bc1cbb2965ee9dbc2dea962e98b03d81fe62ed009d1f29a9157e425	-cubin -O3 -gencode arch=compute_86,code=sm_86	reproduced
+shim/cublas/gemm.sm_86.cubin	sm_86	1d23ebba4df2c17b4038d17b8600a3c559c05115564641228db56edf9ff86c94	1822752	yes	shim/cublas/gemm.cu	9d8db991124a47535558d5328275888c55fc09441db79d5b769f1361764aedcb	-cubin -O3 -arch=sm_86	reproduced
+shim/kernels/copy1d.sm_120.cubin	sm_120	03a644f4a55d702f0aa2bf969fa0e716fcf89e2d948f42f0bbcddc7e0ede4c58	8056	no	shim/kernels/copy1d.cu	156471ca2cbdafa1c56a7d4f331e593ba6aac5d530a4baf7b5fe7adc48caf28d	-cubin -O3 -arch=sm_120	reproduced
+shim/kernels/copy2d.sm_120.cubin	sm_120	5a7bc3c6cd2b3475e0e9e605d8e06a0a7156b769b949224e0798a4d2b10bde50	17976	no	shim/kernels/copy2d.cu	6306266085da10783e1ab28024b3c9b73d51d5098a3714e3ef6bd60095ef3208	-cubin -O3 -arch=sm_120	reproduced
+shim/kernels/keepalive.sm_120.cubin	sm_120	4136f2092f12c11766e6cd7ecb4cbbe4019d4ec8d685375d2d0fb90f919ed961	5600	no	shim/kernels/keepalive.cu	ff7cd4344bc1cbb2965ee9dbc2dea962e98b03d81fe62ed009d1f29a9157e425	-cubin -O3 -gencode arch=compute_120a,code=sm_120a	reproduced
+shim/cublas/gemm.sm_120.cubin	sm_120	de246e2dfde763d2463974a513893d1917615cbf68bc001af69273c28ad2a8da	2265248	no	shim/cublas/gemm.cu	9d8db991124a47535558d5328275888c55fc09441db79d5b769f1361764aedcb	-cubin -O3 -arch=sm_120	reproduced

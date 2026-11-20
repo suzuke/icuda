@@ -9,7 +9,7 @@
 # writable mount; --network=none, --pull=never, --user. --twice builds every row twice and requires identical bytes.
 # Writes the rebuilt cubins to <out>/cubins/<arch>/; never touches the source tree. Exits 1 if any row differs.
 #
-# Usage: build-cubins.sh --src <macuda root> [--arch sm_86|sm_120|all] [--twice] [--manifest <file>] [--dry-run]
+# Usage: build-cubins.sh [--src <tree, default this repository>] [--arch sm_86|sm_120|all] [--twice] [--manifest <file>] [--dry-run]
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$arch" in sm_86|sm_120|all) ;; *) icb_die "--arch must be sm_86, sm_120 or all";; esac
-[ -n "$src" ] || src=${ICUDA_MACUDA_DIR:-$ICB_ROOT/../macuda}
+[ -n "$src" ] || src=$ICB_ROOT
 [ -d "$src" ] || icb_die "no source tree $src (pass --src)"
 src=$(cd "$src" && pwd -P)
 icb_not_root

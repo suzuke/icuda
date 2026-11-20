@@ -5,9 +5,9 @@
 # Fails on a hash or size mismatch, on a missing file, on a symlink at a listed path, and when no row was checked.
 #
 # Usage:
-#   verify-cubins.sh [--arch sm_86|sm_120|all] [--root <dir>]       files on disk, <dir>/<path> (default: ../macuda
-#                                                                    beside this repository, or ICUDA_MACUDA_DIR)
-#   verify-cubins.sh [--arch ...] --git <repo> [--commit <rev>]      blobs in git (default rev: pins.env ICUDA_MACUDA_COMMIT)
+#   verify-cubins.sh [--arch sm_86|sm_120|all] [--root <dir>]       files on disk, <dir>/<path> (default: this repository,
+#                                                                    where the cubins are committed beside their sources)
+#   verify-cubins.sh [--arch ...] --git <repo> [--commit <rev>]      blobs in git (default rev: HEAD)
 #   verify-cubins.sh --fatbins <dir> [--fatbin-manifest <file>]      <dir>/<base>.fatbin or <dir>/tinycc_<base>.fatbin
 #   --manifest <file>   another cubin manifest (same columns)
 set -euo pipefail
@@ -82,14 +82,14 @@ if [ -n "$fatdir" ]; then
   exit 0
 fi
 
-if [ -z "$repo" ] && [ -z "$root" ]; then root=${ICUDA_MACUDA_DIR:-$ICB_ROOT/../macuda}; fi
+if [ -z "$repo" ] && [ -z "$root" ]; then root=$ICB_ROOT; fi
 [ -z "$repo" ] || [ -z "$root" ] || icb_die "--root and --git are exclusive"
-rev=${rev:-$ICUDA_MACUDA_COMMIT}
+rev=${rev:-HEAD}
 [ -f "$man" ] || icb_die "no manifest $man"
 if [ "$ICB_DRY" = 1 ]; then echo "+ compare the $arch rows of $man with ${repo:+git $repo at $rev}${root:+files under $root}"; exit 0; fi
 if [ -n "$repo" ]; then git -C "$repo" cat-file -e "$rev^{commit}" 2>/dev/null || icb_die "$repo has no commit $rev"
 else
-  [ -d "$root" ] || icb_die "no directory $root (pass --root or set ICUDA_MACUDA_DIR)"
+  [ -d "$root" ] || icb_die "no directory $root (pass --root)"
   root=$(cd "$root" && pwd -P)   # the root itself may be reached through a symlink; nothing below it may
 fi
 # the whole manifest is checked before any file is: every row well-formed, every path listed once
