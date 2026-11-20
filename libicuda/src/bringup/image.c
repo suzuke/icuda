@@ -225,6 +225,10 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     int t = -1;
     for (int j = 0; j < c->nsections; j++) if (!strcmp(c->sections[j].sname, target)) { t = j; break; }
     if (t < 0) continue;
+    // Only PROGBITS and NOBITS sections are placed in the block. Any other keeps its declared address, 0 in a cubin, so
+    // relocating it patched the first bytes of the image - another section's. Nothing of it is uploaded: skip it, as the
+    // oracle skips `.eh_frame` (libicuda/docs/cubin.md, recommendation 2; test_image_bounds reloc_target_not_loaded).
+    if (c->sections[t].type != SHT_PROGBITS && c->sections[t].type != SHT_NOBITS) continue;
 
     // the symbol table this relocation section indexes into
     if (s->link >= (uint32_t)c->nsections || c->sections[s->link].type != SHT_SYMTAB) continue;

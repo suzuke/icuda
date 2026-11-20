@@ -200,6 +200,12 @@ For module D (outside module C's files, listed rather than edited):
 - `tinynv.c:737` passes `n + slack` unchecked; the allocators now refuse anything past 2^44 (C-M1), so a wrapped sum is
   refused there, but the sum itself should be checked where it is made.
 - L10: the boot retry in `gpu.c` should return boot images' video memory once no falcon holds it.
+- `test/drv/fuzz_cubin.c` (feat/module-d): once both branches are merged, delete `image_would_leak()` and its
+  `span = UINT64_MAX` line. image.c frees everything on every refusal (C-L13, test_image_bounds refused_load_leak);
+  on a merge of the two branches made outside the repo, fuzz_cubin with the skip removed ran D's 100k-mutant gate
+  and 5 minutes of libFuzzer at a 2 GB RSS limit with no failure (23.7M inputs, 6.0M images relocated, peak RSS
+  323 MB; with the leak D's run reached 7 GB after 167k). The 32 MiB image-stage bound is about legitimate
+  NOBITS layouts under ASan, not the leak, and can stay. The two branches conflict only in the Makefile.
 
-Test counts added by module C: test_gspq 71 checks (+ seq 16), test_image_bounds 11 cases, test_parsers 12 checks,
+Test counts added by module C: test_gspq 71 checks (+ seq 16), test_image_bounds 13 cases, test_parsers 12 checks,
 test_mm_bounds 15 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 8 libFuzzer targets (libicuda/test/fuzz).
