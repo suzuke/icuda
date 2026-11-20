@@ -28,19 +28,21 @@ static _Thread_local char g_err[512];
 // opener's thread-local copies, and must neither report the opener's failure as its own nor append the opener's cause.
 //
 // The cause also belongs to ONE session (verifier, 2026-11-20): a closed session's cause was appended to a later,
-// healthy session's messages, and a new session at a reused address kept the old cause in place of its own. So it is
-// stamped with the session serial (icd_session_serial, bumped by every session's open in icd_dev_init) and appended
-// only while no session has been opened since. A session's latched reason never changes, so the slot
-// simply takes whatever reason it is told: a different one is a different session even at the same address.
+// healthy session's messages, and a new session at a reused address kept the old cause in place of its own. And with two
+// sessions live (second verifier), a failed one's cause was appended to a message about the healthy one. A message
+// here does not say which session it is about, so the slot is keyed by the session's serial (icd_dev_t.serial, unique
+// per open, so a reused address is a different key) and the cause is appended only while that session is the one this
+// process has open (icd_sole_session): then the message can be about no other. With several open, a message is left as
+// its caller wrote it - the cause may be missing, never someone else's. A caller that knows its session says its cause
+// itself (tinynv_fail_xport, tinynv_gpu_lost_fail read icd_state).
 static _Thread_local char g_cause[256];
 static _Thread_local pid_t g_err_pid, g_cause_pid;
 static _Thread_local unsigned long g_cause_serial;
 void tinynv_note_cause(const void *dev, const char *why) {
-  (void)dev;
-  if (!why || !*why) return;
+  if (!dev || !why || !*why) return;
   snprintf(g_cause, sizeof g_cause, "%s", why);
   g_cause_pid = getpid();
-  g_cause_serial = atomic_load(&icd_session_serial);
+  g_cause_serial = ((const icd_dev_t *)dev)->serial;   // read while the caller holds the session open
 }
 
 int tinynv_fail(const char *fmt, ...) {
@@ -52,7 +54,7 @@ int tinynv_fail(const char *fmt, ...) {
   vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   pid_t me = getpid();
-  if (g_cause[0] && g_cause_pid == me && g_cause_serial == atomic_load(&icd_session_serial) && !strstr(tmp, g_cause)) {
+  if (g_cause[0] && g_cause_pid == me && g_cause_serial && g_cause_serial == icd_sole_session() && !strstr(tmp, g_cause)) {
     size_t l = strlen(tmp);
     if (l < sizeof tmp - 1) snprintf(tmp + l, sizeof tmp - l, " [the session's first failure: %s]", g_cause);
   }

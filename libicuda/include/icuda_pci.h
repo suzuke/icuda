@@ -139,12 +139,18 @@ struct icd_dev {
   _Atomic int state;           // ICD_ST_LOST / ICD_ST_MISUSE once latched; 0 before
   _Atomic int claimed;         // the latch's writer
   char why[256];               // the first cause (complete once state is nonzero)
+  unsigned long serial;        // this session's number: icd_session_serial as its open left it (never 0)
 };
 
 extern _Atomic unsigned icd_proc_gen;   // bumped in every forked child (pthread_atfork), before it returns from fork
-// bumped by every session's open (icd_dev_init): the driver's error slot keeps a session's cause only until the next
-// session is born, so a closed one's cause is never reported as a later one's (module D, libicuda/src/drv/err.c)
+// bumped by every session's open (icd_dev_init), which takes the new value as its icd_dev_t.serial: unique per open, so
+// a session at a closed one's address is a different session (module D's error slot, libicuda/src/drv/err.c)
 extern _Atomic unsigned long icd_session_serial;
+// The serial of the one session this process opened and has not closed, when there is exactly one; 0 otherwise (none,
+// or several). A forked child starts with none: the sessions it inherited are the opener's. The driver's error slot
+// appends a session's cause to a message that does not name its session only when this says the message can be about
+// no other (module D, libicuda/src/drv/err.c).
+unsigned long icd_sole_session(void);
 extern _Atomic int icd_crashed;         // set by the crash handler (crash_handler.c), never cleared
 
 // the gate every op passes first: ICD_OK, or why nothing may be done

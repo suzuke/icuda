@@ -16,8 +16,13 @@
 //             session must not carry the closed session's cause
 //   reuse     (verifier) the new session then fails itself: its follow-on carries ITS cause, also when the device sits
 //             at the old one's address (the slot was keyed by address and kept the first)
+//   two       (second verifier, 2026-11-20: errslot2 case 1) two sessions open, A fails: a message on the same thread
+//             that names no session (about healthy B) must not carry A's cause - exactly the caller's words
+//   both      then B fails too: a plain message carries neither (it could be about either)
+//   sole      B closed: A is the one session open again, and a plain message carries A's cause, exactly
 //
 // PRE-REGISTERED (before the fix): follow, thread and both fork checks fail (4); the control passes on both builds.
+// PRE-REGISTERED (second verifier's item, before the sole-session key): two and both fail; sole passes on both.
 // PRE-REGISTERED (verifier's items, before the serial and the publication wait): race, later and reuse fail.
 #include "tinynv_internal.h"
 #include "nv_io.h"
@@ -156,6 +161,35 @@ int main(void) {
     CHECK(!strcmp(tinynv_last_error(), want), "reuse: the follow-on does not carry the new session's cause, exactly: %s",
           tinynv_last_error());
     icd_close(d);
+  }
+  { // two, both, sole: two sessions open on this thread
+    icd_dev_t *A, *B;
+    icd_bar_t ba, bb;
+    open_dev(); A = d; ba = bar;
+    open_dev(); B = d; bb = bar;
+    ba.ops = bb.ops = &wrapped;
+    refuse_rd_at = 0x1240;
+    (void)nv_rd32(&ba, 0x1240);
+    char wa[256] = "", wb[256] = "";
+    CHECK(icd_state(A, wa, sizeof wa) == ICD_ST_LOST && icd_state(B, NULL, 0) == ICD_ST_OK, "two: A did not fail alone");
+    tinynv_fail("an unrelated error on the healthy session B");
+    CHECK(!strcmp(tinynv_last_error(), "an unrelated error on the healthy session B"),
+          "two: a message about the healthy session carries the failed one's cause: %s", tinynv_last_error());
+    refuse_rd_at = 0x1244;
+    (void)nv_rd32(&bb, 0x1244);
+    CHECK(icd_state(B, wb, sizeof wb) == ICD_ST_LOST && strcmp(wa, wb), "both: B did not fail with a cause of its own");
+    tinynv_fail("reads all ones");
+    CHECK(!strcmp(tinynv_last_error(), "reads all ones"), "both: with two sessions failed a plain message carries one "
+          "of their causes: %s", tinynv_last_error());
+    icd_close(B);
+    (void)nv_rd32(&ba, 0x1248);   // A again: refused at the gate, its cause noted
+    tinynv_fail("reads all ones");
+    char want[512];
+    snprintf(want, sizeof want, "reads all ones [the session's first failure: %s]", wa);
+    CHECK(!strcmp(tinynv_last_error(), want), "sole: with A the one session open, its follow-on lacks its cause: %s",
+          tinynv_last_error());
+    icd_close(A);
+    refuse_rd_at = ~0ull;
   }
   arm_race();
   printf(fails ? "%d of %d checks failed\n" : "error slot: all %d checks passed\n", fails ? fails : checks, checks);

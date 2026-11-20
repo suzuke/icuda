@@ -16,6 +16,23 @@
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "the crash flag and the latch must be lock-free (async-signal-safe)");
 _Atomic unsigned icd_proc_gen;
 _Atomic unsigned long icd_session_serial = 1;
+// The sessions this process opened and has not closed, as one word updated whole: their count in the top 16 bits, the
+// XOR of their serials (48 bits) below - with one open, the XOR is its serial. One word, so a reader never sees a count
+// from one moment and a serial from another; a plain atomic store, so the fork child can clear it.
+static _Atomic uint64_t g_live;
+#define LIVE_SERIAL_MASK ((1ull << 48) - 1)
+static void live_update(unsigned long serial, int delta) {
+  uint64_t v = atomic_load(&g_live), n;
+  do {
+    uint64_t cnt = v >> 48;
+    cnt = delta > 0 ? cnt + 1 : cnt ? cnt - 1 : 0;
+    n = (cnt << 48) | ((v ^ (uint64_t)serial) & LIVE_SERIAL_MASK);
+  } while (!atomic_compare_exchange_weak(&g_live, &v, n));
+}
+unsigned long icd_sole_session(void) {
+  uint64_t v = atomic_load(&g_live);
+  return (v >> 48) == 1 ? (unsigned long)(v & LIVE_SERIAL_MASK) : 0;
+}
 
 static _Thread_local char t_err[256];
 const char *icd_last_error(void) { return t_err; }
@@ -86,6 +103,7 @@ void icd_session_fd_del(int slot) { if (slot >= 0 && slot < ICD_MAX_SESSIONS) at
 // dispositions the crash path replaced. A close of a copy does not end the session: the opener still holds it.
 static void atfork_child(void) {
   atomic_fetch_add(&icd_proc_gen, 1);
+  atomic_store(&g_live, 0);   // every session here is the opener's
   for (int i = 0; i < ICD_MAX_SESSIONS; i++) {
     int v = atomic_exchange(&g_sess[i], 0);
     if (v > 0) close(v - 1);
@@ -122,7 +140,9 @@ void icd_dev_init(icd_dev_t *d, const struct icd_dev_ops *ops, void *ctx, const 
   d->timeout_ms = env_timeout();
   d->gen = atomic_load(&icd_proc_gen);
   d->owner = getpid();
-  atomic_fetch_add(&icd_session_serial, 1);
+  d->serial = (unsigned long)((atomic_fetch_add(&icd_session_serial, 1) + 1) & LIVE_SERIAL_MASK);
+  if (!d->serial) d->serial = 1;
+  live_update(d->serial, +1);
   atomic_init(&d->state, ICD_ST_OK);
   atomic_init(&d->claimed, 0);
 }
@@ -374,5 +394,6 @@ int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg) {
 void icd_close(icd_dev_t *d) {
   if (!d) return;
   if (g_td_dev == d) { g_td_fn = NULL; g_td_dev = NULL; }
+  if (!icd_foreign(d)) live_update(d->serial, -1);   // a forked child's copy was never counted there
   d->ops->close(d);
 }
