@@ -309,7 +309,7 @@ int main(int argc, char **argv) {
   uint64_t t_stop = 0;
   while (!exited) {
     int r = wait_child(ip, t_stop ? t_stop + grace_s * 1000u : 0, 1, &sig, &st);
-    if (r == 1) { exited = 1; break; }
+    if (r == 1) break;
     if (r == 2) {
       if (!t_stop) { t_stop = now_ms(); say("first stop (%s): icudad has %lu s to clear and exit 0, then it is SIGKILLed and the one-shot clear runs", sname(sig), grace_s); }
       continue;
@@ -319,7 +319,7 @@ int main(int argc, char **argv) {
         "supervisor too and leave nobody to clear", (int)ip, grace_s, sname(sig));
     kill(ip, SIGKILL);
     waitpid(ip, &st, 0);
-    exited = 1;
+    break;
   }
   uint64_t t_gone = now_ms();
   if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
