@@ -702,7 +702,15 @@ tinynv_status_t tinynv_malloc(tinynv_device_t d, size_t n, tinynv_devptr_t *out)
     // later. TINYNV_ALLOC_SLACK_KB sets the pad (default 64, 0 = off).
     static long slack_kb = -1;
     if (slack_kb < 0) { const char *se = getenv("TINYNV_ALLOC_SLACK_KB"); slack_kb = se && *se ? atol(se) : 64; if (slack_kb < 0) slack_kb = 0; }
-    int mrc = tinynv_mm_alloc_buffer(&d->gpu.mm, (n ? n : 1) + (size_t)slack_kb * 1024, 0, 0, 0, 1, 0, &a->map);
+    // D-M1: the pad is bounded (1 GB) and the sum checked; an application size that overflows is out of memory, as in
+    // CUDA, not a small mapping
+    uint64_t pad = (uint64_t)(slack_kb < (1l << 20) ? slack_kb : (1l << 20)) * 1024, want = (uint64_t)(n ? n : 1);
+    if (want > (1ull << 62) - pad) {
+      tinynv_va_tag_set(NULL);
+      pthread_mutex_unlock(&g_lock);
+      return tinynv_fail("cudaMalloc of %zu bytes: no device has that much memory", n), TINYNV_ERR_OOM;
+    }
+    int mrc = tinynv_mm_alloc_buffer(&d->gpu.mm, want + pad, 0, 0, 0, 1, 0, &a->map);
     tinynv_va_tag_set(NULL);
     if (mrc) {
       pthread_mutex_unlock(&g_lock);
@@ -1352,8 +1360,15 @@ tinynv_status_t tinynv_launch(tinynv_stream_t s, tinynv_kernel_t k, unsigned gx,
   // the cubin's own __launch_bounds__ when it declares one, else the hardware ceiling: a 256-bound kernel run at 512
   // faults - AND capped by the kernel's registers, which the hardware does not refuse but never schedules
   // (tinynv_kernel_thread_limit, NVIDIA's occupancy rule). The refusal says which of the two set the limit.
-  unsigned threads = bx * by * bz, bound = tinynv_kernel_thread_limit(d);
-  if (threads > bound) {
+  // D-M2: a zero dimension is refused, as CUDA refuses it, and the product is formed in 64 bits: (1024, 1024, 4096) and
+  // (32768, 32768, 4) wrapped to 0 in 32 and passed the bound
+  if (!gx || !gy || !gz || !bx || !by || !bz)
+    return tinynv_fail("launch refused: grid (%u, %u, %u) block (%u, %u, %u) has a zero dimension - kernel %s", gx, gy, gz,
+                       bx, by, bz, d->name), TINYNV_ERR_INVALID;
+  uint64_t threads64 = (uint64_t)bx * by * bz;
+  unsigned bound = tinynv_kernel_thread_limit(d);
+  if (threads64 > bound) {
+    unsigned threads = threads64 > 0xffffffffull ? 0xffffffffu : (unsigned)threads64;
     unsigned declared = d->max_threads ? d->max_threads : 1024;
     // THE REASON COMES BEFORE THE NAME. A CUTLASS kernel's mangled name runs past 1800 characters and the error
     // buffer does not, so a message that led with the name lost everything after it - including why.

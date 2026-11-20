@@ -127,6 +127,10 @@ static blk_t *split(tinynv_tlsf_t *a, blk_t *b, uint64_t at) {
 
 uint64_t tinynv_tlsf_alloc(tinynv_tlsf_t *a, uint64_t req_size, uint64_t align) {
   if (!align) align = 1;
+  // D-M1: the sums below (size + align - 1, its round-up to a bucket, a block's start rounded to the alignment) wrapped
+  // for a request near 2^64 and served a small block - the audit's probe got the whole heap for 2^64 - 4096. No heap is
+  // 2^62 bytes, so anything that large is refused before any of them is formed.
+  if (req_size > (1ull << 62) || align > (1ull << 62)) return TINYNV_TLSF_FAIL;
   if (req_size < 16) req_size = 16; // the oracle's minimum block
   uint64_t want = req_size + align - 1;
   if (want < 16) want = 16;
