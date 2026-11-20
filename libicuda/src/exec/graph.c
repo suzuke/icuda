@@ -42,8 +42,17 @@ int tinynv_exec_graph_begin(tinynv_exec_t *ex) {
 
 void tinynv_exec_graph_free(tinynv_exec_t *ex, tinynv_graph_rec_t *r) {
   if (!r) return;
-  if (r->sealed && r->launches && !ex->torn_down) tinynv_exec_idle(ex);   // the engine may still be reading it
   if (!ex->torn_down) {
+    // D-H6: the engine may still be reading it - the seal's copy as well as a replay, which is why `handed` and not
+    // `launches` decides - so it is drained before the memory is reused or unmapped. A drain that fails leaves what
+    // the engine still owes unknown: the memory is leaked rather than handed to the next recording, and the exec is
+    // poisoned so nothing is built on top of it.
+    if (r->handed && tinynv_exec_idle(ex)) {
+      exi_poison(ex, "a recording's memory could not be drained before its reuse (%s); its %llu MB are leaked",
+                 tinynv_last_error(), (unsigned long long)((r->mem.size + r->mirror.size) >> 20));
+      free(r);
+      return;
+    }
     if (r->mem.size && r->mirror.size && ex->graph_pool_n < 4) {
       ex->graph_pool[ex->graph_pool_n].mem = r->mem;
       ex->graph_pool[ex->graph_pool_n].mirror = r->mirror;
@@ -139,6 +148,7 @@ int tinynv_exec_graph_end(tinynv_exec_t *ex, tinynv_graph_rec_t **out) {
     ch->tail_qmd = r->prev_qmd; }
   // The descriptors cross the link once, by the copy engine; every replay reads them from video memory. The first
   // replay's batch acquires on this copy through batch_begin, which orders a compute batch after the copy queue.
+  r->handed = 1;   // from here a submitted copy may be reading the mirror and writing the memory (D-H6)
   if (tinynv_exec_copy(ex, r->mem.va, r->mirror.va, r->used)) { tinynv_exec_graph_free(ex, r); return -1; }
   r->sealed = 1;
   ex->graph_records++;

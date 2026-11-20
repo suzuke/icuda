@@ -152,7 +152,7 @@ int tinynv_qmd_program(tinynv_qmd_t *q, const tinynv_qmd_program_t *p) {
   // 228 KB is a Hopper number. Consumer Blackwell has 128 KB of L1 and shared memory per core with 100 KB of it
   // available to a block, and this part behaves exactly that way. The rungs are kept because they are the right ladder
   // for a card that does have them, and TINYNV_SMEM_CEILING_KB is what would reach them; on this card nothing does.
-  static const uint32_t beyond[] = {132 * 1024, 164 * 1024, 196 * 1024, 228 * 1024};
+  static const uint32_t beyond[] = {132 * 1024, 164 * 1024, 196 * 1024, TINYNV_SMEM_MAX_CARVEOUT};
   if (!smem_cfg) {
     const char *ask = getenv("TINYNV_SMEM_CEILING_KB");
     uint64_t permitted = ask ? strtoull(ask, NULL, 0) * 1024 : 0;

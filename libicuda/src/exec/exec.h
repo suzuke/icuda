@@ -103,6 +103,7 @@ typedef struct tinynv_graph_rec {
   uint32_t n;              // launches in total
   int sealed, failed;
   uint64_t launches;
+  int handed;              // D-H6: something submitted reads it (the seal's copy, a replay); drained before reuse
 } tinynv_graph_rec_t;
 typedef struct {
   const void *key;    // the kernel descriptor's address: one row per instantiation
@@ -646,6 +647,11 @@ int tinynv_exec_upload(tinynv_exec_t *ex, uint64_t dst_va, const void *src, size
 int tinynv_exec_download(tinynv_exec_t *ex, void *dst, uint64_t src_va, size_t n);
 
 // A cubin's loadable image, in device memory, plus where everything landed inside it.
+// D-H7: CUDA's ceiling on local memory per thread (cudaLimitStackSize cannot exceed it)
+#define TINYNV_SLM_MAX_PER_THREAD (512u * 1024u)
+// D-M4: constant bank 0's size, the most a launch's driver area plus parameters can occupy
+#define TINYNV_CBUF0_MAX (64u * 1024u)
+
 typedef struct {
   tinynv_vmap_t mem;      // device memory holding the image
   tinynv_image_t layout;  // offsets within it: the code, each constant bank

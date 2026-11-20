@@ -34,6 +34,9 @@
 // a per-block figure and not the memory a core has: consumer Blackwell has 128 KB of L1 and shared per core and makes
 // this much of it available to a block. 228 KB is Hopper and does not belong here.
 #define TINYNV_SMEM_MAX_PER_BLOCK (100 * 1024)
+// D-M3: the largest carveout any rung asks for (qmd.c's `beyond`): a shared-memory size above it is refused before the
+// descriptor is built
+#define TINYNV_SMEM_MAX_CARVEOUT (228 * 1024)
 
 #define TINYNV_QMD_CBUF0_MIN_DWORDS 224
 // Ampere keeps the driver's parameters at the START of the bank instead, so it needs only twelve dwords: the two

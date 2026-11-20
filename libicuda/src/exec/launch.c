@@ -15,28 +15,41 @@ int tinynv_exec_launch(tinynv_exec_t *ex, uint64_t qmd_va) {
 
 // Local memory is a property of the die, not of a kernel: every thread that could be resident at once needs its own, so
 // it is sized for the whole chip and only grown when a kernel wants more per thread than the last one did.
+//
+// D-H7: nothing is committed until the engine has been handed the new range. The size is rounded in 64 bits and bounded
+// (a per-thread ask near 2^32 rounded in 32 bits to a small one); a failed allocation leaves the size as it was, so the
+// next launch asks again; and the old range is freed only after the batch pointing the engine at the new one went out.
+// If that batch fails, where the engine's local memory now points is unknown: both ranges are leaked and the exec is
+// poisoned.
 int tinynv_exec_ensure_local_memory(tinynv_exec_t *ex, uint32_t per_thread) {
   if (exi_refuse(ex)) return -1;   // D-H5
   if (per_thread <= ex->slm_per_thread) return 0;
-  ex->slm_per_thread = (per_thread + 31) & ~31u;
+  uint64_t want = ((uint64_t)per_thread + 31) & ~31ull;
+  if (want > TINYNV_SLM_MAX_PER_THREAD)
+    return tinynv_fail("a kernel asks for %u bytes of local memory a thread; the most a thread can have is %u", per_thread,
+                       (unsigned)TINYNV_SLM_MAX_PER_THREAD);
 
   tinynv_gsp_t *gsp = &ex->g->gsp;
   tinynv_die_t die = {.num_gpcs = gsp->max_gpcs, .num_tpc_per_gpc = gsp->max_tpc_per_gpc,
                       .num_sm_per_tpc = gsp->max_sm_per_tpc, .max_warps_per_sm = gsp->max_warps_per_sm};
-  uint64_t per_tpc = 0, total = tinynv_local_memory_size(&die, ex->slm_per_thread, &per_tpc);
+  uint64_t per_tpc = 0, total = tinynv_local_memory_size(&die, (uint32_t)want, &per_tpc);
 
   tinynv_vmap_t slm;
   if (tinynv_mm_alloc_buffer(&ex->g->mm, total, 0, 0, 0, 1, 0, &slm)) return -1;
   // the old range is about to stop being mapped, and a kernel already submitted is still using it as its stack
-  if (tinynv_exec_idle(ex)) { tinynv_vmap_free(&ex->g->mm, &slm); return -1; }
-  tinynv_vmap_free(&ex->g->mm, &ex->slm);
-  ex->slm = slm;
+  if (tinynv_exec_idle(ex)) { tinynv_vmap_free(&ex->g->mm, &slm); return -1; }   // nothing was told of the new one
 
   uint64_t va;
   tinynv_cmdbuf_t c;
-  if (exi_batch_begin(ex, &ex->g->gsp.compute_q, 40, &c, &va)) return -1;
-  if (tinynv_cmd_local_memory(&c, ex->slm.va, per_tpc)) return -1;
-  return exi_run(ex, &ex->g->gsp.compute_q, &c, va);
+  if (exi_batch_begin(ex, &ex->g->gsp.compute_q, 40, &c, &va) || tinynv_cmd_local_memory(&c, slm.va, per_tpc) ||
+      exi_run(ex, &ex->g->gsp.compute_q, &c, va))
+    return exi_poison(ex, "the engine could not be moved to new local memory (%s); where it points is unknown, so both "
+                          "ranges are leaked", tinynv_last_error());
+  tinynv_vmap_t old = ex->slm;
+  ex->slm = slm;
+  ex->slm_per_thread = (uint32_t)want;
+  tinynv_vmap_free(&ex->g->mm, &old);   // idle above: nothing submitted before the switch still uses it
+  return 0;
 }
 
 // Putting a cubin where the GPU can run it: lay the sections out into one block, fix up the addresses inside it now
@@ -57,11 +70,20 @@ int tinynv_exec_load(tinynv_exec_t *ex, const tinynv_cubin_t *cb, const char *ke
   int img_rc = tinynv_mm_alloc_buffer(&ex->g->mm, bytes, 0, 0, 0, 1, 0, &out->mem);
   tinynv_va_tag_set(NULL);
   if (img_rc) { tinynv_image_free(&out->layout); return -1; }
-  if (tinynv_image_relocate(&out->layout, out->mem.va) ||
-      tinynv_exec_upload(ex, out->mem.va, out->layout.bytes, out->layout.len) ||
+  if (tinynv_image_relocate(&out->layout, out->mem.va)) { tinynv_exec_unload(&ex->g->mm, out); return -1; }
+  if (tinynv_exec_upload(ex, out->mem.va, out->layout.bytes, out->layout.len) ||
       // the tail, including the guard page: the prefetcher reads past the end of a kernel, and what it finds should be
       // zeros this driver put there rather than whatever the last tenant of that memory left
       tinynv_exec_zero(ex, out->mem.va + out->layout.len, bytes - out->layout.len)) {
+    // D-H8: the upload may be held for the next batch or in flight, and either lands in this image: drained before it
+    // is unmapped. A drain that fails (a poisoned exec refuses to drain) leaks the image and poisons the exec.
+    if (tinynv_exec_idle(ex)) {
+      exi_poison(ex, "a failed module load could not be drained (%s); its %llu byte image is leaked",
+                 tinynv_last_error(), (unsigned long long)bytes);
+      tinynv_image_free(&out->layout);
+      memset(out, 0, sizeof(*out));
+      return -1;
+    }
     tinynv_exec_unload(&ex->g->mm, out);
     return -1;
   }
@@ -99,6 +121,11 @@ static int build_qmd(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tinynv_ke
   tinynv_gsp_t *gsp = &ex->g->gsp;
   tinynv_qmd_t q;
   memset(&q, 0, sizeof(q));
+  // D-M3: summed in 64 bits; a dynamic size near 2^32 wrapped to a small grant the ceiling below then passed
+  uint64_t shmem = ((uint64_t)0x400 + k->static_smem + dyn_smem + 127) & ~127ull;
+  if (shmem > TINYNV_SMEM_MAX_CARVEOUT)
+    return tinynv_fail("kernel %s wants %llu bytes of shared memory (%u static, %u dynamic); no carveout is that large",
+                       k->name, (unsigned long long)shmem, k->static_smem, dyn_smem);
   // Which descriptor generation this chip takes, by the same test the oracle makes: the compute class it answers to.
   // Ampere and Ada take v3, Blackwell v5. memset left this at v5, which is right for exactly one of the three.
   q.v3 = ex->g->dev.class_compute < TINYNV_CLASS_COMPUTE_BLACKWELL_A;
@@ -106,7 +133,7 @@ static int build_qmd(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tinynv_ke
                                // What the kernel declared plus what the caller asked for at the call site. The descriptor
                                // holds one number, so the two have to be added here: a kernel given only its static
                                // share does not fail, it indexes past the end of what it was given.
-                               .shmem = (uint32_t)((0x400 + k->static_smem + dyn_smem + 127) & ~127u),
+                               .shmem = (uint32_t)shmem,
                                .slm_per_thread = ex->slm_per_thread,
                                .prog_size = (uint32_t)k->text_size,
                                .sass_version = tinynv_sass_version(gsp->sm_version),
@@ -128,7 +155,10 @@ static int build_qmd(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tinynv_ke
   // parameters plus the kernel's, so it always covers the arguments written below, and the allocation is only larger
   // because constant buffers are placed on 256 byte boundaries. Binding the allocation's size instead would tell the
   // hardware a buffer is bigger than the compiler said it was.
-  prog.constbuf_size[0] = m->layout.constbuf[0].used ? (uint32_t)m->layout.constbuf[0].size : cbuf0_bytes;
+  // D-M4: and never past the slot: a section larger than what this launch allocated would let the kernel read the next
+  // launch's parameters, so the bound is the smaller of the two
+  prog.constbuf_size[0] = m->layout.constbuf[0].used && m->layout.constbuf[0].size < cbuf0_bytes
+                              ? (uint32_t)m->layout.constbuf[0].size : cbuf0_bytes;
   l.constbuf_addr[0] = qmd_va + slot;
   l.constbuf_set[0] = 1;
   for (int i = 1; i < TINYNV_QMD_CONSTBUFS; i++) {
@@ -210,7 +240,16 @@ int tinynv_exec_run_inner(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tiny
                           size_t params_len) {
 
   // A kernel's stack, plus what the driver reserves below it. This is per thread; the die multiplies it out.
-  if (tinynv_exec_ensure_local_memory(ex, k->min_stack + 0x240)) return -1;
+  // D-H7: the stack plus the ABI's reserve, added in 64 bits (min_stack near 2^32 wrapped to a small ask)
+  uint64_t stack = (uint64_t)k->min_stack + 0x240;
+  if (stack > TINYNV_SLM_MAX_PER_THREAD)
+    return tinynv_fail("kernel %s needs %llu bytes of stack a thread; the most a thread can have is %u", k->name,
+                       (unsigned long long)stack, (unsigned)TINYNV_SLM_MAX_PER_THREAD);
+  if (tinynv_exec_ensure_local_memory(ex, (uint32_t)stack)) return -1;
+  // D-M4: constant bank 0 is 64 KB; parameters past it are refused before any size is narrowed to 32 bits
+  if (params_len > TINYNV_CBUF0_MAX || k->param_base > TINYNV_CBUF0_MAX - params_len)
+    return tinynv_fail("kernel %s: %zu bytes of parameters at %#x do not fit constant bank 0 (%u bytes)", k->name,
+                       params_len, k->param_base, (unsigned)TINYNV_CBUF0_MAX);
 
   // The descriptor and constant buffer 0 share one allocation, the way the oracle lays it out: the descriptor in the
   // first slot and the buffer right after it, with the driver's parameters first and the kernel's at the offset the
