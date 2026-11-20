@@ -100,7 +100,7 @@ uint64_t tinynv_mm_palloc(tinynv_mm_t *mm, uint64_t size, uint64_t align, int ze
 // one when it is given back, so the post-mortem can say "inside live range X", "inside range Y, FREED n allocations ago"
 // or "in no range ever handed out", which are three different bugs.
 #define VAL_N 16384
-typedef struct { uint64_t va, size, seq, freed_seq; double t_alloc, t_free; char tag[56]; } val_entry_t;
+typedef struct { uint64_t va, size, seq, freed_seq; double t_alloc, t_free; int cleared; char tag[56]; } val_entry_t;
 static val_entry_t val_ring[VAL_N];
 static uint64_t val_total, val_frees;
 static char val_cur_tag[56] = "driver";
@@ -123,16 +123,25 @@ static void val_record(uint64_t va, uint64_t size) {
   snprintf(e->tag, sizeof(e->tag), "%s", val_cur_tag);
 }
 
-void tinynv_va_ledger_free(uint64_t va, uint64_t size) {
-  (void)size;   // port: -Wunused-parameter (macuda built with -Wno-unused-parameter); the ledger matches by va alone
+static void val_free(uint64_t va, int cleared) {
   uint64_t n = val_total < VAL_N ? val_total : VAL_N;
   for (uint64_t k = 0; k < n; k++) {
     val_entry_t *e = &val_ring[(val_total - 1 - k) % VAL_N];
     if (e->va == va && !e->freed_seq) {
-      e->freed_seq = ++val_frees; e->t_free = val_now();
+      e->freed_seq = ++val_frees; e->t_free = val_now(); e->cleared = cleared;
       return;
     }
   }
+}
+void tinynv_va_ledger_free(uint64_t va, uint64_t size) {
+  (void)size;   // port: -Wunused-parameter (macuda built with -Wno-unused-parameter); the ledger matches by va alone
+  val_free(va, 0);
+}
+// audit H4 (the verifier's h4fp): a range unmapped with its invalidate acknowledged, or never mapped. Without this the
+// classifier could only say "freed", and an entry someone else wrote after a clean release was blamed on this driver.
+void tinynv_va_ledger_free_cleared(uint64_t va, uint64_t size) {
+  (void)size;
+  val_free(va, 1);
 }
 
 int tinynv_va_ledger_tag(uint64_t va, char *out, size_t n) {
@@ -152,7 +161,8 @@ int tinynv_va_ledger_state(uint64_t va, uint64_t mapping_va) {
     if (!skipped && !e->freed_seq && e->va == mapping_va) { skipped = 1; continue; }
     if (va >= e->va && va < e->va + e->size) {
       if (!e->freed_seq) return 2;
-      st = 1;
+      if (!e->cleared) st = 1;
+      else if (!st) st = 3;
     }
   }
   return st;

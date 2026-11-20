@@ -152,9 +152,13 @@ uint64_t tinynv_mm_alloc_va(tinynv_mm_t *mm, uint64_t size, uint64_t align);
 // VA LEDGER (post-mortem only): every range handed out and given back, so a faulting address can be named.
 void tinynv_va_tag_set(const char *tag);
 void tinynv_va_ledger_free(uint64_t va, uint64_t size);
+// The same, for a range whose page-table entries are known to be gone: unmapped and the invalidate acknowledged, or
+// never mapped at all. An entry found there later was written by someone else (audit H4; not candidate b).
+void tinynv_va_ledger_free_cleared(uint64_t va, uint64_t size);
 void tinynv_va_ledger_describe(uint64_t va);
 int tinynv_va_ledger_tag(uint64_t va, char *out, size_t n); // 1 if va is inside a recorded range, with its tag
-// audit H4: 2 if va is inside a live recorded range, 1 if only inside freed ones, 0 if none of the kept ranges holds it.
+// audit H4: 2 if va is inside a live recorded range; 1 if only inside freed ones, one of them not known to be cleared;
+// 3 if only inside freed ones, all of them cleared (tinynv_va_ledger_free_cleared); 0 if no kept range holds it.
 // The newest live range starting at `mapping_va` (the allocation being mapped, recorded before its mapping) is skipped.
 int tinynv_va_ledger_state(uint64_t va, uint64_t mapping_va);
 

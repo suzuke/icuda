@@ -201,6 +201,57 @@ static void h4_foreign_writer(void) {
         "not classified as a foreign entry into the firmware's memory: %s", tinynv_last_error());
 }
 
+// H4 follow-up (the verifier's h4fp.c): a range this driver mapped, UNMAPPED AND FREED properly, then handed out again,
+// meets an entry someone else wrote there in between. Our entries were cleared, so this is not candidate b (ours left
+// behind); it was reported as b because the ledger only knew "freed".
+static void h4_freed_then_foreign(void) {
+  tinynv_vmap_t a, b;
+  CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "first buffer: %s", tinynv_last_error());
+  uint64_t va = a.va;
+  tinynv_vmap_free(&mm, &a);   // the proper release: unmap, invalidate, ledger, address back
+  tinynv_paddr_range_t r = {.paddr = VRAM - (64ull << 20), .size = 4096};
+  CHECK(!tinynv_mm_map_range(&mm, mm.root_page_table, va, 4096, &r, 1, 0), "the foreign entry: %s", tinynv_last_error());
+  int rc = tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &b);
+  CHECK(rc && mm.h4_collisions == 1, "the collision was not counted (rc %d, %u)", rc, mm.h4_collisions);
+  CHECK(!strstr(tinynv_last_error(), "candidate b") && strstr(tinynv_last_error(), "cleared"),
+        "an entry written after our own were cleared is blamed on us: %s", tinynv_last_error());
+}
+
+// H4 follow-up (the verifier's h4lost.c): on a lost session every read of the page tables answers all ones, which looks
+// like a valid page. It was counted as a collision and reported as "already mapped", and on the card run that would have
+// read as evidence for GSP-RM writing into our tables. A lost session reports the loss, and nothing is counted.
+static int lost_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+  (void)b; (void)off; memset(dst, 0xff, n); return ICD_ELOST;
+}
+static int ones_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+  (void)b; (void)off; memset(dst, 0xff, n); return ICD_OK;
+}
+static int any_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
+  (void)b; (void)off; (void)src; (void)n; return ICD_OK;
+}
+static const struct icd_bar_ops lost_ops = {.rd = lost_rd, .wr = any_wr}, ones_ops = {.rd = ones_rd, .wr = any_wr};
+static void h4_lost_session(void) {
+  icd_latch(&stub_pci, ICD_ST_LOST, "test: the transport went away");
+  dev.vram.ptr = NULL;
+  dev.vram.ops = &lost_ops;
+  tinynv_paddr_range_t r = {.paddr = 0x7000000, .size = 4096};
+  int rc = tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000000000ull, 4096, &r, 1, 0);
+  CHECK(rc && mm.h4_collisions == 0 && !strstr(tinynv_last_error(), "already mapped") &&
+        !strstr(tinynv_last_error(), "candidate"), "a lost session was reported as a collision (rc %d, %u counted): %s",
+        rc, mm.h4_collisions, tinynv_last_error());
+}
+// the same with the transport still answering: a window that reads all ones (a card that has fallen off the bus) holds
+// no entry this driver or GSP-RM could have written; the session is latched LOST, and nothing is counted
+static void h4_all_ones(void) {
+  dev.vram.ptr = NULL;
+  dev.vram.ops = &ones_ops;
+  tinynv_paddr_range_t r = {.paddr = 0x7000000, .size = 4096};
+  int rc = tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000000000ull, 4096, &r, 1, 0);
+  CHECK(rc && mm.h4_collisions == 0 && icd_state(&stub_pci, NULL, 0) == ICD_ST_LOST &&
+        !strstr(tinynv_last_error(), "candidate"), "an all-ones window was reported as a collision (rc %d, %u counted, "
+        "state %d): %s", rc, mm.h4_collisions, icd_state(&stub_pci, NULL, 0), tinynv_last_error());
+}
+
 // ---- M3: a corrupted table pointer is not followed ----
 static void m3_corrupt_pde(void) {
   tinynv_vmap_t a;
@@ -255,6 +306,8 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     {"invalidate_refused", invalidate_refused},
     {"m3_corrupt_pde", m3_corrupt_pde},
     {"h4_stale_ours", h4_stale_ours}, {"h4_foreign_writer", h4_foreign_writer},
+    {"h4_freed_then_foreign", h4_freed_then_foreign}, {"h4_lost_session", h4_lost_session},
+    {"h4_all_ones", h4_all_ones},
     {"palloc_zero_past_window", palloc_zero_past_window}, {"boot_mem_past_window", boot_mem_past_window},
     {"boot_mem_control", boot_mem_control}, {"buffer_zero_host", buffer_zero_host},
     {"buffer_host_va_refused", buffer_host_va_refused},

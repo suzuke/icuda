@@ -321,7 +321,22 @@ static int range_is_mapped(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint6
   int rc;
   while ((rc = tinynv_pt_walk_next(&look, &left, &off, 0, &run)) > 0)
     for (uint32_t e = 0; e < run.entries; e++) {
+      // AUDIT H4 (the verifier's h4lost): on a lost session, or a card that has fallen off the bus, every read answers
+      // all ones, which is a "valid page". It was counted as a collision and reported as "already mapped", which on the
+      // card run would read as evidence for GSP-RM writing into our tables. The transport is checked before an entry
+      // means anything, and an entry of all ones - which neither this driver nor GSP-RM writes - latches the session.
+      if (nv_dead(mm->dev->pci))
+        return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
       if (!tinynv_pt_valid(mm, &run.pt, run.idx + e)) continue;
+      uint64_t ones[2] = {0, 0};
+      entry_read(mm, &run.pt, run.idx + e, ones);
+      if (nv_dead(mm->dev->pci))
+        return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
+      if (ones[0] == UINT64_MAX) {
+        icd_latch(mm->dev->pci, ICD_ST_LOST, "a page-table entry (level %d entry %u) read as all ones: video memory is "
+                  "not answering, so the card or its window is lost", run.pt.lv, run.idx + e);
+        return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
+      }
       uint64_t at = vaddr + run.off + (uint64_t)e * run.covers;
       if (tinynv_pt_is_page(mm, &run.pt, run.idx + e)) {
         if (where) *where = at;
@@ -368,7 +383,9 @@ static void h4_classify(tinynv_mm_t *mm, uint64_t mapping_va, uint64_t va, uint6
                                               : "video memory inside the range this driver manages";
   snprintf(out, n, "%s; the entry points at %s (%#llx)",
            st == 2 ? "the VA allocator handed this address out twice (live in the ledger)"
-           : st == 1 ? "candidate b: a range this driver mapped and freed without clearing its entries"
+           : st == 1 ? "candidate b: a range this driver mapped and freed without confirming its entries were cleared"
+           : st == 3 ? "candidate c/d: an entry written after this driver's own were cleared (the range was unmapped, "
+                       "invalidated and freed)"
                      : "candidate c/d: an entry this driver never made (not in the VA ledger)",
            where, (unsigned long long)target);
 }
@@ -424,8 +441,10 @@ int tinynv_mm_map_range(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint64_t
   uint64_t clash = 0;
   int busy = range_is_mapped(mm, root, vaddr, size, &clash);
   if (busy < 0) return -1;
+  if (busy && nv_dead(mm->dev->pci))   // never a collision on a lost session (audit H4)
+    return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
   if (busy) {
-    char why[256];
+    char why[384];
     h4_classify(mm, vaddr, clash, clash_entry, why, sizeof why);
     mm->h4_collisions++;
     fprintf(stderr, "tinynv: AUDIT C-H4 collision #%u: mapping %#llx+%#llx found %#llx already mapped (level %d entry %d = "
@@ -524,7 +543,7 @@ void tinynv_vmap_free(tinynv_mm_t *mm, tinynv_vmap_t *m) {
     memset(m, 0, sizeof(*m));
     return;
   }
-  tinynv_va_ledger_free(m->va, m->size);
+  tinynv_va_ledger_free_cleared(m->va, m->size);   // unmapped and the invalidate acknowledged (audit H4)
   tinynv_tlsf_release(mm->va, m->va);
 
   if (m->in_sysmem) icd_dma_free(mm->dev->pci, &m->dma);
@@ -659,7 +678,7 @@ int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_acc
     out->size = size;
     out->nranges = (int)out->dma.npages;
     if (!(out->ranges = calloc(out->dma.npages ? out->dma.npages : 1, sizeof(*out->ranges)))) {
-      tinynv_va_ledger_free(va, size);
+      tinynv_va_ledger_free_cleared(va, size);   // never mapped
       tinynv_tlsf_release(mm->va, va);
       icd_dma_free(mm->dev->pci, &out->dma);
       memset(out, 0, sizeof(*out));
