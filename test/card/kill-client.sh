@@ -389,9 +389,11 @@ for x in icudad robench; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first
 [ -x "$CLIENT_BIN" ] || die0 "no client binary at $CLIENT_BIN"
 [ -n "${KC_FAKE_CLIENT:-}" ] || [ -f "$MODEL" ] || die0 "no model at $MODEL"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
-[ "$CARDCHK" = 1 ] && { [ -f "$MODEL" ] || die0 "no model at $MODEL"; }
 if [ "$ICLIENT" = 1 ]; then
   [ -d "$FWDIR/nvidia" ] || die0 "no GSP firmware at $FWDIR (macuda's pinned images; iCuda bakes in no default)"
+fi
+[ "$CARDCHK" = 1 ] && { [ -f "$MODEL" ] || die0 "no model at $MODEL"; }
+if [ "$ICLIENT" = 1 ]; then
   if [ "$IS_REAL" = 1 ]; then case $EXPECT_BUILD in *-dirty|*nogit) die0 "refusing: this tree ($EXPECT_BUILD) has uncommitted changes; the run must name a commit" ;; esac; fi
   # the binary itself (the stand-in of the mock rehearsal is a script and is checked by its output only): the build it
   # carries is this tree's, and every CUDA image in it is sm_86
