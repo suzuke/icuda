@@ -170,6 +170,14 @@ void tinynv_pt_walk_begin(tinynv_pt_walk_t *c, tinynv_mm_t *mm, uint64_t root, u
   c->stack[0].covers = pte_covers(mm, 0);
 }
 
+// audit M3: where this driver's tables live. Children come from the page-table reservation (or, on a card whose
+// window shows all of video memory, from the general region); the root, from the boot region.
+static int in_region(const tinynv_region_t *r, uint64_t a) { return r->size >= PAGE && a >= r->base && a - r->base <= r->size - PAGE; }
+static int table_page_ok(tinynv_mm_t *mm, uint64_t a) {
+  if (a & (PAGE - 1)) return 0;
+  return mm->reserve_ptable ? in_region(&mm->ptable, a) : in_region(&mm->pa, a) || in_region(&mm->boot, a);
+}
+
 // Step into the table this entry points at, creating and zeroing one if there is nothing there yet.
 static int level_down(tinynv_pt_walk_t *c) {
   tinynv_mm_t *mm = c->mm;
@@ -201,8 +209,16 @@ static int level_down(tinynv_pt_walk_t *c) {
     return tinynv_fail("level %d entry %u is a page where a table was needed", f->pt.lv, f->idx);
 
   int lv = f->pt.lv + 1;
+  // audit M3: the child's address is read back from video memory, so it is checked against where this driver puts
+  // tables before the walk reads or writes through it. A plausible-looking corrupted entry (or one another writer made,
+  // H4) would otherwise redirect the next mapping's writes into another buffer. Refused, not followed: a mapping fails,
+  // an unmap fails and the memory manager wedges (tinynv_vmap_free), and the message names the entry.
+  uint64_t child = entry_target(mm, &f->pt, f->idx);
+  if (!table_page_ok(mm, child))
+    return tinynv_fail("AUDIT C-M3: level %d entry %u points at %#llx, which is not a page in this driver's page-table "
+                       "region: a corrupted or foreign entry, not followed", f->pt.lv, f->idx, (unsigned long long)child);
   tinynv_pt_frame_t *n = &c->stack[c->depth++];
-  n->pt = (tinynv_pt_t){.paddr = entry_target(mm, &f->pt, f->idx), .lv = lv};
+  n->pt = (tinynv_pt_t){.paddr = child, .lv = lv};
   n->idx = pte_index(mm, lv, c->vaddr);
   n->covers = pte_covers(mm, lv);
   return 0;
@@ -324,6 +340,39 @@ static int range_is_mapped(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint6
   return rc < 0 ? -1 : 0;
 }
 
+// Audit H4: which of the candidate causes an "already mapped" refusal fits (docs/audit/C-bringup.md, H4). The VA it
+// collided at was free in this driver's address allocator, so something put an entry there that the allocator does not
+// know about. What this driver can tell from its own records:
+//   - the VA ledger holds it as LIVE: the allocator handed out an address twice (a bug here, none of H4's candidates);
+//   - the ledger holds it only as FREED: a mapping this driver made and gave back without clearing its entries (H4
+//     candidate b, the L11 shape);
+//   - the ledger never saw it (it keeps the last few thousand ranges): an entry this driver did not write. Then the
+//     entry's target says more: video memory at or above the top of the managed range is the firmware's carveout, so
+//     the writer is GSP-RM (candidate d); anything else is a second writer or a corrupted table (candidates c, d).
+// Leftover table pages (candidate e, the false "mapped" the per-entry walk fixed) cannot reach here: range_is_mapped
+// reports pages only.
+static void h4_classify(tinynv_mm_t *mm, uint64_t mapping_va, uint64_t va, uint64_t entry, char *out, size_t n) {
+  int st = tinynv_va_ledger_state(va, mapping_va);
+  uint64_t w[2] = {entry, 0};
+  uint64_t aperture, target;
+  if (mm->dev->mmu_ver == 2) {
+    aperture = NV_GET_E(w, NV_MMU_VER2_PTE, APERTURE);
+    target = NV_GET_E(w, NV_MMU_VER2_PTE, ADDRESS_VID) << 12;
+  } else {
+    aperture = NV_GET_E(w, NV_MMU_VER3_PTE, APERTURE);
+    target = NV_GET_E(w, NV_MMU_VER3_PTE, ADDRESS_VID) << 12;
+  }
+  const uint64_t managed_top = mm->pa.base + mm->pa.size;
+  const char *where = aperture != 0 ? "a host memory (or peer) page"
+                      : target >= managed_top ? "video memory at or above the top of the managed range, the firmware's carveout"
+                                              : "video memory inside the range this driver manages";
+  snprintf(out, n, "%s; the entry points at %s (%#llx)",
+           st == 2 ? "the VA allocator handed this address out twice (live in the ledger)"
+           : st == 1 ? "candidate b: a range this driver mapped and freed without clearing its entries"
+                     : "candidate c/d: an entry this driver never made (not in the VA ledger)",
+           where, (unsigned long long)target);
+}
+
 // Tell the GPU to forget the translations it has cached, and WAIT for it to have done so.
 //
 // Two things were missing here and both are the same hazard this driver already found once, in tinynv_submit.
@@ -367,10 +416,18 @@ int tinynv_mm_map_range(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint64_t
   uint64_t clash = 0;
   int busy = range_is_mapped(mm, root, vaddr, size, &clash);
   if (busy < 0) return -1;
-  if (busy)
-    return tinynv_fail("mapping %#llx+%#llx: %#llx is already mapped by level %d entry %d = %#llx (of %d levels)",
+  if (busy) {
+    char why[256];
+    h4_classify(mm, vaddr, clash, clash_entry, why, sizeof why);
+    mm->h4_collisions++;
+    fprintf(stderr, "tinynv: AUDIT C-H4 collision #%u: mapping %#llx+%#llx found %#llx already mapped (level %d entry %d = "
+                    "%#llx): %s\n", mm->h4_collisions, (unsigned long long)vaddr, (unsigned long long)size,
+            (unsigned long long)clash, clash_lv, clash_idx, (unsigned long long)clash_entry, why);
+    tinynv_va_ledger_describe(clash);
+    return tinynv_fail("mapping %#llx+%#llx: %#llx is already mapped by level %d entry %d = %#llx (of %d levels): %s",
                        (unsigned long long)vaddr, (unsigned long long)size, (unsigned long long)clash,
-                       clash_lv, clash_idx, (unsigned long long)clash_entry, mm->levels);
+                       clash_lv, clash_idx, (unsigned long long)clash_entry, mm->levels, why);
+  }
   int rc;
   tinynv_pt_run_t run;
   uint64_t left, off;

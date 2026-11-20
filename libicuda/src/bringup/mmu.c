@@ -144,6 +144,20 @@ int tinynv_va_ledger_tag(uint64_t va, char *out, size_t n) {
   return 0;
 }
 
+int tinynv_va_ledger_state(uint64_t va, uint64_t mapping_va) {
+  uint64_t cnt = val_total < VAL_N ? val_total : VAL_N;
+  int st = 0, skipped = 0;
+  for (uint64_t k = 0; k < cnt; k++) {
+    const val_entry_t *e = &val_ring[(val_total - 1 - k) % VAL_N];
+    if (!skipped && !e->freed_seq && e->va == mapping_va) { skipped = 1; continue; }
+    if (va >= e->va && va < e->va + e->size) {
+      if (!e->freed_seq) return 2;
+      st = 1;
+    }
+  }
+  return st;
+}
+
 void tinynv_va_ledger_describe(uint64_t fva) {
   uint64_t n = val_total < VAL_N ? val_total : VAL_N;
   fprintf(stderr, "tinynv: VA LEDGER: fault address %#llx; %llu allocations recorded (%llu kept), %llu freed, now t=%.2f s\n",

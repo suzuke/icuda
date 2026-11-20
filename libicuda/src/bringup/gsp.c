@@ -1233,6 +1233,25 @@ static int promote(tinynv_gpu_t *g, uint32_t client, uint32_t object, tinynv_vma
 // has never been seen is that a 48 MB hole sat between them. That is a real defect in the address space, it is
 // worth fixing on its own terms, and it is not a side quest of a notifier resize. Until then the waste stays,
 // documented, rather than a landmine relocated.
+//
+// Module C (audit H4), investigated offline and NOT settled without the card. What the code and data rule in and out:
+//   - the boot-memory allocator hands out no virtual addresses at all, so the comment's culprit cannot be it;
+//   - 0x1020011000 is 0x11000 past the end of the 512 MB range init_root reserves at the bottom of the address space
+//     (0x1000000000 + 512 MB; that range is described to GSP-RM with COPY_SERVER_RESERVED_PDES), i.e. 17 pages into
+//     the first addresses the general allocator hands out after it;
+//   - candidate a (a table page left unzeroed, M4) is ruled out by layout: every table page is in the page-table
+//     reservation, which lies inside the window and was always zeroed; M4 now refuses rather than skips anyway;
+//   - candidate b (entries a freed mapping left behind, L11) needs a release path that skips the unmap; none exists
+//     (a failed map leaks its range rather than releasing it);
+//   - candidate c (a plausible corrupted PDE, M3) does not fit a collision that reproduced on demand; M3 now refuses
+//     such an entry by name;
+//   - candidate d (GSP-RM writing entries into the externally owned space whose root is ours, at addresses our
+//     allocator thinks are free) fits, and only the card can show it;
+//   - candidate e: the message has the old format (no level, entry or value), and the false "already mapped" that the
+//     per-entry walk in range_is_mapped later fixed (a leftover table reported as a page) gives exactly this symptom.
+//     The history that would date the two is not in this tree.
+// tinynv_mm_map_range now classifies every collision on stderr ("AUDIT C-H4 collision") against the VA ledger and the
+// entry's target, and counts them (mm.h4_collisions), so one run with this pad shrunk to a page answers it.
 #define TINYNV_NOTIFIER_BYTES (48ull << 20)
 
 static int new_queue(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t offset, uint32_t entries, int compute,

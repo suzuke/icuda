@@ -176,7 +176,54 @@ static void buffer_host_va_refused(void) {   // L11: the DMA buffer goes back wh
   CHECK(dma_frees == before + 1, "the host buffer was not given back (%d frees)", dma_frees - before);
 }
 
+// ---- H4: a collision is logged and classified ----
+static void h4_stale_ours(void) {
+  tinynv_vmap_t a, b;
+  CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "first buffer: %s", tinynv_last_error());
+  // a release path that forgot to unmap: the address goes back, the entries stay
+  tinynv_va_ledger_free(a.va, a.size);
+  tinynv_tlsf_release(mm.va, a.va);
+  int rc = tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &b);
+  CHECK(rc && mm.h4_collisions == 1, "the collision was not counted (rc %d, %u)", rc, mm.h4_collisions);
+  CHECK(strstr(tinynv_last_error(), "candidate b") != NULL, "not classified as a stale entry of ours: %s", tinynv_last_error());
+}
+static void h4_foreign_writer(void) {
+  // a second writer: an entry at the address the allocator will hand out next, to the top of video memory
+  const uint64_t next = 0x1000000000ull;   // the first address a fresh allocator hands out (mmu.c), never asked for here
+  tinynv_paddr_range_t r = {.paddr = VRAM - (64ull << 20), .size = 4096};
+  CHECK(!tinynv_mm_map_range(&mm, mm.root_page_table, next, 4096, &r, 1, 0), "the foreign entry: %s", tinynv_last_error());
+  tinynv_vmap_t b;
+  int rc = tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &b);
+  CHECK(rc && mm.h4_collisions == 1, "the collision was not counted (rc %d, %u)", rc, mm.h4_collisions);
+  CHECK(strstr(tinynv_last_error(), "never made") && strstr(tinynv_last_error(), "carveout"),
+        "not classified as a foreign entry into the firmware's memory: %s", tinynv_last_error());
+}
+
+// ---- M3: a corrupted table pointer is not followed ----
+static void m3_corrupt_pde(void) {
+  tinynv_vmap_t a;
+  CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "buffer: %s", tinynv_last_error());
+  tinynv_pt_t lv[TINYNV_MAX_PT_LEVELS];
+  int n = 0;
+  CHECK(!tinynv_mm_page_tables(&mm, mm.root_page_table, a.va, 4096, lv, &n) && n >= 2, "the table chain (%d)", n);
+  // a victim page of ordinary video memory inside the window, with something in it
+  uint64_t victim = tinynv_mm_palloc(&mm, 4096, 4096, 0, TINYNV_REGION_VRAM);
+  uint8_t *v = (uint8_t *)dev.vram.ptr + victim;
+  memset(v, 0x5a, 4096);
+  // the parent of the leaf table now points at the victim, a plausible-looking entry
+  const tinynv_pt_t *parent = &lv[n - 2];
+  uint32_t idx = (uint32_t)((a.va / mm.pte_covers[parent->lv]) % mm.pte_cnt[parent->lv]);
+  tinynv_pt_set_entry(&mm, parent, idx, victim, 1, 0, 1);
+  tinynv_vmap_free(&mm, &a);
+  int touched = 0;
+  for (int i = 0; i < 4096; i++) touched += v[i] != 0x5a;
+  CHECK(!touched, "the unmap followed the corrupted entry and wrote %d bytes into another allocation", touched);
+  CHECK(mm.wedged, "the refused unmap did not stop further allocations");
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
+    {"m3_corrupt_pde", m3_corrupt_pde},
+    {"h4_stale_ours", h4_stale_ours}, {"h4_foreign_writer", h4_foreign_writer},
     {"palloc_zero_past_window", palloc_zero_past_window}, {"boot_mem_past_window", boot_mem_past_window},
     {"boot_mem_control", boot_mem_control}, {"buffer_zero_host", buffer_zero_host},
     {"buffer_host_va_refused", buffer_host_va_refused},

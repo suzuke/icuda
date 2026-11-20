@@ -47,6 +47,7 @@ typedef struct {
   // Session C could only demonstrate that the pages were genuinely leaked rather than merely fenced off by reaching
   // into this struct and re-opening the gate, which says the property was unobservable from outside. It is now.
   uint64_t leaked_bytes, leaked_n;
+  unsigned h4_collisions;   // audit H4: "already mapped" refusals seen, each classified on stderr (pt.c)
   // per level, from the root down: how much address space one entry covers, and how many entries a table holds
   uint64_t pte_covers[TINYNV_MAX_PT_LEVELS];
   uint32_t pte_cnt[TINYNV_MAX_PT_LEVELS];
@@ -153,6 +154,9 @@ void tinynv_va_tag_set(const char *tag);
 void tinynv_va_ledger_free(uint64_t va, uint64_t size);
 void tinynv_va_ledger_describe(uint64_t va);
 int tinynv_va_ledger_tag(uint64_t va, char *out, size_t n); // 1 if va is inside a recorded range, with its tag
+// audit H4: 2 if va is inside a live recorded range, 1 if only inside freed ones, 0 if none of the kept ranges holds it.
+// The newest live range starting at `mapping_va` (the allocation being mapped, recorded before its mapping) is skipped.
+int tinynv_va_ledger_state(uint64_t va, uint64_t mapping_va);
 
 // Allocate boot memory and optionally fill it. `sysmem` is 1 for host memory, 0 for video memory, and -1 to let the size
 // of the window decide, which is what the boot path asks for.
