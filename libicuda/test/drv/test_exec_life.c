@@ -1,0 +1,314 @@
+// Written for module D (D-H6, D-H7, D-H8, D-M3, D-M4's exec half): memory the engine may still be reading is never
+// freed or recycled, and a failure part-way through a change of memory leaves the engine pointing at memory that is
+// still mapped. On the card-free harness (exec_harness.h) with stand-ins for the allocator, the image layout and the
+// local-memory encoder that record every allocation and free, and whether anything submitted was still outstanding
+// (released by nobody yet: h_retire 1) at the moment of a free.
+//
+//   graph      a recording's first replay fails after its copy was submitted: its memory goes back to the pool while
+//              the copy still reads it (H6)
+//   slm-alloc  growing local memory fails to allocate: the per-thread size is committed anyway (H7)
+//   slm-cmd    the batch that points the engine at the new local memory fails: the old range is already freed (H7)
+//   slm-wrap   a per-thread size near 2^32 wraps (+31) to a small one and is accepted (H7)
+//   load       a module load fails after its upload was submitted: the image is unmapped with the upload in flight (H8)
+//   smem       static + dynamic shared memory near 2^32 wraps to a small descriptor value (M3)
+//   cbuf0      constant bank 0 is bound at the cubin section's size, not the slot the launch was given (M4)
+//
+// PRE-REGISTERED (before the fixes, 173e390): graph, slm-alloc, slm-cmd, slm-wrap and load fail; smem and cbuf0 are
+// checked through tinynv_exec_run's arguments and fail too. The controls pass on both builds.
+#include "exec_harness.h"
+#include "cubin.h"
+#include "mmu.h"
+#include "qmd.h"
+#include "submit.h"
+
+// ---- what the engine still owes, at any moment ----
+static uint64_t slot_now(int s) { uint64_t v; memcpy(&v, sem_host + s * 128, 8); return v; }
+// Something handed over and not yet released, or bytes held for the next batch that land inside [va, va+size).
+static int busy(uint64_t va, uint64_t size) {
+  for (int s = 0; s < 3; s++) if (h_owed[s] > slot_now(s)) return 1;
+  for (unsigned i = 0; cur && i < cur->inline_pend_n; i++)
+    if (cur->inline_pend[i].dst >= va && cur->inline_pend[i].dst < va + size) return 1;
+  return 0;
+}
+
+// ---- the allocator: every mapping handed out and given back ----
+static struct { uint64_t va, size; int freed, freed_busy; } al[64];
+static int nal, h_fail_alloc;
+static uint64_t next_va = 0x100000000ull;
+int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_access, int uncached, int force_devmem,
+                           int zero, tinynv_vmap_t *out) {
+  (void)mm; (void)host; (void)uncached; (void)force_devmem; (void)zero;
+  if (h_fail_alloc) { h_fail_alloc = 0; return tinynv_fail("test: out of video memory (h_fail_alloc)"); }
+  memset(out, 0, sizeof *out);
+  out->va = next_va;
+  out->size = size;
+  next_va += (size + 0xfffffull) & ~0xfffffull;
+  next_va += 0x100000;
+  if (cpu_access && size) out->dma.va = calloc(1, (size_t)size);
+  if (nal < 64) { al[nal].va = out->va; al[nal].size = size; al[nal].freed = al[nal].freed_busy = 0; nal++; }
+  return 0;
+}
+void tinynv_vmap_free(tinynv_mm_t *mm, tinynv_vmap_t *m) {
+  (void)mm;
+  if (!m->size) return;
+  for (int i = 0; i < nal; i++)
+    if (al[i].va == m->va && !al[i].freed) { al[i].freed = 1; al[i].freed_busy = busy(m->va, m->size); }
+  free(m->dma.va);
+  memset(m, 0, sizeof *m);
+}
+static int find(uint64_t va) { for (int i = 0; i < nal; i++) if (al[i].va == va) return i; return -1; }
+static int freed(uint64_t va) { int i = find(va); return i >= 0 && al[i].freed; }
+static int freed_busy(void) { int n = 0; for (int i = 0; i < nal; i++) n += al[i].freed_busy; return n; }
+void tinynv_va_tag_set(const char *tag) { (void)tag; }
+
+// ---- local memory: sized as the chip would, encoded as nothing ----
+static int h_fail_lm;
+static uint64_t lm_at;
+uint64_t tinynv_local_memory_size(const tinynv_die_t *die, uint32_t slm_per_thread, uint64_t *bytes_per_tpc) {
+  (void)die;
+  *bytes_per_tpc = (uint64_t)slm_per_thread * 1536;
+  return (uint64_t)slm_per_thread * 1536 * 48;
+}
+int tinynv_cmd_local_memory(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t bytes_per_tpc) {
+  (void)bytes_per_tpc;
+  if (h_fail_lm) { h_fail_lm = 0; return tinynv_fail("test: the local-memory method was refused (h_fail_lm)"); }
+  lm_at = addr;
+  return take(c, 6);
+}
+
+// ---- the descriptor encoders: what the launch asked of the hardware, kept ----
+static tinynv_qmd_program_t last_prog;
+static uint64_t rel_va;   // the recording's head: a replay's release lands its value through the harness
+uint32_t tinynv_sass_version(uint32_t sm_version) { (void)sm_version; return 0x86; }
+int tinynv_qmd_program(tinynv_qmd_t *q, const tinynv_qmd_program_t *p) { (void)q; last_prog = *p; return 0; }
+int tinynv_qmd_launch(tinynv_qmd_t *q, const tinynv_qmd_launch_t *l) { (void)q; (void)l; return 0; }
+int tinynv_qmd_chain(tinynv_qmd_t *prev, uint64_t next_qmd_addr, int prefetch) { (void)prev; (void)next_qmd_addr; (void)prefetch; return 0; }
+uint32_t tinynv_qmd_cbuf0(uint32_t *out, uint32_t cap, int v3, uint64_t shared_window, uint64_t local_window,
+                          const uint32_t grid[3], const uint32_t block[3]) {
+  (void)v3; (void)shared_window; (void)local_window; (void)grid; (void)block;
+  memset(out, 0, (size_t)cap * 4);
+  return cap;
+}
+int tinynv_qmd_release(tinynv_qmd_t *q, uint64_t addr, uint64_t payload, int timestamp) {
+  (void)q; (void)addr; (void)timestamp;
+  pthread_mutex_lock(&h_mu);
+  if (nplaced < 256) { placed[nplaced].va = rel_va; placed[nplaced++].value = payload; }
+  pthread_mutex_unlock(&h_mu);
+  return 0;
+}
+
+// ---- the image: a layout of the asked length, relocated or refused on request ----
+static size_t h_img_len = 256;
+static int h_fail_reloc;
+int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_bytes, tinynv_image_t *out) {
+  (void)c; (void)kernel; (void)with_bytes;
+  memset(out, 0, sizeof *out);
+  out->len = h_img_len;
+  out->bytes = calloc(1, h_img_len);
+  return out->bytes ? 0 : -1;
+}
+int tinynv_image_relocate(tinynv_image_t *im, uint64_t image_va) {
+  (void)im; (void)image_va;
+  if (h_fail_reloc) { h_fail_reloc = 0; return tinynv_fail("test: relocation refused (h_fail_reloc)"); }
+  return 0;
+}
+void tinynv_image_free(tinynv_image_t *im) { free(im->bytes); memset(im, 0, sizeof *im); }
+
+static tinynv_exec_t *life(void) {
+  tinynv_exec_t *ex = fresh();
+  ex->chain_max = 16;
+  ex->graph_resident = 1;
+  ex->tail_release = 1;
+  ex->qmd_membar = TINYNV_QMD_MEMBAR_SYS;
+  nal = 0; h_fail_alloc = h_fail_lm = h_fail_reloc = 0; h_img_len = 256; rel_va = 0;
+  memset(&last_prog, 0, sizeof last_prog);
+  return ex;
+}
+static uint32_t one[3] = {1, 1, 1};
+static tinynv_exec_module_t mod;
+static tinynv_kernel_desc_t kd(void) {
+  tinynv_kernel_desc_t k;
+  memset(&k, 0, sizeof k);
+  k.name = (char *)"k";
+  k.text_size = 256;
+  k.param_base = 0x160;
+  k.param_size = 16;
+  k.regs = 32;
+  k.min_stack = 0;
+  return k;
+}
+
+// A recording of one launch, sealed and replayed by graph_end; *r is NULL when graph_end failed.
+static int record_one(tinynv_exec_t *ex, tinynv_graph_rec_t **r) {
+  *r = NULL;
+  if (tinynv_exec_graph_begin(ex)) { printf("  graph_begin: %s\n", tinynv_last_error()); return -1; }
+  tinynv_kernel_desc_t k = kd();
+  uint8_t params[16] = {0};
+  if (tinynv_exec_run(ex, &mod, &k, one, one, 0, params, sizeof params)) { printf("  record: %s\n", tinynv_last_error()); return -1; }
+  rel_va = ex->rec->chains[0].head_va;
+  return tinynv_exec_graph_end(ex, r);
+}
+
+static void arm_graph(void) {
+  { // control: sealed, replayed, landed, freed: back to the pool
+    tinynv_exec_t *ex = life();
+    tinynv_graph_rec_t *r;
+    CHECK(!record_one(ex, &r) && r, "graph control: %s", tinynv_last_error());
+    if (r) {
+      uint64_t va = r->mem.va;
+      tinynv_exec_graph_free(ex, r);
+      CHECK(ex->graph_pool_n == 1 && ex->graph_pool[0].mem.va == va, "graph control: the memory did not go back to the pool");
+      CHECK(!freed_busy() && !ex->poisoned, "graph control: freed busy %d, poisoned %d", freed_busy(), ex->poisoned);
+    }
+  }
+  { // the first replay's launch method is refused after the seal's copy went out (the engine is slow: h_retire 1)
+    tinynv_exec_t *ex = life();
+    h_retire = 1;
+    h_fail_launch = 1;
+    tinynv_graph_rec_t *r;
+    uint64_t va = 0;
+    int rc = record_one(ex, &r);
+    for (int i = 0; i < nal; i++) if (al[i].size == (16u << 20) && !va) va = al[i].va;
+    CHECK(rc == -1 && !r, "graph first launch: graph_end did not fail (rc %d)", rc);
+    int owed = busy(0, 0);
+    CHECK(!(ex->graph_pool_n && owed), "graph first launch: the recording went back to the pool while its copy was still in "
+          "flight (pool %d)", ex->graph_pool_n);
+    CHECK(!freed_busy(), "graph first launch: %d mappings freed while the engine still owed work", freed_busy());
+    CHECK(owed || ex->graph_pool_n || freed(va), "graph first launch: nothing was owed (the arm proves nothing)");
+    CHECK(ex->poisoned, "graph first launch: the exec is not poisoned after a recording it could not account for");
+    h_retire_now();
+  }
+  { // the free's own drain fails: what it was waiting for is still owed, so the memory must not be reused
+    tinynv_exec_t *ex = life();
+    tinynv_graph_rec_t *r;
+    CHECK(!record_one(ex, &r) && r, "graph idle: record: %s", tinynv_last_error());
+    if (r) {
+      h_retire = 1;
+      CHECK(!tinynv_exec_graph_launch(ex, r), "graph idle: replay: %s", tinynv_last_error());
+      launch(ex, 0x7000);     // one more descriptor pending, whose hand-over then fails
+      h_fail_submit = 1;
+      tinynv_exec_graph_free(ex, r);
+      CHECK(!(ex->graph_pool_n && busy(0, 0)), "graph idle: a failed drain still put the recording back in the pool "
+            "while its replay was in flight");
+      CHECK(!freed_busy(), "graph idle: %d mappings freed while the engine still owed work", freed_busy());
+      CHECK(ex->poisoned, "graph idle: not poisoned");
+      h_retire_now();
+    }
+  }
+}
+
+static void arm_slm(void) {
+  { // control: grown once, then not again for less
+    tinynv_exec_t *ex = life();
+    CHECK(!tinynv_exec_ensure_local_memory(ex, 100), "slm control: %s", tinynv_last_error());
+    CHECK(ex->slm_per_thread == 128 && ex->slm.size && lm_at == ex->slm.va, "slm control: %u per thread, at %#llx",
+          ex->slm_per_thread, (unsigned long long)lm_at);
+    int n = nal;
+    CHECK(!tinynv_exec_ensure_local_memory(ex, 64) && nal == n, "slm control: grew for a smaller ask");
+  }
+  { // the allocation fails: nothing may be committed, and the next ask must try again
+    tinynv_exec_t *ex = life();
+    h_fail_alloc = 1;
+    CHECK(tinynv_exec_ensure_local_memory(ex, 100) == -1, "slm alloc: a failed allocation succeeded");
+    CHECK(ex->slm_per_thread == 0, "slm alloc: %u bytes per thread committed with no memory behind them", ex->slm_per_thread);
+    int n = nal;
+    int rc = tinynv_exec_ensure_local_memory(ex, 100);
+    CHECK(rc == 0 && nal == n + 1, "slm alloc: the retry did not allocate (rc %d, %d allocations)", rc, nal - n);
+  }
+  { // the batch that moves the engine to the new range fails: the old range is still the engine's
+    tinynv_exec_t *ex = life();
+    CHECK(!tinynv_exec_ensure_local_memory(ex, 100), "slm cmd: first grow: %s", tinynv_last_error());
+    uint64_t old = ex->slm.va;
+    h_fail_lm = 1;
+    CHECK(tinynv_exec_ensure_local_memory(ex, 4000) == -1, "slm cmd: a refused local-memory method succeeded");
+    CHECK(!freed(old), "slm cmd: the range the engine still points at was freed");
+    CHECK(ex->slm_per_thread == 128, "slm cmd: %u per thread committed for a range the engine never got", ex->slm_per_thread);
+    CHECK(ex->poisoned, "slm cmd: not poisoned, with the engine's local memory unknown");
+  }
+  { // a per-thread size near 2^32: rounding up must not wrap to a small one
+    tinynv_exec_t *ex = life();
+    int rc = tinynv_exec_ensure_local_memory(ex, 0xfffffff0u);
+    CHECK(rc == -1, "slm wrap: 0xfffffff0 bytes a thread was accepted (now %u per thread)", ex->slm_per_thread);
+    tinynv_kernel_desc_t k = kd();
+    k.min_stack = 0xffffff00u;   // + 0x240 wraps to 0x140
+    CHECK(!tinynv_exec_graph_begin(ex), "slm wrap: graph_begin: %s", tinynv_last_error());
+    uint8_t params[16] = {0};
+    rc = tinynv_exec_run(ex, &mod, &k, one, one, 0, params, sizeof params);
+    CHECK(rc == -1, "slm wrap: a kernel whose stack wraps the local-memory ask was launched (%u per thread)", ex->slm_per_thread);
+  }
+}
+
+static void arm_load(void) {
+  static const uint8_t img[64];
+  tinynv_cubin_t cb;
+  memset(&cb, 0, sizeof cb);
+  cb.img = img;
+  cb.len = sizeof img;
+  { // control
+    tinynv_exec_t *ex = life();
+    tinynv_exec_module_t m;
+    CHECK(!tinynv_exec_load(ex, &cb, "k", &m) && m.mem.size && !freed(m.mem.va), "load control: %s", tinynv_last_error());
+    tinynv_image_free(&m.layout);
+  }
+  { // refused before anything was handed over: given back at once
+    tinynv_exec_t *ex = life();
+    tinynv_exec_module_t m;
+    h_fail_reloc = 1;
+    CHECK(tinynv_exec_load(ex, &cb, "k", &m) == -1, "load reloc: succeeded");
+    CHECK(nal == 1 && al[0].freed && !al[0].freed_busy && !ex->poisoned, "load reloc: the image was not given back cleanly");
+  }
+  { // the upload is held for the next batch (or in flight), then the tail's zero fails
+    tinynv_exec_t *ex = life();
+    tinynv_exec_module_t m;
+    h_retire = 1;
+    h_fail_copy = 1;
+    CHECK(tinynv_exec_load(ex, &cb, "k", &m) == -1, "load zero: succeeded");
+    CHECK(!freed_busy(), "load zero: the image was unmapped while its upload was still to land (%d)", freed_busy());
+    CHECK(ex->poisoned, "load zero: not poisoned");
+    h_retire_now();
+  }
+}
+
+static void arm_qmd(void) {
+  uint8_t params[16] = {0};
+  { // shared memory: static + dynamic near 2^32 must not wrap to a small grant (M3)
+    tinynv_exec_t *ex = life();
+    tinynv_kernel_desc_t k = kd();
+    k.static_smem = 0x1000;
+    CHECK(!tinynv_exec_graph_begin(ex), "smem: graph_begin: %s", tinynv_last_error());
+    int rc = tinynv_exec_run(ex, &mod, &k, one, one, 0xfffff000u, params, sizeof params);
+    CHECK(rc == -1, "smem: 0xfffff000 dynamic bytes were launched as a %u byte grant", last_prog.shmem);
+  }
+  { // constant bank 0: the bound handed to the hardware is the slot, not a larger section (M4)
+    tinynv_exec_t *ex = life();
+    tinynv_kernel_desc_t k = kd();
+    memset(&mod, 0, sizeof mod);
+    mod.layout.constbuf[0].used = 1;
+    mod.layout.constbuf[0].size = 0x10000;
+    CHECK(!tinynv_exec_graph_begin(ex), "cbuf0: graph_begin: %s", tinynv_last_error());
+    CHECK(!tinynv_exec_run(ex, &mod, &k, one, one, 0, params, sizeof params), "cbuf0: run: %s", tinynv_last_error());
+    uint64_t slot_bytes = ex->rec ? ex->rec->used - TINYNV_QMD_SLOT_BYTES : 0;
+    CHECK(last_prog.constbuf_size[0] && last_prog.constbuf_size[0] <= slot_bytes,
+          "cbuf0: bank 0 bound at %u bytes over a %llu byte slot", last_prog.constbuf_size[0], (unsigned long long)slot_bytes);
+    memset(&mod, 0, sizeof mod);
+  }
+  { // parameters past the 64 KB bank are refused, not written past it (M4)
+    tinynv_exec_t *ex = life();
+    tinynv_kernel_desc_t k = kd();
+    static uint8_t big[0x10000];
+    CHECK(!tinynv_exec_graph_begin(ex), "params: graph_begin: %s", tinynv_last_error());
+    int rc = tinynv_exec_run(ex, &mod, &k, one, one, 0, big, sizeof big);
+    CHECK(rc == -1, "params: %zu bytes of parameters at %#x were launched past the 64 KB bank", sizeof big, k.param_base);
+  }
+}
+
+int main(int argc, char **argv) {
+  const char *only = argc > 1 ? argv[1] : NULL;
+#define ARM(name) if (!only || !strcmp(only, name))
+  ARM("graph") arm_graph();
+  ARM("slm") arm_slm();
+  ARM("load") arm_load();
+  ARM("qmd") arm_qmd();
+  printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
+  return fails ? 1 : 0;
+}

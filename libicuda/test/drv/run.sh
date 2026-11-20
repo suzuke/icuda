@@ -50,6 +50,10 @@ run test_upload_order pass
 run test_ce_route pass
 run test_exec_poison pass
 run test_submit_fail pass
+run test_exec_life xfail D-H6 -- graph
+run test_exec_life xfail D-H7 -- slm
+run test_exec_life xfail D-H8 -- load
+run test_exec_life xfail D-M3/M4 -- qmd
 for c in vecadd.sm86 vecadd.sm90 vecadd.sm120; do run test_cubin pass -- $s/$c.cubin; done
 run test_cubin pass -- $s/printf_kernel.sm120.cubin -
 run test_api pass -- $s/vecadd.sm86.cubin 0x160
