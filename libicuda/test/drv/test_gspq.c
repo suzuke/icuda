@@ -140,6 +140,98 @@ static void ok_one(void) {
   done();
 }
 
+// M9 (audit C-M9): RPC replies. After a good start-up, gsp-rm's answer to the next call is the test's: slot 1, seq 1.
+static int booted(void) {
+  if (setup()) return -1;
+  header(STAT, 1);
+  put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
+  if (tinynv_gsp_init_hw(&g)) { CHECK(0, "m9: the start-up: %s", tinynv_last_error()); done(); return -1; }
+  return 0;
+}
+static void answer(uint32_t func, const void *payload, uint32_t len) {
+  put_rec(STAT, 1, 1, 1, func, payload, len, 0, 0);
+  header(STAT, 2);
+}
+static void m9_control_ok(void) {   // the control: a full reply's values arrive
+  if (booted()) return;
+  struct { tinynv_rpc_rm_control_t h; tinynv_gsp_free_heap_t p; } r;
+  memset(&r, 0, sizeof r);
+  r.h.cmd = TINYNV_CTRL_GET_GSP_RM_FREE_HEAP;
+  r.h.paramsSize = sizeof r.p;
+  r.p.freeHeapSize = 0x1234000;
+  answer(TINYNV_MSG_FUNCTION_GSP_RM_CONTROL, &r, sizeof r);
+  uint64_t heap = 0;
+  int rc = tinynv_gsp_free_heap(&g, &heap);
+  CHECK(rc == 0 && heap == 0x1234000, "m9_control_ok: a full reply (rc %d, heap %#llx): %s", rc, (unsigned long long)heap,
+        rc ? tinynv_last_error() : "");
+  done();
+}
+static void m9_short_reply(void) {   // the header alone, no parameters: the caller's zeroed struct must not pass for them
+  if (booted()) return;
+  tinynv_rpc_rm_control_t h;
+  memset(&h, 0, sizeof h);
+  h.cmd = TINYNV_CTRL_GET_GSP_RM_FREE_HEAP;
+  answer(TINYNV_MSG_FUNCTION_GSP_RM_CONTROL, &h, sizeof h);
+  uint64_t heap = 0x77;
+  int rc = tinynv_gsp_free_heap(&g, &heap);
+  CHECK(rc != 0 && strstr(tinynv_last_error(), "short"), "m9_short_reply: a reply without its parameters was accepted "
+        "(rc %d, heap %#llx)", rc, (unsigned long long)heap);
+  done();
+}
+static void m9_control_status(void) {   // a full reply carrying RM's refusal of a control whose output is used
+  if (booted()) return;
+  struct { tinynv_rpc_rm_control_t h; tinynv_gsp_free_heap_t p; } r;
+  memset(&r, 0, sizeof r);
+  r.h.cmd = TINYNV_CTRL_GET_GSP_RM_FREE_HEAP;
+  r.h.status = 0x1f;
+  r.h.paramsSize = sizeof r.p;
+  answer(TINYNV_MSG_FUNCTION_GSP_RM_CONTROL, &r, sizeof r);
+  uint64_t heap = 0;
+  int rc = tinynv_gsp_free_heap(&g, &heap);
+  CHECK(rc != 0 && strstr(tinynv_last_error(), "status 0x1f"), "m9_control_status: RM's refusal was taken as an answer "
+        "(rc %d, heap %#llx)", rc, (unsigned long long)heap);
+  done();
+}
+static void m9_root_status(void) {   // RM refused the root client: nothing after it may run on its handle
+  if (booted()) return;
+  struct { tinynv_rpc_rm_alloc_t h; tinynv_nv0000_alloc_t p; } r;
+  memset(&r, 0, sizeof r);
+  r.h.hClass = TINYNV_CLASS_ROOT;
+  r.h.status = 0x1f;
+  r.h.paramsSize = sizeof r.p;
+  answer(TINYNV_MSG_FUNCTION_GSP_RM_ALLOC, &r, sizeof r);
+  double t0 = tinynv_now_s();
+  int rc = tinynv_gsp_init_objects(&g);
+  CHECK(rc != 0 && strstr(tinynv_last_error(), "status 0x1f") && tinynv_now_s() - t0 < 5.0, "m9_root_status: a refused "
+        "root client was built on (rc %d after %.1f s): %s", rc, tinynv_now_s() - t0, tinynv_last_error());
+  done();
+}
+
+// port-status open item (gsp.c:1850 in macuda, now the restore after INIT_DONE in tinynv_gsp_init_hw): a card whose
+// windows were cleared and cannot be put back fails the boot, not a line on stderr. A live session (the check runs only
+// on one) whose config writes the "transport" refuses, and a snapshot that no longer matches the card.
+static int refuse_cfg_wr(icd_dev_t *dd, uint32_t off, uint32_t size, uint32_t v) { (void)dd; (void)off; (void)size; (void)v; return ICD_REFUSED; }
+static void restore_fails(void) {
+  if (setup()) return;
+  static struct icd_dev_ops wrapped;
+  wrapped = *d->ops;
+  wrapped.cfg_wr = refuse_cfg_wr;
+  d->ops = &wrapped;
+  d->caps |= ICD_CAP_LIVE;
+  uint32_t vd = 0;
+  icd_cfg_rd(d, 0, 4, &vd);
+  g.dev.cfg_saved = 1;
+  g.dev.cfg_cmd = 0x6;
+  for (int i = 0; i < 6; i++) g.dev.cfg_bars[i] = 0xdead0000u + (uint32_t)i * 0x10;   // not what the card holds now
+  header(STAT, 1);
+  put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
+  int rc = tinynv_gsp_init_hw(&g);
+  CHECK(vd != 0 && vd != 0xffffffffu, "restore_fails: the null device answers config space (%#x)", vd);
+  CHECK(rc != 0 && strstr(tinynv_last_error(), "could not be put back"), "restore_fails: a restore that did not take "
+        "passed (rc %d): %s", rc, rc ? tinynv_last_error() : "");
+  done();
+}
+
 // 2. positive control: sixty one-slot records and the notice, then a three-slot register sequence wrapped across the
 // ring's end (slots 61, 62, 0). Its last operations live in the wrapped slot; the register they write proves the payload
 // arrived whole, and the read pointer must land on 1.
@@ -405,6 +497,11 @@ int main(int argc, char **argv) {
   }
   setenv("TINYNV_INIT_TIMEOUT", "0.3", 1);
   ok_one();
+  m9_control_ok();
+  m9_short_reply();
+  m9_control_status();
+  m9_root_status();
+  restore_fails();
   ok_wrapped();
   two_slot_record();
   bad_length();

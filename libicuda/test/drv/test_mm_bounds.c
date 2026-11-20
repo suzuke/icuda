@@ -45,8 +45,10 @@ static void dma_free(icd_dev_t *d, icd_dma_t *dma) { (void)d; free(dma->va); fre
 static const struct icd_dev_ops stub_ops = {.bar_info = bar_info, .dma_alloc = dma_alloc, .dma_free = dma_free};
 static icd_dev_t stub_pci = {.ops = &stub_ops, .name = "test"};
 static uint32_t *regs;
+static int refuse_inval;
 static int reg_rd(const icd_bar_t *m, uint64_t off, void *dst, size_t n) {
   (void)m;
+  if (refuse_inval && off == NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE) return ICD_REFUSED;
   for (size_t i = 0; i < n; i += 4) {
     uint32_t v = regs[(off + i) / 4];
     if (off + i == NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE) v &= ~(1u << 31);
@@ -221,7 +223,22 @@ static void m3_corrupt_pde(void) {
   CHECK(mm.wedged, "the refused unmap did not stop further allocations");
 }
 
+// port-status open item (pt.c:352): the invalidate's acknowledgement read is refused. All ones has bit 31 set, so
+// without the transport check the wait spun its whole second and then blamed the MMU.
+static void invalidate_refused(void) {
+  tinynv_vmap_t a;
+  CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "buffer: %s", tinynv_last_error());
+  refuse_inval = 1;
+  double t0 = tinynv_now_s();
+  tinynv_vmap_free(&mm, &a);
+  double took = tinynv_now_s() - t0;
+  CHECK(took < 0.5 && icd_state(&stub_pci, NULL, 0) == ICD_ST_LOST, "the refused acknowledgement was waited on for "
+        "%.2f s (session state %d)", took, icd_state(&stub_pci, NULL, 0));
+  CHECK(mm.wedged, "a teardown that was not confirmed did not stop further allocations");
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
+    {"invalidate_refused", invalidate_refused},
     {"m3_corrupt_pde", m3_corrupt_pde},
     {"h4_stale_ours", h4_stale_ours}, {"h4_foreign_writer", h4_foreign_writer},
     {"palloc_zero_past_window", palloc_zero_past_window}, {"boot_mem_past_window", boot_mem_past_window},

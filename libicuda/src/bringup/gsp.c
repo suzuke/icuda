@@ -509,8 +509,17 @@ static int rpc_call(tinynv_gpu_t *g, uint32_t func, void *head, size_t head_len,
   uint8_t *reply = NULL;
   uint32_t reply_len = 0;
   if (rpc_wait(g, func, 10.0, what, &reply, &reply_len)) return -1;
+  // audit M9: a reply shorter than the request is refused where anything is read from it - output parameters, or the
+  // echoed header whose status rm_alloc/rm_control read. It used to leave the caller's struct as sent (zeroed), and the
+  // boot went on with no engines, empty context sizes and a zero GR geometry.
+  int strict = (params && params_len) || func == TINYNV_MSG_FUNCTION_GSP_RM_ALLOC || func == TINYNV_MSG_FUNCTION_GSP_RM_CONTROL;
+  if (strict && (uint64_t)reply_len < (uint64_t)head_len + (params ? params_len : 0)) {
+    free(reply);
+    return tinynv_fail("%s: gsp-rm's reply is %u bytes, short of the %zu the request was: refused rather than read as "
+                       "the values that were sent", what, reply_len, head_len + (params ? params_len : 0));
+  }
   // gsp-rm answers with the request echoed back and the parameters filled in, so take them from where they were sent
-  if (params && params_len && reply_len >= head_len + params_len) memcpy(params, reply + head_len, params_len);
+  if (params && params_len) memcpy(params, reply + head_len, params_len);
   // The echoed header carries RM's OWN status, and it used to be freed here with the rest of the reply. That status is
   // the only thing on the wire that says WHY a call was refused: the rpc envelope's result stays 0, because the rpc
   // itself worked perfectly - it delivered a refusal. Six wrong guesses at a refused copy object were bought with this
@@ -518,6 +527,30 @@ static int rpc_call(tinynv_gpu_t *g, uint32_t func, void *head, size_t head_len,
   if (reply_len >= head_len) memcpy(head, reply, head_len);
   free(reply);
   return 0;
+}
+
+// audit M9: the objects and controls whose RM status decides whether there is anything to use afterwards. An object
+// RM refused to allocate does not exist, and a control RM refused filled nothing in; for these a non-zero status is the
+// call's failure. Everything else is still reported and not enforced (the rm_alloc_as comment says why): a status
+// known to come back non-zero on a working boot, like GET_WORK_SUBMIT_TOKEN's 0x40, is in neither list.
+static int alloc_status_fatal(uint32_t cls) {
+  switch (cls) {
+    case TINYNV_CLASS_ROOT: case TINYNV_CLASS_DEVICE: case TINYNV_CLASS_SUBDEVICE: case TINYNV_CLASS_VASPACE:
+    case TINYNV_CLASS_CHANNEL_GROUP: case TINYNV_CLASS_CONTEXT_SHARE:
+    case TINYNV_CLASS_GPFIFO_AMPERE: case TINYNV_CLASS_GPFIFO_BLACKWELL:
+    case TINYNV_CLASS_COMPUTE_AMPERE: case TINYNV_CLASS_COMPUTE_ADA: case TINYNV_CLASS_COMPUTE_BLACKWELL:
+    case TINYNV_CLASS_COMPUTE_BLACKWELL_A:
+    case TINYNV_CLASS_DMA_COPY_AMPERE: case TINYNV_CLASS_DMA_COPY_BLACKWELL: return 1;
+    default: return 0;
+  }
+}
+static int control_status_fatal(uint32_t cmd) {
+  switch (cmd) {
+    case TINYNV_CTRL_CMD_FIFO_GET_DEVICE_INFO_TABLE: case TINYNV_CTRL_CMD_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO:
+    case TINYNV_CTRL_CMD_STATIC_KGR_GET_INFO: case TINYNV_CTRL_CMD_GPU_PROMOTE_CTX:
+    case TINYNV_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES: case TINYNV_CTRL_GET_GSP_RM_FREE_HEAP: return 1;
+    default: return 0;
+  }
 }
 
 // Create one object under another and return its handle. The root client is the exception: it names itself.
@@ -533,7 +566,7 @@ static int rm_alloc_as(tinynv_gpu_t *g, uint32_t client, uint32_t parent, uint32
   head.hClass = cls;
   head.paramsSize = (uint32_t)params_len;
   if (rpc_call(g, TINYNV_MSG_FUNCTION_GSP_RM_ALLOC, &head, sizeof(head), params, params_len, "object allocation")) return -1;
-  // Said, not enforced. A nonzero status here has always been ignored, so some allocation on the boot path may well be
+  // Said, and enforced only for the classes in alloc_status_fatal (audit M9). A nonzero status here has always been ignored, so some allocation on the boot path may well be
   // returning one and working anyway; making it fatal today would break a boot that currently comes up, and finding
   // that out costs a card window. So this reports and carries on, and the caller's own failure - if there is one - is
   // still the thing that stops the run.
@@ -541,6 +574,8 @@ static int rm_alloc_as(tinynv_gpu_t *g, uint32_t client, uint32_t parent, uint32
   if (head.status) {
     gsp->alloc_refused++;
     fprintf(stderr, "tinynv: gsp-rm returned status %#x allocating class %#x under parent %#x\n", head.status, cls, parent);
+    if (alloc_status_fatal(cls))
+      return tinynv_fail("gsp-rm refused to allocate class %#x under parent %#x: status %#x", cls, parent, head.status);
   }
   uint32_t made = cls == TINYNV_CLASS_ROOT ? client : head.hObject;
   if (out) *out = made;
@@ -561,8 +596,11 @@ static int rm_control_as(tinynv_gpu_t *g, uint32_t client, uint32_t object, uint
   if (rpc_call(g, TINYNV_MSG_FUNCTION_GSP_RM_CONTROL, &head, sizeof(head), params, params_len, "object control call"))
     return -1;
   g->gsp.last_ctrl_status = head.status;
-  if (head.status)  // reported, not enforced, for the reason given in rm_alloc_as
+  if (head.status) {  // reported; enforced only for the controls whose output is used (audit M9)
     fprintf(stderr, "tinynv: gsp-rm returned status %#x for control %#x on object %#x\n", head.status, cmd, object);
+    if (control_status_fatal(cmd))
+      return tinynv_fail("gsp-rm refused control %#x on object %#x: status %#x", cmd, object, head.status);
+  }
   return 0;
 }
 
