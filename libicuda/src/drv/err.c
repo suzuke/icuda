@@ -15,8 +15,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static _Thread_local char g_err[512];
+// Port-status (nv_io.h:22 / err.c:55, module D): the session's first failure, as the transport recorded it when it
+// latched (icd_state's reason: claimed once, atomically, by icd_latch), noted on each thread that has seen the session
+// fail. Every later message on that thread carries it unless it already says it, so a follow-on ("reads all ones:
+// fallen off the bus") no longer replaces the refused read that caused it, and a thread that only met the session
+// already lost still says why. Both slots are stamped with the process that wrote them: a forked child inherits the
+// opener's thread-local copies, and must neither report the opener's failure as its own nor append the opener's cause.
+static _Thread_local char g_cause[256];
+static _Thread_local pid_t g_err_pid, g_cause_pid;
+static _Thread_local const void *g_cause_dev;
+
+void tinynv_note_cause(const void *dev, const char *why) {
+  if (!why || !*why) return;
+  pid_t me = getpid();
+  if (g_cause_pid == me && g_cause_dev == dev && g_cause[0]) return;   // the first one of this session stays
+  snprintf(g_cause, sizeof g_cause, "%s", why);
+  g_cause_pid = me;
+  g_cause_dev = dev;
+}
 
 int tinynv_fail(const char *fmt, ...) {
   // formatted into a scratch buffer first: a caller that passes tinynv_last_error() as an argument would otherwise be
@@ -26,7 +45,13 @@ int tinynv_fail(const char *fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
+  pid_t me = getpid();
+  if (g_cause[0] && g_cause_pid == me && !strstr(tmp, g_cause)) {
+    size_t l = strlen(tmp);
+    if (l < sizeof tmp - 1) snprintf(tmp + l, sizeof tmp - l, " [the session's first failure: %s]", g_cause);
+  }
   memcpy(g_err, tmp, sizeof(g_err));
+  g_err_pid = me;
   return -1;
 }
 
@@ -51,14 +76,20 @@ void tinynv_io_fail(icd_bar_t *m, int rc, int pre, const char *op, uint64_t off,
   if (rc != ICD_ELOST && rc != ICD_EFORK && icd_state(m->dev, NULL, 0) == ICD_ST_OK)
     icd_latch(m->dev, ICD_ST_LOST, "the driver's %s was %s: it cannot go on without it", what,
               rc == ICD_REFUSED ? "refused by the device side" : rc == ICD_EFULL ? "over a transport limit" : "not made");
-  if (pre == ICD_ST_OK) {
+  // the session's own record of why (a forked child's is that it is one), noted for every later message on this thread
+  char why[256] = "";
+  int st = icd_state(m->dev, why, sizeof why);
+  if (st != ICD_ST_OK) tinynv_note_cause(m->dev, why);
+  // reported when this access is the first this thread saw fail, and always in a forked child: its refusal is its own,
+  // whatever state it inherited from the opener
+  if (pre == ICD_ST_OK || rc == ICD_EFORK || st == ICD_ST_FOREIGN) {
     char a[180];
     snprintf(a, sizeof a, "a %s", what);
     tinynv_fail_xport(m->dev, rc, a);
   }
 }
 
-const char *tinynv_last_error(void) { return g_err[0] ? g_err : "no error"; }
+const char *tinynv_last_error(void) { return g_err[0] && g_err_pid == getpid() ? g_err : "no error"; }
 
 double tinynv_now_s(void) {
   struct timespec ts;
