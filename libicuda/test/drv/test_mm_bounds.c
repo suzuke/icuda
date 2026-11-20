@@ -64,6 +64,7 @@ static int reg_wr(const icd_bar_t *m, uint64_t off, const void *src, size_t n) {
 }
 static const struct icd_bar_ops reg_ops = {.rd = reg_rd, .wr = reg_wr};
 
+static int mmu_ver = 3;
 static int start_up(void) {
   memset(&dev, 0, sizeof dev);
   void *window = calloc(1, WINDOW);
@@ -75,7 +76,7 @@ static int start_up(void) {
   dev.vram = (icd_bar_t){.ptr = window, .size = WINDOW, .index = 1, .flags = ICD_WIN_DEVICE, .dev = &stub_pci};
   dev.mmio = (icd_bar_t){.ptr = NULL, .size = REGS, .index = 0, .flags = ICD_WIN_DEVICE, .dev = &stub_pci, .ops = &reg_ops};
   dev.vram_size = VRAM;
-  dev.mmu_ver = 3;
+  dev.mmu_ver = mmu_ver;
   dev.pci = &stub_pci;
   return tinynv_mm_init(&mm, &dev);
 }
@@ -267,6 +268,75 @@ static void h4_all_ones(void) {
         "state %d): %s", rc, mm.h4_collisions, icd_state(&stub_pci, NULL, 0), tinynv_last_error());
 }
 
+// H4, the second fresh verifier's sweep (h4new.c): the window goes away at every read position of one 4 KB mapping,
+// either latched LOST by the transport (mode 2) or reading all ones with the transport unaware (mode 1, a card off the
+// bus), for both MMU generations, with and without an earlier mapping beside it. Every one must be reported as lost and
+// nothing counted. Before, 250 of the 480 were "AUDIT C-M3 ... corrupted or foreign entry", "a page where a table was
+// needed" or "already mapped".
+static uint8_t *sw_backing;
+static long sw_reads, sw_at;
+static int sw_mode;
+static int sw_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+  (void)b;
+  long r = sw_reads++;
+  if (sw_mode && r >= sw_at) {
+    if (sw_mode == 2 && r == sw_at) icd_latch(&stub_pci, ICD_ST_LOST, "test: lost between reads");
+    memset(dst, 0xff, n);
+    return sw_mode == 2 ? ICD_ELOST : ICD_OK;
+  }
+  memcpy(dst, sw_backing + off, n);
+  return ICD_OK;
+}
+static int sw_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
+  (void)b;
+  if (sw_mode == 2 && sw_reads > sw_at) return ICD_ELOST;
+  memcpy(sw_backing + off, src, n);
+  return ICD_OK;
+}
+static const struct icd_bar_ops sw_ops = {.rd = sw_rd, .wr = sw_wr};
+static void h4_lost_sweep(void) {
+  alarm(60);
+  int bad = 0, cases = 0;
+  for (int ver = 2; ver <= 3; ver++)
+    for (int m = 1; m <= 2; m++)
+      for (int premap = 0; premap <= 1; premap++)
+        for (long k = 0; k < 60; k++) {
+          atomic_store(&stub_pci.state, 0);
+          atomic_store(&stub_pci.claimed, 0);
+          free((void *)dev.vram.ptr);
+          free(regs);
+          mmu_ver = ver;
+          sw_mode = 0;
+          if (start_up()) { CHECK(0, "sweep: start-up: %s", tinynv_last_error()); return; }
+          sw_backing = (uint8_t *)dev.vram.ptr;
+          dev.vram.ptr = NULL;
+          dev.vram.ops = &sw_ops;
+          if (premap) {
+            tinynv_paddr_range_t r0 = {.paddr = 0x6000000, .size = 4096};
+            if (tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000010000ull, 4096, &r0, 1, 0)) {
+              CHECK(0, "sweep: the earlier mapping: %s", tinynv_last_error()); return;
+            }
+          }
+          tinynv_paddr_range_t r = {.paddr = 0x7000000, .size = 4096};
+          unsigned before = mm.h4_collisions;
+          sw_reads = 0; sw_at = k; sw_mode = m;
+          int rc = tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000000000ull, 4096, &r, 1, 0);
+          long used = sw_reads;
+          sw_mode = 0;
+          dev.vram.ptr = sw_backing;
+          dev.vram.ops = NULL;
+          cases++;
+          const char *msg = rc ? tinynv_last_error() : "";
+          int lost = rc && strstr(msg, "lost") && icd_state(&stub_pci, NULL, 0) == ICD_ST_LOST;
+          int finished_first = !rc && used <= k;   // the mapping was done before the window went away
+          if (mm.h4_collisions != before || !(lost || finished_first)) {
+            if (bad++ < 5) printf("  sweep ver %d mode %d premap %d read %ld: rc %d, %u counted: %.160s\n", ver, m, premap,
+                                  k, rc, mm.h4_collisions - before, rc ? msg : "(mapped)");
+          }
+        }
+  CHECK(!bad, "h4_lost_sweep: %d of %d cases not reported as lost", bad, cases);
+}
+
 // ---- M3: a corrupted table pointer is not followed ----
 static void m3_corrupt_pde(void) {
   tinynv_vmap_t a;
@@ -322,7 +392,7 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     {"m3_corrupt_pde", m3_corrupt_pde},
     {"h4_stale_ours", h4_stale_ours}, {"h4_foreign_writer", h4_foreign_writer},
     {"h4_freed_then_foreign", h4_freed_then_foreign}, {"h4_lost_session", h4_lost_session},
-    {"h4_all_ones", h4_all_ones}, {"h4_refused_valloc", h4_refused_valloc},
+    {"h4_all_ones", h4_all_ones}, {"h4_refused_valloc", h4_refused_valloc}, {"h4_lost_sweep", h4_lost_sweep},
     {"palloc_zero_past_window", palloc_zero_past_window}, {"boot_mem_past_window", boot_mem_past_window},
     {"boot_mem_control", boot_mem_control}, {"buffer_zero_host", buffer_zero_host},
     {"buffer_host_va_refused", buffer_host_va_refused},

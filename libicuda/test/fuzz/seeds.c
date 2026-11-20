@@ -178,10 +178,20 @@ static void sha(void) {
   out("fuzz_sha", 4, big, 55);
 }
 
+// fuzz_image's input is the generator's choices, eight bytes each; any bytes are a cubin. A few lengths, so the first
+// inputs differ in how much of the table the fuzzer rather than the seeded generator decides.
+static void image(void) {
+  static uint8_t b[512];
+  for (int i = 0; i < 512; i++) b[i] = (uint8_t)(i * 37 + 11);
+  out("fuzz_image", 1, b, 8);
+  out("fuzz_image", 2, b, 96);
+  out("fuzz_image", 3, b, sizeof b);
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) { fprintf(stderr, "usage: seeds DIR\n"); return 2; }
   root = argv[1];
   mkdir(root, 0755);
-  elf(); fwsec(); booter(); bl(); gspq(); seq(); pt(); sha();
+  elf(); fwsec(); booter(); bl(); gspq(); seq(); pt(); sha(); image();
   return 0;
 }

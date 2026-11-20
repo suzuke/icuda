@@ -49,12 +49,30 @@ static uint64_t entry_addr(tinynv_mm_t *mm, const tinynv_pt_t *pt, uint32_t idx)
 // single memcpy into the window on the far side with no ordering promise inside it at all - which looks obviously
 // correct and would leave a moment where a half written entry is followable. (Session A's point, and the better half of
 // the reason to mirror the recording here rather than tidy it.)
+//
+// AN ENTRY WORD OF ALL ONES LATCHES THE SESSION LOST (audit H4, both fresh verifiers). Neither this driver nor GSP-RM
+// writes one - as a leaf it would be kind 0xff, above the supported 0x0f, and as a table it would be a "page" - while a
+// window onto a card that has fallen off the bus reads nothing else. So it is the card or its window that is lost, and
+// every walk below checks the session after its reads (pt_lost) and reports that, rather than a collision, a corrupted
+// entry or "a page where a table was needed" made out of the ones. No device operation is added.
 static void entry_read(tinynv_mm_t *mm, const tinynv_pt_t *pt, uint32_t idx, uint64_t w[2]) {
   uint64_t at = entry_addr(mm, pt, idx);
   w[0] = w[1] = 0;
-  if (!is_dual(mm, pt->lv)) { nv_rd_block(&mm->dev->vram, at, &w[0], 8); return; }
-  nv_rd_block(&mm->dev->vram, at + 8, &w[1], 8);
-  nv_rd_block(&mm->dev->vram, at, &w[0], 8);
+  if (!is_dual(mm, pt->lv)) nv_rd_block(&mm->dev->vram, at, &w[0], 8);
+  else {
+    nv_rd_block(&mm->dev->vram, at + 8, &w[1], 8);
+    nv_rd_block(&mm->dev->vram, at, &w[0], 8);
+  }
+  if ((w[0] == UINT64_MAX || w[1] == UINT64_MAX) && mm->dev->pci && !nv_dead(mm->dev->pci))
+    icd_latch(mm->dev->pci, ICD_ST_LOST, "a page-table entry (level %d entry %u) read as all ones: video memory is not "
+              "answering, so the card or its window is lost", pt->lv, idx);
+}
+
+// After any read or write of the tables: a lost session is reported as lost, first, whatever the reads returned.
+static int pt_lost(tinynv_mm_t *mm) {
+  if (!nv_dead(mm->dev->pci)) return 0;
+  tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "walking the page tables");
+  return 1;
 }
 
 static void entry_write(tinynv_mm_t *mm, const tinynv_pt_t *pt, uint32_t idx, const uint64_t w[2]) {
@@ -185,7 +203,9 @@ static int level_down(tinynv_pt_walk_t *c) {
   if (c->depth >= (int)(sizeof(c->stack) / sizeof(*c->stack)))
     return tinynv_fail("the page table walk is deeper than %d levels", c->depth);
 
-  if (!tinynv_pt_valid(mm, &f->pt, f->idx)) {
+  int valid = tinynv_pt_valid(mm, &f->pt, f->idx);
+  if (pt_lost(mm)) return -1;
+  if (!valid) {
     if (!c->create) return tinynv_fail("virtual address %#llx has no page table at level %d",
                                        (unsigned long long)(c->vaddr + mm->va_base), f->pt.lv);
     // Counted, because a guest can choose the shape that makes this expensive and cannot be billed for it otherwise.
@@ -204,9 +224,11 @@ static int level_down(tinynv_pt_walk_t *c) {
     uint64_t child = tinynv_mm_palloc(mm, PAGE, PAGE, 1, TINYNV_REGION_PTABLE);
     if (child == TINYNV_BAD_ADDR) return -1;
     tinynv_pt_set_entry(mm, &f->pt, f->idx, child, 1, 0, 1);
+    if (pt_lost(mm)) return -1;
   }
-  if (tinynv_pt_is_page(mm, &f->pt, f->idx))
-    return tinynv_fail("level %d entry %u is a page where a table was needed", f->pt.lv, f->idx);
+  int page = tinynv_pt_is_page(mm, &f->pt, f->idx);
+  if (pt_lost(mm)) return -1;
+  if (page) return tinynv_fail("level %d entry %u is a page where a table was needed", f->pt.lv, f->idx);
 
   int lv = f->pt.lv + 1;
   // audit M3: the child's address is read back from video memory, so it is checked against where this driver puts
@@ -214,6 +236,7 @@ static int level_down(tinynv_pt_walk_t *c) {
   // H4) would otherwise redirect the next mapping's writes into another buffer. Refused, not followed: a mapping fails,
   // an unmap fails and the memory manager wedges (tinynv_vmap_free), and the message names the entry.
   uint64_t child = entry_target(mm, &f->pt, f->idx);
+  if (pt_lost(mm)) return -1;
   if (!table_page_ok(mm, child))
     return tinynv_fail("AUDIT C-M3: level %d entry %u points at %#llx, which is not a page in this driver's page-table "
                        "region: a corrupted or foreign entry, not followed", f->pt.lv, f->idx, (unsigned long long)child);
@@ -247,7 +270,13 @@ int tinynv_pt_walk_next(tinynv_pt_walk_t *c, uint64_t *size, uint64_t *off, uint
     }
   } else {
     // looking rather than building: follow tables that already exist, and stop at the first thing that is not one
-    while (!tinynv_pt_is_page(mm, &f->pt, f->idx) && tinynv_pt_valid(mm, &f->pt, f->idx)) {
+    for (;;) {
+      int page = tinynv_pt_is_page(mm, &f->pt, f->idx);
+      if (pt_lost(mm)) return -1;
+      if (page) break;
+      int valid = tinynv_pt_valid(mm, &f->pt, f->idx);
+      if (pt_lost(mm)) return -1;
+      if (!valid) break;
       if (level_down(c)) return -1;
       f = &c->stack[c->depth - 1];
     }
@@ -321,29 +350,22 @@ static int range_is_mapped(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint6
   int rc;
   while ((rc = tinynv_pt_walk_next(&look, &left, &off, 0, &run)) > 0)
     for (uint32_t e = 0; e < run.entries; e++) {
-      // AUDIT H4 (the verifier's h4lost): on a lost session, or a card that has fallen off the bus, every read answers
-      // all ones, which is a "valid page". It was counted as a collision and reported as "already mapped", which on the
-      // card run would read as evidence for GSP-RM writing into our tables. The transport is checked before an entry
-      // means anything, and an entry of all ones - which neither this driver nor GSP-RM writes, and which reads as a
-      // page - latches the session. No read is added: the transport checks are not device operations, and the all-ones
-      // check is on the entry read the page branch always made.
-      if (nv_dead(mm->dev->pci))
-        { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
-      if (!tinynv_pt_valid(mm, &run.pt, run.idx + e)) continue;
-      if (nv_dead(mm->dev->pci))
-        { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
+      // AUDIT H4 (both fresh verifiers): on a lost session, or a card that has fallen off the bus, every read answers
+      // all ones, which is a "valid page". It was counted as a collision and reported as "already mapped" (or, from the
+      // walk, as a corrupted entry), which on the card run would read as evidence for GSP-RM writing into our tables.
+      // The session is checked after every read before an entry means anything (pt_lost), and entry_read latches an
+      // all-ones word. No read is added: neither check is a device operation.
+      int valid = tinynv_pt_valid(mm, &run.pt, run.idx + e);
+      if (pt_lost(mm)) return -1;
+      if (!valid) continue;
       uint64_t at = vaddr + run.off + (uint64_t)e * run.covers;
-      if (tinynv_pt_is_page(mm, &run.pt, run.idx + e)) {
+      int page = tinynv_pt_is_page(mm, &run.pt, run.idx + e);
+      if (pt_lost(mm)) return -1;
+      if (page) {
         if (where) *where = at;
         uint64_t w[2] = {0, 0};
         entry_read(mm, &run.pt, run.idx + e, w);
-        if (nv_dead(mm->dev->pci))
-          { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
-        if (w[0] == UINT64_MAX) {
-          icd_latch(mm->dev->pci, ICD_ST_LOST, "a page-table entry (level %d entry %u) read as all ones: video memory "
-                    "is not answering, so the card or its window is lost", run.pt.lv, run.idx + e);
-          { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
-        }
+        if (pt_lost(mm)) return -1;
         clash_lv = run.pt.lv; clash_idx = (int)(run.idx + e); clash_entry = w[0];
         return 1;
       }
@@ -475,7 +497,7 @@ int tinynv_mm_map_range(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint64_t
       for (uint32_t e = 0; e < run.entries; e++)
         tinynv_pt_set_entry(mm, &run.pt, run.idx + e, paddrs[i].paddr + run.off + (uint64_t)e * run.covers, 0,
                             flags, 1);
-    if (rc < 0) return -1;
+    if (rc < 0 || pt_lost(mm)) return -1;
   }
 
   // Mapping stays fire-and-forget on purpose, and the asymmetry is the point. If this invalidate runs ahead of the
@@ -499,7 +521,7 @@ int tinynv_mm_unmap_range(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint64
   int rc;
   while ((rc = tinynv_pt_walk_next(&w, &left, &off, 0, &run)) > 0)
     for (uint32_t e = 0; e < run.entries; e++) tinynv_pt_set_entry(mm, &run.pt, run.idx + e, 0, 0, 0, 0);
-  if (rc < 0) return -1;
+  if (rc < 0 || pt_lost(mm)) return -1;
   return mmu_invalidate(mm, root);
 }
 

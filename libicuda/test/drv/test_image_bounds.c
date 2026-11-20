@@ -53,6 +53,7 @@ static void end(void) { alarm(0); }
 #define STRTAB 3
 #define RELA 4
 #define NOBITS 8
+#define REL 9
 
 static uint8_t file[0x4000];
 
@@ -382,9 +383,9 @@ static void put_rela(int i, uint64_t off, uint32_t sym, uint32_t type) {
   memcpy(file + 0x2000 + 24 * i, r, sizeof r);
 }
 
-// 16. Two sections called .nv.constant3, an unplaced one first: the name matched the unplaced one and the placed bank's
-// relocations were dropped (verifier img2). By index (sh_info) the placed one is relocated; by name, the ambiguity is
-// refused.
+// 16. Two sections of one name, an unplaced one first (the verifier's img2 used .nv.constant3, which is now refused as
+// a doubly bound bank, case 22): the name matched the unplaced one and the placed one's relocations were dropped. By
+// index (sh_info) the placed one is relocated; by name, the ambiguity is refused.
 static void dup_name_target(void) {
   begin("dup_name_target");
   memset(file, 0, sizeof file);
@@ -394,23 +395,24 @@ static void dup_name_target(void) {
     {.sname = "", .type = 0},
     {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
     {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
-    {.sname = ".rela.nv.constant3", .type = RELA, .off = 0x2000, .size = 24, .link = 2, .info = 6},
-    {.sname = ".nv.constant3", .type = 0x70000000, .off = 0x200, .size = 0x40},
+    {.sname = ".rela.nv.data", .type = RELA, .off = 0x2000, .size = 24, .link = 2, .info = 6},
+    {.sname = ".nv.data", .type = 0x70000000, .off = 0x200, .size = 0x40},
     {.sname = ".strtab", .type = STRTAB, .off = 0x3000, .size = 0x10},
-    {.sname = ".nv.constant3", .type = PROGBITS, .off = 0x300, .size = 0x40},
+    {.sname = ".nv.data", .type = PROGBITS, .off = 0x300, .size = 0x40},
   };
   tinynv_image_t im;
   int rc = image(s, 7, "k", &im);
-  CHECK(rc == 0 && im.nrelocs == 1 && im.constbuf[3].used && im.relocs[0].at == im.constbuf[3].off + 8,
-        "dup_name_target: by sh_info, the placed bank is relocated (rc %d, %d relocations)", rc, rc ? 0 : im.nrelocs);
+  // .text.k is appended at 0 and the placed .nv.data after it, at 0x100
+  CHECK(rc == 0 && im.nrelocs == 1 && im.relocs[0].at == 0x100 + 8,
+        "dup_name_target: by sh_info, the placed one is relocated (rc %d, %d relocations)", rc, rc ? 0 : im.nrelocs);
   if (!rc) tinynv_image_free(&im);
   s[3].info = 0;
   rc = image(s, 7, "k", &im);
-  CHECK(rc != 0, "dup_name_target: by name, two sections called .nv.constant3 are refused");
+  CHECK(rc != 0, "dup_name_target: by name, two sections called .nv.data are refused");
   if (!rc) tinynv_image_free(&im);
-  s[3].info = 4;   // sh_info names the unplaced twin: skipping it would drop the placed bank's relocations
+  s[3].info = 4;   // sh_info names the unplaced twin: skipping it would drop the placed section's relocations
   rc = image(s, 7, "k", &im);
-  CHECK(rc != 0, "dup_name_target: sh_info naming the unplaced of two .nv.constant3s is refused (%d relocations)",
+  CHECK(rc != 0, "dup_name_target: sh_info naming the unplaced of two .nv.data sections is refused (%d relocations)",
         rc ? 0 : im.nrelocs);
   if (!rc) tinynv_image_free(&im);
   s[3].sname = ".rela.eh_frame";   // named for the oracle's skip, but sh_info names .text.k: refused, not dropped
@@ -419,7 +421,7 @@ static void dup_name_target(void) {
   CHECK(rc != 0, "dup_name_target: a .rela.eh_frame whose sh_info names .text.k is refused (%d relocations)",
         rc ? 0 : im.nrelocs);
   if (!rc) tinynv_image_free(&im);
-  s[3].sname = ".rela.nv.constant3";
+  s[3].sname = ".rela.nv.data";
   s[3].info = 1;   // an sh_info that names another section than the relocation section's own name does
   rc = image(s, 7, "k", &im);
   CHECK(rc != 0, "dup_name_target: sh_info and the name disagree: refused");
@@ -559,6 +561,117 @@ static void gaps_are_zero(void) {
   end();
 }
 
+// 22-24: THE SECOND FRESH VERIFIER (v3 sfuzz/real). Same rule: an ambiguous cubin is refused, never loaded wrong.
+// 22. One section per role. Two PROGBITS .text.k (vecadd.sm86 with .debug_frame renamed): image.c took the last and the
+// descriptor the first. Two sections bound to one bank (.nv.constant3 and .nv.constant03; two .nv.constant0.k): the
+// last won. A NOBITS bank had no bytes; a bank past the eight this driver binds was dropped.
+static void one_section_per_role(void) {
+  begin("one_section_per_role");
+  memset(file, 0, sizeof file);
+  static const struct { const char *a, *b; uint32_t btype; const char *what; } bad[] = {
+    {".text.k", ".text.k", PROGBITS, "two .text.k"},
+    {".nv.constant3", ".nv.constant03", PROGBITS, ".nv.constant3 and .nv.constant03"},
+    {".nv.constant0.k", ".nv.constant0.k", PROGBITS, "two .nv.constant0.k"},
+    {".nv.constant2", ".nv.constant2.k", PROGBITS, "a module bank 2 and kernel k's bank 2"},
+    {".nv.constant1", ".nv.constant3", NOBITS, "a NOBITS bank"},
+    {".nv.constant1", ".nv.constant9", PROGBITS, "bank 9"},
+    {".nv.constant1", ".nv.constant3x", PROGBITS, "a bank named .nv.constant3x"},
+  };
+  for (size_t k = 0; k < sizeof bad / sizeof *bad; k++) {
+    tinynv_section_t s[5] = {
+      {.sname = "", .type = 0},
+      {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+      {.sname = bad[k].a, .type = PROGBITS, .off = 0x200, .size = 0x40},
+      {.sname = bad[k].b, .type = bad[k].btype, .off = 0x300, .size = 0x40},
+      {.sname = ".nv.constant0.other", .type = PROGBITS, .off = 0x400, .size = 0x40},
+    };
+    tinynv_image_t im;
+    int rc = image(s, 5, "k", &im);
+    CHECK(rc != 0, "one_section_per_role: %s is refused", bad[k].what);
+    if (!rc) tinynv_image_free(&im);
+  }
+  tinynv_section_t ok[5] = {   // the control: one text, bank 3 module-wide, bank 0 of k and another kernel's bank 0
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".nv.constant3", .type = PROGBITS, .off = 0x200, .size = 0x40},
+    {.sname = ".nv.constant0.k", .type = PROGBITS, .off = 0x300, .size = 0x40},
+    {.sname = ".nv.constant0.other", .type = PROGBITS, .off = 0x400, .size = 0x40},
+  };
+  tinynv_image_t im;
+  int rc = image(ok, 5, "k", &im);
+  CHECK(rc == 0 && im.constbuf[3].used && im.constbuf[0].used && im.constbuf[0].off == 0x180,
+        "one_section_per_role: control (%s)", rc ? tinynv_last_error() : "");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 23. SHT_REL's addend is the value stored where it writes. It was overwritten with S + 0 (real .rel.debug_frame
+// sections hold 9,103 non-zero ones). A REL record of a 32-bit half, whose addend cannot be stored implicitly, is
+// refused.
+static void rel_implicit_addend(void) {
+  begin("rel_implicit_addend");
+  memset(file, 0, sizeof file);
+  uint64_t stored = 0x40;
+  memcpy(file + 0x100 + 0x10, &stored, 8);   // the implicit addend, at .text.k + 0x10
+  put_sym(1, 0, 1, 2, 8);                     // an object at 8 of .nv.global.init
+  uint64_t rel[2] = {0x10, (1ull << 32) | 2};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  tinynv_section_t s[5] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".nv.global.init", .type = PROGBITS, .off = 0x200, .size = 0x40},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+    {.sname = ".rel.text.k", .type = REL, .off = 0x2000, .size = 16, .link = 3, .info = 1},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 5, "k", &im);
+  uint64_t v = 0;
+  if (!rc) {
+    rc = tinynv_image_relocate(&im, 0x100000);
+    if (!rc) memcpy(&v, im.bytes + 0x10, 8);
+  }
+  CHECK(rc == 0 && v == 0x100000 + 0x100 + 8 + 0x40, "rel_implicit_addend: wrote %#llx, want %#llx (S + the stored A)",
+        (unsigned long long)v, 0x100000ull + 0x100 + 8 + 0x40);
+  if (!rc) tinynv_image_free(&im);
+  rel[1] = (1ull << 32) | 0x38;   // R_CUDA_32_LO in a REL section
+  memcpy(file + 0x2000, rel, sizeof rel);
+  rc = image(s, 5, "k", &im);
+  CHECK(rc != 0, "rel_implicit_addend: a REL record of a 32-bit half is refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 24. A relocation section that is not a whole number of records (the tail was ignored), and two records that write
+// the same bytes (which one lands depends on the order they are applied in).
+static void reloc_records(void) {
+  begin("reloc_records");
+  memset(file, 0, sizeof file);
+  put_sym(1, 0, 1, 1, 0);
+  static const struct { uint64_t a, b; uint32_t ta, tb; uint64_t size; int ok; const char *what; } t[] = {
+    {0x10, 0x40, 2, 2, 30, 0, "a 30-byte RELA section"},
+    {0x10, 0x10, 2, 2, 48, 0, "two R_CUDA_64 at 0x10"},
+    {0x10, 0x14, 2, 2, 48, 0, "R_CUDA_64 at 0x10 and at 0x14"},
+    {0x10, 0x0c, 2, 0x38, 48, 0, "R_CUDA_64 at 0x10 and a low half at 0xc (writes 0x10)"},
+    {0x10, 0x18, 0x38, 2, 48, 1, "control: a low half at 0x10 and R_CUDA_64 at 0x18"},
+  };
+  for (size_t k = 0; k < sizeof t / sizeof *t; k++) {
+    put_rela(0, t[k].a, 1, t[k].ta);
+    put_rela(1, t[k].b, 1, t[k].tb);
+    tinynv_section_t s[4] = {
+      {.sname = "", .type = 0},
+      {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+      {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+      {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = t[k].size, .link = 2, .info = 1},
+    };
+    tinynv_image_t im;
+    int rc = image(s, 4, "k", &im);
+    CHECK(t[k].ok ? rc == 0 : rc != 0, "reloc_records: %s is %s (%s)", t[k].what, t[k].ok ? "accepted" : "refused",
+          rc ? tinynv_last_error() : "accepted");
+    if (!rc) tinynv_image_free(&im);
+  }
+  end();
+}
+
 // 11. REPEATED REFUSED LOADS DO NOT GROW THE HEAP (audit L13; module D's fuzz_cubin found it as a leak of up to the
 // 256 MiB layout bound per cuModuleLoadData). Every refusal in the relocation loop used to return with the laid-out
 // block, the section addresses and the relocations collected so far still allocated, and neither caller can free the
@@ -629,6 +742,8 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
   {"dup_name_target", dup_name_target}, {"sym_not_in_image", sym_not_in_image},
   {"reloc_section_broken", reloc_section_broken}, {"sections_overlap", sections_overlap},
   {"gaps_are_zero", gaps_are_zero},
+  {"one_section_per_role", one_section_per_role}, {"rel_implicit_addend", rel_implicit_addend},
+  {"reloc_records", reloc_records},
 };
 
 // with an argument, that case alone (so a case that crashes the unfixed code does not hide the ones after it)

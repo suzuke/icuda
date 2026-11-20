@@ -214,5 +214,12 @@ For module D (outside module C's files, listed rather than edited):
   338 MB, on 43edf97's image.c, before its last two refusals; with the leak D's run reached 7 GB after 167k). D's `make test` on that merge: 51 runs, 0 failed. The 32 MiB image-stage bound is about legitimate
   NOBITS layouts under ASan, not the leak, and can stay. The two branches conflict only in the Makefile.
 
-Test counts added by module C: test_gspq 77 checks (+ seq 16), test_image_bounds 21 cases, test_parsers 12 checks,
-test_mm_bounds 19 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 8 libFuzzer targets (libicuda/test/fuzz).
+Test counts added by module C: test_gspq 77 checks (+ seq 16), test_image_bounds 24 cases (71 checks), test_parsers
+12 checks, test_mm_bounds 20 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 9 libFuzzer targets
+(libicuda/test/fuzz), fuzz_image among them: image.c against a reference model of its refusal rules. After the second
+fresh verifier (docs/audit/C-bringup.md, status rows "second verifier, 698cda9"), image.c refuses a duplicated kernel
+text section, a doubly bound or malformed constant bank, partial and overlapping relocation records, and applies REL's
+implicit addend; the page-table walk reports a lost session first at every level. For module D: cubin.c's descriptor
+takes the first `.text.<k>` and image.c now refuses two, so they cannot disagree on a load that succeeds; and
+tlsf.c's `tinynv_tlsf_release` walks the whole block list per call (quadratic frees over many 4 KB blocks: the cause of
+fuzz_pt's low throughput, worked around in the harness, not fixed in tlsf.c).

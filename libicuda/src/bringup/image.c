@@ -83,15 +83,19 @@ static const char *after_prefix(const char *s, const char *prefix) {
   return strncmp(s, prefix, n) ? NULL : s + n;
 }
 
-// ".nv.constant<N>" or ".nv.constant<N>.<kernel>": the bank number, or -1 if this is not a constant bank.
+// ".nv.constant<N>" or ".nv.constant<N>.<kernel>": the bank number; -1 if this is not a constant bank, -2 if it is
+// spelled as one and is not a decimal number without leading zeros (".nv.constant03" would bind bank 3 beside a
+// ".nv.constant3" - the second fresh verifier - so it is refused rather than read either way).
 static int constbank_of(const char *name, const char **rest) {
   const char *p = after_prefix(name, ".nv.constant");
   if (!p || *p < '0' || *p > '9') return -1;
-  int n = 0;
+  if (p[0] == '0' && p[1] >= '0' && p[1] <= '9') return -2;
+  int n = 0, digits = 0;
   while (*p >= '0' && *p <= '9') {
-    if (n > 100000) return -1;   // no bank number is this long; and n * 10 must not overflow
+    if (++digits > 6) return -2;   // no bank number is this long; and n * 10 must not overflow
     n = n * 10 + (*p++ - '0');
   }
+  if (*p && *p != '.') return -2;
   *rest = p;
   return n;
 }
@@ -237,19 +241,41 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
   // Where this kernel's code and constant banks ended up. Bank 0 belongs to the kernel and is named after it; the higher
   // banks belong to the module. The oracle takes whichever ".nv.constant0.*" it meets last, which is right for a cubin
   // holding one kernel and wrong for ours, where a single ggml cubin holds thousands - so bank 0 is matched by name.
+  // EXACTLY ONE SECTION OF EACH KIND (the second fresh verifier). With two `.text.<kernel>` sections this took the last
+  // and cubin.c's descriptor the first, so the launch and the image disagreed about where the code is; with two
+  // sections bound to one bank (`.nv.constant3` and `.nv.constant03`, or two `.nv.constant0.<kernel>`) the last won.
+  // Each is refused, as is a bank this driver cannot bind (number 8 or more) and a bank that is not PROGBITS: a NOBITS
+  // bank would be given no bytes and so read as whatever followed it, and no compiler output has one (none of the 265
+  // cubins on this machine). With one text section, image.c and the descriptor use the same one.
   int found = 0;
   for (int i = 0; i < c->nsections; i++) {
     const char *rest, *sname = c->sections[i].sname;
-    if (c->sections[i].type != SHT_PROGBITS) continue;
-    if ((rest = after_prefix(sname, ".text.")) && !strcmp(rest, kernel)) { out->text_off = addr[i]; found = 1; }
+    if ((rest = after_prefix(sname, ".text.")) && !strcmp(rest, kernel)) {
+      if (found++ || c->sections[i].type != SHT_PROGBITS) {
+        tinynv_fail("cubin: kernel %s's code is %s: refused, as the launch and the image could use different ones",
+                    kernel, found > 1 ? "in more than one section" : "not a PROGBITS section");
+        found = -1;
+        break;
+      }
+      out->text_off = addr[i];
+    }
     int bank = constbank_of(sname, &rest);
-    if (bank < 0 || bank >= TINYNV_MAX_CONSTBUFS) continue;
+    if (bank == -1) continue;
+    if (bank == -2) { tinynv_fail("cubin: %s is not a constant bank's name", sname); found = -1; break; }
     if (*rest && (*rest != '.' || strcmp(rest + 1, kernel))) continue; // another kernel's bank
     if (bank == 0 && !*rest) continue;                                 // a bank 0 with no kernel name is not one
+    if (bank >= TINYNV_MAX_CONSTBUFS || c->sections[i].type != SHT_PROGBITS || out->constbuf[bank].used) {
+      tinynv_fail("cubin: constant bank %d of kernel %s (%s) is %s", bank, kernel, sname,
+                  bank >= TINYNV_MAX_CONSTBUFS ? "past the banks this driver binds"
+                  : c->sections[i].type != SHT_PROGBITS ? "not a PROGBITS section" : "bound by two sections");
+      found = -1;
+      break;
+    }
     out->constbuf[bank].off = addr[i];
     out->constbuf[bank].size = c->sections[i].size;
     out->constbuf[bank].used = 1;
   }
+  if (found < 0) { free(addr); free(bytes); memset(out, 0, sizeof *out); return -1; }
   if (!found) { free(addr); free(bytes); return tinynv_fail("cubin: no code for a kernel called %s", kernel); }
 
   // The relocations, resolved to image offsets on both ends: where to write, and what to write there. A layout-only
@@ -261,6 +287,11 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     const tinynv_section_t *s = &c->sections[i];
     if (s->type != SHT_RELA && s->type != SHT_REL) continue;
     uint64_t ent = s->type == SHT_RELA ? 24 : 16;
+    if (s->size % ent) {   // a trailing partial record was ignored (the second fresh verifier)
+      tinynv_fail("cubin: %s is %llu bytes, not a whole number of %llu byte records", s->sname,
+                  (unsigned long long)s->size, (unsigned long long)ent);
+      goto fail;
+    }
     const char *target = after_prefix(s->sname, s->type == SHT_RELA ? ".rela" : ".rel");
     // THE TARGET, BY INDEX. A loaded kernel must never come out silently wrong, so a relocation section that is
     // inconsistent or ambiguous refuses the load, and one is skipped only when its target is unambiguously not loaded.
@@ -396,6 +427,18 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
                     (unsigned long long)tsize, len);
         goto fail;
       }
+      // SHT_REL: THE ADDEND IS THE VALUE ALREADY STORED WHERE IT WRITES (the ELF rule for REL; the second fresh
+      // verifier). It was overwritten with S + 0, dropping it: the repo's and ggml's cubins carry 9,103 non-zero ones in
+      // `.rel.debug_frame` (their `.rel.nv.constant4` addends are all zero). Read here, for R_CUDA_64, from the section's
+      // bytes as placed; `at + 8 <= len` was checked above. A 32-bit half cannot carry its addend implicitly (a high half
+      // holds only the top of it), and none of those cubins has one in a REL section: refused.
+      if (s->type == SHT_REL) {
+        if (type != R_CUDA_64) {
+          tinynv_fail("cubin: %s holds a relocation of type %#x, whose implicit addend cannot be read", s->sname, type);
+          goto fail;
+        }
+        addend = (int64_t)rd64(bytes + at);
+      }
       if (out->nrelocs == cap_rel) {
         if (cap_rel > (1 << 24)) { tinynv_fail("cubin: more than %d relocations", 1 << 24); goto fail; }
         cap_rel = cap_rel ? cap_rel * 2 : 16;
@@ -406,6 +449,27 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
       out->relocs[out->nrelocs++] = (tinynv_reloc_t){.at = at, .target = target,
                                                     .type = type, .addend = addend, .undefined = undefined};
     }
+  }
+
+  // NO TWO RELOCATIONS WRITE THE SAME BYTES (the second fresh verifier): which one lands depends on the order they are
+  // applied in, so the result is not a property of the cubin. R_CUDA_64 writes [at, at + 8), the 32-bit halves
+  // [at + 4, at + 8). None of the 265 cubins on this machine has an overlap.
+  if (out->nrelocs > 1) {
+    span_t *w = calloc((size_t)out->nrelocs, sizeof *w);
+    if (!w) { tinynv_fail("out of memory for %d relocation spans", out->nrelocs); goto fail; }
+    for (int k = 0; k < out->nrelocs; k++) {
+      uint64_t lo = out->relocs[k].at + (out->relocs[k].type == R_CUDA_64 ? 0 : 4);
+      w[k] = (span_t){lo, out->relocs[k].at + 8, k};
+    }
+    qsort(w, (size_t)out->nrelocs, sizeof *w, span_cmp);
+    for (int k = 1; k < out->nrelocs; k++)
+      if (w[k].lo < w[k - 1].hi) {
+        unsigned long long a1 = w[k - 1].lo, a2 = w[k].lo;
+        free(w);
+        tinynv_fail("cubin: two relocations write overlapping bytes (at %#llx and %#llx)", a1, a2);
+        goto fail;
+      }
+    free(w);
   }
 
   free(addr);

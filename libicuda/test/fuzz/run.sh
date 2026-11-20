@@ -25,7 +25,9 @@ fi
 if [ $mode = libfuzzer ]; then
   lcc=$cc; lib_flags="$cflags $san -fsanitize=fuzzer-no-link"; link="-fsanitize=fuzzer $san -Wl,-ld_classic"
 else
-  lcc=cc; lib_flags="$cflags $san"; link="$san"
+  # driver.c calls LLVMFuzzerInitialize only where a harness defines it (fuzz_pt); Apple's linker refuses the weak
+  # reference unresolved without -U, so before this every other target failed to link in this mode
+  lcc=cc; lib_flags="$cflags $san"; link="$san"; [ "$(uname)" = Darwin ] && link="$link -Wl,-U,_LLVMFuzzerInitialize"
   echo "fuzz-c: libFuzzer is not usable with $cc ($(tail -1 "$fz/logs/probe.log" 2>/dev/null)); running seeds and ${FUZZ_LOOP_N:-100000} mutated inputs per target instead"
 fi
 echo "fuzz-c: mode $mode, compiler $lcc"

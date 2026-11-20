@@ -49,7 +49,7 @@ DRV_TESTS += test_gspq test_image_bounds test_parsers test_mm_bounds test_bringu
 # loop. Every target runs FUZZ_SECONDS, in parallel. The 5-minute campaign is `make fuzz-c FUZZ_SECONDS=300`.
 FUZZ_CC ?= /opt/homebrew/opt/llvm/bin/clang
 FUZZ_SECONDS ?= 60
-FUZZ_TARGETS := fuzz_fwsec fuzz_elf fuzz_booter fuzz_bl fuzz_gspq fuzz_seq fuzz_pt fuzz_sha
+FUZZ_TARGETS := fuzz_fwsec fuzz_elf fuzz_booter fuzz_bl fuzz_gspq fuzz_seq fuzz_pt fuzz_sha fuzz_image
 fuzz-c:
 	FUZZ_CC="$(FUZZ_CC)" DRV_INC="$(DRV_INC)" bash libicuda/test/fuzz/run.sh $(abspath $(B))/fuzz $(FUZZ_SECONDS) $(FUZZ_TARGETS)
 .PHONY: fuzz-c
