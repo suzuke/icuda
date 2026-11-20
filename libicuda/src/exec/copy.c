@@ -80,17 +80,8 @@ static int ce_submit(tinynv_exec_t *ex, const uint64_t want[2], uint64_t dst, ui
 // test_hw_ce_overlap run read exactly that back); (2) the pending chain is handed over; (3) everything staged is
 // announced. (2) and (3) are what let kernels already issued start BEFORE the caller blocks in the staging memcpy.
 static int ce_prepare(tinynv_exec_t *ex) {
-  if (tinynv_exec_flush(ex)) return -1;   // the chain, and any held bytes, which ride at its head
-  if (ex->inline_pend_n) {                // nothing was pending to carry them: a compute batch of their own
-    uint64_t va;
-    tinynv_cmdbuf_t c;
-    if (exi_batch_begin(ex, &ex->g->gsp.compute_q, 40, &c, &va)) return -1;
-    ex->submitting_inline = 1;
-    int rc = exi_run(ex, &ex->g->gsp.compute_q, &c, va);
-    ex->submitting_inline = 0;
-    if (rc) return -1;
-  }
-  return tinynv_submit_ring(ex->g);
+  if (exi_flush_held(ex)) return -1;   // the chain, and any held bytes (at its head, or in a batch of their own)
+  return exi_ring(ex);
 }
 
 // Wait until nothing is still reading staging buffer s, so the processor may write into it. With one buffer this was

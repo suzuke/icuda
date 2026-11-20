@@ -6,6 +6,7 @@
 //   h_fail_cmd       the Nth encoder call from now refuses (1 = the next one), as a full command buffer would
 //   h_fail_launch    the next launch method refuses; h_fail_copy the next copy method
 //   h_fail_submit    the next staged submit refuses, as a transport write that did not land (D-H3)
+//   h_fail_ring      the next ring announcement refuses; h_gsp_fault the next firmware poll reports a fault
 //   h_retire         0: a submitted batch's releases land at once (the default); 1: they land only when
 //                    h_retire_now() runs, from any thread, as a busy engine would land them later
 // Include it in exactly one translation unit, after defining nothing.
@@ -27,7 +28,7 @@ static struct { int kind, batch; uint64_t a, b; } ev[4096];
 static int nev, batch;
 static uint64_t sem_base;
 static pthread_mutex_t h_mu = PTHREAD_MUTEX_INITIALIZER;   // the record is shared when several threads drive the exec
-static int h_fail_cmd, h_fail_submit, h_retire, h_fail_launch, h_fail_copy;
+static int h_fail_cmd, h_fail_submit, h_retire, h_fail_launch, h_fail_copy, h_fail_ring, h_gsp_fault;
 static void rec(int kind, uint64_t a, uint64_t b) {
   pthread_mutex_lock(&h_mu);
   if (nev < 4096) { ev[nev].kind = kind; ev[nev].batch = batch; ev[nev].a = a; ev[nev].b = b; nev++; }
@@ -98,7 +99,11 @@ int tinynv_submit(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32
   pthread_mutex_lock(&h_mu); batch++; pthread_mutex_unlock(&h_mu);
   return 0;
 }
-int tinynv_submit_ring(tinynv_gpu_t *g) { (void)g; return 0; }
+int tinynv_submit_ring(tinynv_gpu_t *g) {
+  (void)g;
+  if (h_fail_ring) { h_fail_ring = 0; return tinynv_fail("test: the ring announcement did not land (h_fail_ring)"); }
+  return 0;
+}
 int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) { return tinynv_submit(g, q, cmdbuf_va, dwords); }
 uint64_t tinynv_arena_place(const tinynv_exec_region_t *rg, uint64_t bytes, uint64_t align, int *wrap) {
   (void)align; *wrap = 0;
@@ -117,7 +122,7 @@ int tinynv_qmd_link_check(const tinynv_qmd_t *q, int releases, uint64_t want_pay
 }
 int tinynv_qmd_membar(tinynv_qmd_t *q, int membar) { (void)q; (void)membar; return 0; }
 int tinynv_qmd_release_clear(tinynv_qmd_t *q) { (void)q; return 0; }
-int tinynv_gsp_poll(tinynv_gpu_t *g) { (void)g; return 0; }
+int tinynv_gsp_poll(tinynv_gpu_t *g) { (void)g; if (h_gsp_fault) { h_gsp_fault = 0; return 1; } return 0; }
 void tinynv_note_host_write(const void *dst, size_t n, const char *what) { (void)dst; (void)n; (void)what; }
 void tinynv_note_host_region(const void *base, size_t n, const char *what) { (void)base; (void)n; (void)what; }
 
@@ -143,7 +148,7 @@ static tinynv_exec_t *fresh(void) {
   ex.inline_upload = 1; ex.inline_pend_max = 16; ex.inline_pend_bytes_max = 8192;
   ex.inline_max = 4096;
   nev = 0; batch = 0; nplaced = 0; cur = &ex;
-  h_fail_cmd = h_fail_submit = h_retire = h_fail_launch = h_fail_copy = 0;
+  h_fail_cmd = h_fail_submit = h_retire = h_fail_launch = h_fail_copy = h_fail_ring = h_gsp_fault = 0;
   memset(h_owed, 0, sizeof h_owed);
   return &ex;
 }

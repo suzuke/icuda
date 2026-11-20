@@ -482,6 +482,21 @@ static int flush_chain(tinynv_exec_t *ex) {
   return 0;
 }
 
+// The chain, and then any uploads still held for a batch to carry (nothing was pending to carry them): a compute batch of
+// their own. After this nothing the caller asked for is still only in host memory. D-H8: a drain that left held bytes
+// behind returned with an upload into memory its caller was about to unmap still to be sent.
+int exi_flush_held(tinynv_exec_t *ex) {
+  if (tinynv_exec_flush(ex)) return -1;
+  if (!ex->inline_pend_n) return 0;
+  uint64_t va;
+  tinynv_cmdbuf_t c;
+  if (exi_batch_begin(ex, &ex->g->gsp.compute_q, 40, &c, &va)) return -1;
+  ex->submitting_inline = 1;
+  int rc = exi_run(ex, &ex->g->gsp.compute_q, &c, va);
+  ex->submitting_inline = 0;
+  return rc ? -1 : 0;
+}
+
 // D-H5: the chain is taken off the pending list before anything that can fail, so a flush that fails has lost the
 // caller's launches; and in_chain_flush, set part-way through, is cleared here on every exit rather than at one line
 // nine failure returns away from where it was set. A failed flush poisons the exec with its cause.

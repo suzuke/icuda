@@ -7,6 +7,8 @@
 // PRE-REGISTERED (before the fix, 3e5c1aa's split): a launch method refused inside a flush leaves in_chain_flush set
 // and the next upload, copy and wait go ahead; a refused copy method and a refused submit leave nothing behind and the
 // next call goes ahead. Every arm fails.
+// PRE-REGISTERED (verifier, 2026-11-20): `fault` fails with the flush wrapper's poison removed; `ring` and `ringce` fail
+// before exi_ring (the query failed and nothing was poisoned).
 #include "exec_harness.h"
 
 static int poisoned_says(const char *what) {
@@ -48,6 +50,31 @@ int main(void) {
     h_fail_submit = 1;
     CHECK(tinynv_exec_flush(ex) == -1, "submit: a submit that did not land did not fail the flush");
     after_poison(ex, "submit", "h_fail_submit");
+  }
+  { // (verifier) a failure inside the flush that nothing below poisons - the firmware reports a fault after the chain
+    // went: only the flush wrapper's own poison (flush.c) catches it
+    tinynv_exec_t *ex = fresh();
+    launch(ex, 0xA000);
+    h_gsp_fault = 1;
+    CHECK(tinynv_exec_flush(ex) == -1, "fault: a reported fault did not fail the flush");
+    after_poison(ex, "fault", "gsp-rm reported a fault");
+  }
+  { // (verifier) a ring announcement that fails leaves staged work unannounced: every exec ring call poisons
+    tinynv_exec_t *ex = fresh();
+    launch(ex, 0xA000);
+    CHECK(!tinynv_exec_flush(ex), "ring: flush: %s", tinynv_last_error());
+    h_fail_ring = 1;
+    CHECK(tinynv_exec_reached(ex, ex->reserved) == -1, "ring: a failed announcement did not fail the query");
+    after_poison(ex, "ring", "h_fail_ring");
+  }
+  { // ...the copy channel's query too (timeline.c), with the dedicated channel in use
+    tinynv_exec_t *ex = fresh();
+    ex->ce_route = 1;
+    ex->ce_reserved = 1;
+    h_fail_ring = 1;
+    CHECK(tinynv_exec_reached_ce(ex, 1) == -1, "ringce: a failed announcement did not fail the query");
+    ex->ce_route = 0;
+    after_poison(ex, "ringce", "h_fail_ring");
   }
   { // the control: nothing failed, nothing is poisoned
     tinynv_exec_t *ex = fresh();

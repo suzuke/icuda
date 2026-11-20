@@ -93,7 +93,7 @@ int tinynv_exec_graph_launch(tinynv_exec_t *ex, tinynv_graph_rec_t *r) {
     // memory across the link for the whole of the chain before them). One chain of lookahead, like the host has.
     if (ex->graph_pace && k >= 2) {
       double t0 = exi_now();
-      if (tinynv_submit_ring(ex->g)) return -1;   // what is staged must be announced before anything is waited for
+      if (exi_ring(ex)) return -1;   // what is staged must be announced before anything is waited for
       double next_probe = t0 + PROBE_AFTER_S;
       while (exi_sem_read_slot(ex, 0) < at0 + (uint64_t)k - 2) {
         double t = exi_now();

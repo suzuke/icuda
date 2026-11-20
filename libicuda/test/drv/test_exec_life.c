@@ -276,6 +276,19 @@ static void arm_load(void) {
   }
 }
 
+// D-H8 on its own (verifier, 2026-11-20): idle must leave nothing held. An upload small enough to ride the next batch is
+// held in host memory; idle used to flush only a pending chain, so with no chain it returned with the bytes still held,
+// and a caller unmapping the destination (the failed-load path) relied on an earlier failure having poisoned the exec.
+// PRE-REGISTERED: before exi_flush_held, idle returns 0 with the upload still held (1 check fails).
+static void arm_held(void) {
+  tinynv_exec_t *ex = life();
+  static uint32_t data[16] = {1, 2, 3};
+  CHECK(!tinynv_exec_upload(ex, 0x5000, data, sizeof data), "held: upload: %s", tinynv_last_error());
+  if (!ex->inline_pend_n) { CHECK(0, "held: the upload was not held, so the arm tests nothing"); return; }
+  CHECK(!tinynv_exec_idle(ex), "held: idle: %s", tinynv_last_error());
+  CHECK(ex->inline_pend_n == 0, "held: idle returned with %u uploads still held for a later batch", ex->inline_pend_n);
+}
+
 // D-H4: what the exit teardown does to the exec frees nothing - with work still owed, nothing it held is given back
 // (the session's end is where that happens, after icudad has cleared bus mastering)
 static void arm_putdown(void) {
@@ -332,6 +345,7 @@ int main(int argc, char **argv) {
   ARM("load") arm_load();
   ARM("qmd") arm_qmd();
   ARM("putdown") arm_putdown();
+  ARM("held") arm_held();
   printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }

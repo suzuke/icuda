@@ -17,6 +17,22 @@ int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) {
   return tinynv_fail("the exec is poisoned (%s): nothing more is built, submitted or waited for", ex->poison_why);
 }
 
+// The ring, announced (or an asynchronous announcement completed) from inside the exec. A ring that fails leaves
+// staged work unannounced, whose values may then never be released (D-H3): every such failure poisons, with its
+// cause. The only ring calls in the exec are these two and the submit path's own (batch.c), which poisons too.
+int exi_ring(tinynv_exec_t *ex) {
+  if (!tinynv_submit_ring(ex->g)) return 0;
+  char why[200];
+  snprintf(why, sizeof why, "%s", tinynv_last_error());
+  return exi_poison(ex, "staged work could not be announced (%s)", why);
+}
+int exi_ring_complete(tinynv_exec_t *ex) {
+  if (!tinynv_submit_ring_complete(ex->g)) return 0;
+  char why[200];
+  snprintf(why, sizeof why, "%s", tinynv_last_error());
+  return exi_poison(ex, "an asynchronous announcement did not complete (%s)", why);
+}
+
 int exi_refuse(tinynv_exec_t *ex) {
   if (ex->batch_open && !ex->poisoned) {
     char why[200];
@@ -84,7 +100,7 @@ static uint64_t ce_read(tinynv_exec_t *ex) {
 int exi_ce_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
   if (value > ex->ce_reserved) value = ex->ce_reserved;
   if (!value || ce_read(ex) >= value) return 0;
-  if (tinynv_submit_ring(ex->g)) return -1;
+  if (exi_ring(ex)) return -1;
   double t0 = exi_now(), deadline = t0 + seconds, next_probe = t0 + PROBE_AFTER_S;
   while (ce_read(ex) < value) {
     double t = exi_now();
@@ -159,14 +175,14 @@ void tinynv_exec_order_wait(tinynv_exec_t *ex, const uint64_t q[2], uint64_t ce,
 int tinynv_exec_reached_ce(tinynv_exec_t *ex, uint64_t value) {
   if (!ex->ce_route || !value) return 1;
   if (value > ex->ce_reserved) value = ex->ce_reserved;
-  if (tinynv_submit_ring(ex->g)) return -1;
+  if (exi_ring(ex)) return -1;
   return ce_read(ex) >= value;
 }
 
 int tinynv_exec_reached(tinynv_exec_t *ex, uint64_t value) {
   // Staged and not announced is work the engine has not been told about: announce it first, exactly as the wait does,
   // or a query of an event recorded behind it would read "not yet" forever.
-  if (tinynv_submit_ring(ex->g)) return -1;
+  if (exi_ring(ex)) return -1;
   return exi_sem_reached(ex, value);
 }
 
@@ -182,8 +198,7 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
   // D-M6: taken once, here, so a wait nested below a yielding one (none today) could never give the lock up too
   int may_yield = ex->yield_next && ex->unlock && ex->relock;
   ex->yield_next = 0;
-  if (tinynv_submit_ring(ex->g)) { char why[200]; snprintf(why, sizeof why, "%s", tinynv_last_error());
-                                   return exi_poison(ex, "staged work could not be announced (%s)", why); }
+  if (exi_ring(ex)) return -1;
   PROF_START(ex);
   uint64_t was = ex->prof_ns[PROF_WAIT];
   int spun = 0;
@@ -566,14 +581,22 @@ static int idle(tinynv_exec_t *ex, int yield) {
   // because a function that faults when it could refuse makes its caller's mistake unreadable, and the whole cost of
   // that afternoon was in the unreadability rather than in the mistake.
   if (!ex || !ex->g) return -1;
-  if (tinynv_exec_flush(ex)) return -1;
+  // D-H8: held uploads too, not only the chain. A caller about to unmap memory (a failed module load) relies on idle
+  // meaning nothing is still to land in it; held bytes would ride the next batch, after the unmap.
+  if (exi_flush_held(ex)) return -1;
+  // What "everything" is, fixed now: with a yielding wait another thread may submit while this one polls (D-M6), and
+  // its work is not covered by this wait.
+  uint64_t upto = ex->timeline, ce_upto = ex->ce_reserved;
   // Both channels are tried even when the first fails: a teardown deciding whether the card is quiet needs both answers,
   // and the copy channel's wait must not be skipped because compute timed out.
-  int bad = (yield ? tinynv_exec_wait_yield(ex, ex->timeline, 30.0) : tinynv_exec_wait(ex, ex->timeline, 30.0)) != 0;
+  int bad = (yield ? tinynv_exec_wait_yield(ex, upto, 30.0) : tinynv_exec_wait(ex, upto, 30.0)) != 0;
   // and the dedicated copy channel's, which is a different counter: "everything" means both
-  if (ex->ce_route && exi_ce_wait(ex, ex->ce_reserved, 30.0)) bad = 1;
+  if (ex->ce_route && exi_ce_wait(ex, ce_upto, 30.0)) bad = 1;
   if (bad) return -1;
-  ex->needs_wait = 0;
+  // Cleared only when what was waited for is still everything that was submitted. The verifier's race (needswait.c,
+  // 3 of 3): a launch flushed by another thread during the yield was outstanding when this cleared the flag, and the
+  // next stream sync then flushed and returned without waiting for it. Work submitted after `upto` keeps it set.
+  if (ex->timeline == upto && ex->ce_reserved == ce_upto) ex->needs_wait = 0;
   return 0;
 }
 

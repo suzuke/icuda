@@ -144,5 +144,8 @@ void exi_postmortem_desc(tinynv_exec_t *ex, uint64_t head_off);   // diag.c
 // D-H5: the poisoned state (timeline.c). exi_poison records the first cause and returns -1; exi_refuse is every entry
 // point's first line: it poisons on a batch left open by an earlier call, and refuses while poisoned.
 int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+int exi_flush_held(tinynv_exec_t *ex);      // the chain and every held upload handed over (flush.c)
+int exi_ring(tinynv_exec_t *ex);            // tinynv_submit_ring, poisoning on failure (timeline.c)
+int exi_ring_complete(tinynv_exec_t *ex);   // tinynv_submit_ring_complete, likewise
 int exi_refuse(tinynv_exec_t *ex);
 #endif

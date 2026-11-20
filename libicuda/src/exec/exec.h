@@ -343,6 +343,15 @@ typedef struct {
   // `waiters` counts the waits that are polling with the lock given up; `closing` tells them the exec is going away,
   // and the teardown sets it and drains `waiters` before tinynv_exec_fini. All of these are read and written only with
   // the lock held.
+  //
+  // KNOWN REMAINDER (D-M6, not fixed): the waits that keep the lock - an arena lap or a stage claim inside a copy or a
+  // launch, a copy's own completion wait, and the whole boot (tinynv.c) - stall every other thread for as long as they
+  // wait, up to their 30 s bound (a boot, longer). They are bounded, and none waits on another thread, so nothing
+  // deadlocks; another thread is late, never stuck. They keep it because what they hold is half built (a batch begun,
+  // a staging buffer claimed, a chain taken), and a second thread let in then would build on it. Giving the lock up
+  // there means making that state safe to share, which is a redesign of the copy and launch paths, not a fix.
+  // And because another thread can submit while a yielding wait polls, the wait's own target is fixed when it starts:
+  // idle clears needs_wait only if nothing was submitted after that target (verifier, needswait).
   void (*unlock)(void *), (*relock)(void *);
   void *lock_arg;
   int yield_next, waiters, closing;

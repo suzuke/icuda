@@ -381,7 +381,7 @@ int tinynv_exec_run_inner(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tiny
   // have rung it, and the host spent those microseconds building rather than waiting.
   if (ex->ring_async && ex->nchain == 16 && ex->g->ring_pending) {
     PROF_START(ex);
-    int rc = tinynv_submit_ring_complete(ex->g);
+    int rc = exi_ring_complete(ex);
     PROF_END(ex, PROF_RING);
     if (rc) return -1;
   }

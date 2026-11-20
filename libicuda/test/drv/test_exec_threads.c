@@ -71,6 +71,38 @@ static void arm_yield(void) {
   h_retire_now();
 }
 
+// needswait (verifier, 2026-11-20, needswait.c): thread A's stream sync (idle, yielding) is waiting for T0; during its
+// yield thread B flushes a launch (T1) that the engine has not finished. When A returns, B's work is still outstanding,
+// so tinynv_exec_needs_wait must say 1 - cudaStreamSynchronize only waits when it does. idle cleared the flag after any
+// successful wait, and the next sync then flushed and returned with B's kernel still running (3 of 3 runs).
+// PRE-REGISTERED: with idle clearing needs_wait unconditionally, this arm fails.
+static int idle_rc = -2;
+static void *idler(void *arg) { (void)arg; pthread_mutex_lock(&mu); idle_rc = tinynv_exec_idle_yield(ex); pthread_mutex_unlock(&mu); return NULL; }
+static void arm_needswait(void) {
+  ex = fresh();
+  ex->unlock = u; ex->relock = l; ex->lock_arg = &mu;
+  h_retire = 1;
+  pthread_mutex_lock(&mu);
+  uint64_t t0 = submit_one();
+  pthread_mutex_unlock(&mu);
+  pthread_t a;
+  pthread_create(&a, NULL, idler, NULL);
+  nap_us(50000);   // A is polling, with the lock given up
+  int got = lock_within(1.0);
+  CHECK(got, "needswait: could not take the lock while A's sync polled");
+  uint64_t t1 = 0;
+  if (got) { t1 = submit_one(); pthread_mutex_unlock(&mu); }
+  nap_us(50000);
+  pthread_mutex_lock(&h_mu); h_land(0, t0); pthread_mutex_unlock(&h_mu);   // the engine finishes A's work only
+  pthread_join(a, NULL);
+  pthread_mutex_lock(&mu);
+  CHECK(idle_rc == 0, "needswait: A's sync failed: %s", tinynv_last_error());
+  CHECK(t1 > t0 && tinynv_exec_needs_wait(ex), "needswait: B's launch (%llu) is outstanding and needs_wait says 0",
+        (unsigned long long)t1);
+  pthread_mutex_unlock(&mu);
+  h_retire_now();
+}
+
 #define THREADS 4
 #define ROUNDS 150
 static atomic_int stop, bad;
@@ -110,6 +142,7 @@ int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   if (!only || !strcmp(only, "yield")) arm_yield();
   if (!only || !strcmp(only, "stress")) arm_stress();
+  if (!only || !strcmp(only, "needswait")) arm_needswait();
   printf(fails ? "%d of %d checks failed\n" : "exec threads: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
