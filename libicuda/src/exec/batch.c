@@ -205,9 +205,9 @@ int exi_batch_begin(tinynv_exec_t *ex, tinynv_queue_t *q, uint32_t dwords, tinyn
     if (rc) return -1;
   }
   // D-H5: from here this batch commits state (the chain's and the held uploads' CE need, the acquires it claims, the
-  // arena space) that only its submit makes true. It is open until submit_batch takes it; one abandoned on a failure
-  // below or in the caller poisons the exec at the next entry (exi_refuse).
-  ex->batch_open++;
+  // arena space) that only its submit makes true. It is counted open once it holds its command space (below), and stays
+  // open until submit_batch takes it; one abandoned on a failure after that, here or in the caller, poisons the exec at
+  // the next entry (exi_refuse). A failure to get the space poisons here, by name.
   // The refill's head timestamp, and it has to be built here rather than in run(): run() is handed a command buffer
   // that already holds the batch's launches, so anything it appends times the end. One semaphore method is six dwords
   // and the space for it is reserved here, by the only code that knows the batch has not been sized for it.
@@ -238,8 +238,21 @@ int exi_batch_begin(tinynv_exec_t *ex, tinynv_queue_t *q, uint32_t dwords, tinyn
     if (ce_need <= ex->ce_acq[q == &ex->g->gsp.copy_q]) ce_need = 0;
   }
   uint32_t cq = ce_need ? 6u : 0u;
+  // Not counted open until the space is held, and that order is the fix for the first model's card run (2026-11-20,
+  // logs/card-fault-20261120-150014-model client.err:1863). Taking the space can come round the command region, and
+  // coming round flushes (tinynv_exec_flush) or waits for the piece's last lap (tinynv_exec_wait): the driver's own
+  // work, done for this batch. Both are entries that ask exi_refuse first, and with this batch already counted they read
+  // it as abandoned and poisoned a healthy exec, quoting whatever error was last recorded - there, the boot's tolerated
+  // RM_USER_SHARED_DATA refusal (sensors_init), which made it look like a mid-decode RM_ALLOC. macuda (exec.c arena()
+  // flush and wait) has no such count, which is why it laps the same model's command region and decodes on.
   uint32_t *w = cmd_space(ex, dwords + inl + sq + cq + (head_ts ? 12u : 0u), va);
-  if (!w) return -1;
+  if (!w) {
+    char why[200];
+    snprintf(why, sizeof why, "%s", tinynv_last_error());
+    exi_poison(ex, "a batch could not get its command space (%s)", why);
+    return -1;   // literally: exi_poison is in another file, and the analyzer cannot see that it never returns 0
+  }
+  ex->batch_open++;
   *c = (tinynv_cmdbuf_t){.words = w, .n = 0, .cap = dwords + inl + sq + cq + (head_ts ? 12u : 0u)};
   // Synchronously there is nothing to order against: the previous batch was waited on before this one was built, so
   // the acquire would always be already satisfied. Leaving it out is what makes TINYNV_SYNC=1 the pre-d29cb32 path

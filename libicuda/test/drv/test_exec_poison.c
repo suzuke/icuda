@@ -9,7 +9,23 @@
 // next call goes ahead. Every arm fails.
 // PRE-REGISTERED (verifier, 2026-11-20): `fault` fails with the flush wrapper's poison removed; `ring` and `ringce` fail
 // before exi_ring (the query failed and nothing was poisoned).
+// PRE-REGISTERED (fix/rmalloc-0x56, 2026-11-20): `lap` fails on 75c9eb7. The first model on the card (logs/card-fault-
+// 20261120-150014-model, client.err:1863) was poisoned with "a batch was begun and never handed over (gsp-rm refused rpc
+// 103 with result 0x56)" while decoding correctly: batch_begin counts its batch open before it takes command space, the
+// arena then waits for a piece's last lap (or flushes on a wrap) through tinynv_exec_wait/flush, and their exi_refuse
+// read the batch being built as abandoned. The 0x56 was the boot's tolerated RM_USER_SHARED_DATA refusal (gsp.c
+// sensors_init), still in the error slot: no RM_ALLOC was made mid-decode. `wrap` (the command region coming round, which
+// macuda's run of the same model does once) is the path the card took; `lap` is the piece wait on a later lap.
 #include "exec_harness.h"
+#include <time.h>
+
+static void *land_later(void *arg) {
+  (void)arg;
+  struct timespec ts = {0, 20 * 1000 * 1000};
+  nanosleep(&ts, NULL);
+  h_retire_now();
+  return NULL;
+}
 
 static int poisoned_says(const char *what) {
   int ok = strstr(tinynv_last_error(), "poisoned") != NULL;
@@ -105,6 +121,54 @@ int main(void) {
     int before = count(EV_SUBMIT);
     after_poison(ex, "latch", "latched by another caller");
     CHECK(count(EV_SUBMIT) == before, "latch: %d submissions after the latch", count(EV_SUBMIT) - before);
+  }
+  { // (fix/rmalloc-0x56) a batch whose command space waits for the engine: the arena enters a piece last used by work
+    // still running, inside batch_begin, and waits for it. That is the driver's own wait for its own batch, not an
+    // abandoned one: the copy goes out, nothing is poisoned, and an unrelated stale error does not become a cause.
+    tinynv_exec_t *ex = fresh();
+    h_retire = 1;
+    launch(ex, 0xA000);
+    CHECK(!tinynv_exec_flush(ex), "lap: flush: %s", tinynv_last_error());
+    uint64_t owed = ex->reserved;
+    tinynv_fail("gsp-rm refused rpc 103 with result 0x56");   // what the boot's sensors_init leaves in the error slot
+    h_enter_want = owed;
+    pthread_t t;
+    pthread_create(&t, NULL, land_later, NULL);
+    int rc = tinynv_exec_copy(ex, 0x6000, 0x7000, 64);
+    pthread_join(t, NULL);
+    CHECK(rc == 0, "lap: a copy whose command space waited for the last lap failed: %s", tinynv_last_error());
+    CHECK(!ex->poisoned, "lap: the exec is poisoned by its own arena wait: %s", ex->poison_why);
+    CHECK(ex->batch_open == 0, "lap: %d batch(es) left open", ex->batch_open);
+    CHECK(count(EV_COPY) == 1, "lap: %d copies reached the engine, not 1", count(EV_COPY));
+    static uint32_t data[16];
+    CHECK(!tinynv_exec_upload(ex, 0x5000, data, 16), "lap: a later upload is refused: %s", tinynv_last_error());
+    h_retire = 0;
+  }
+  { // (fix/rmalloc-0x56) the command region comes round inside batch_begin: the arena flushes (tinynv_exec_flush) and
+    // places again. The card's path: the first lap of the 512 KB region, on the first model's eighth token or so
+    tinynv_exec_t *ex = fresh();
+    launch(ex, 0xA000);
+    CHECK(!tinynv_exec_flush(ex), "wrap: flush: %s", tinynv_last_error());
+    tinynv_fail("gsp-rm refused rpc 103 with result 0x56");   // the boot's leftover, as above
+    h_place_wrap = 1;
+    int rc = tinynv_exec_copy(ex, 0x6000, 0x7000, 64);
+    CHECK(rc == 0, "wrap: a copy whose command space came round the region failed: %s", tinynv_last_error());
+    CHECK(!ex->poisoned, "wrap: the exec is poisoned by its own arena flush: %s", ex->poison_why);
+    CHECK(ex->batch_open == 0, "wrap: %d batch(es) left open", ex->batch_open);
+    CHECK(count(EV_COPY) == 1, "wrap: %d copies reached the engine, not 1", count(EV_COPY));
+    launch(ex, 0xB000);
+    CHECK(!tinynv_exec_flush(ex) && !tinynv_exec_wait(ex, ex->reserved, 1.0), "wrap: later work is refused: %s",
+          tinynv_last_error());
+  }
+  { // ...and command space that cannot be had at all still poisons, by name, at the failure: batch_begin had already
+    // claimed the CE need and acquires its submit would have made true
+    tinynv_exec_t *ex = fresh();
+    h_place_wrap = 3;
+    CHECK(tinynv_exec_copy(ex, 0x6000, 0x7000, 64) == -1, "nospace: a copy with no command space did not fail");
+    CHECK(ex->poisoned && strstr(ex->poison_why, "command space"), "nospace: not poisoned by name at the failure (%s)",
+          ex->poisoned ? ex->poison_why : "not poisoned");
+    CHECK(ex->batch_open == 0, "nospace: %d batch(es) counted open", ex->batch_open);
+    after_poison(ex, "nospace", "region holds");
   }
   { // the control: nothing failed, nothing is poisoned
     tinynv_exec_t *ex = fresh();

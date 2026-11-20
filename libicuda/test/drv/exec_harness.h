@@ -9,6 +9,10 @@
 //   h_fail_ring      the next ring announcement refuses; h_gsp_fault the next firmware poll reports a fault
 //   h_retire         0: a submitted batch's releases land at once (the default); 1: they land only when
 //                    h_retire_now() runs, from any thread, as a busy engine would land them later
+//   h_enter_want     the next command-buffer piece entered was last used by the batch that releases this value (0:
+//                    none), so the arena waits for it there, inside batch_begin, as the real arena.c does once a lap
+//   h_place_wrap     the next N command-buffer placements report that the region must come round (wrap=1): one is
+//                    a lap (the arena flushes and places again), three run out of room (the space is refused)
 // Include it in exactly one translation unit, after defining nothing.
 #ifndef EXEC_HARNESS_H
 #define EXEC_HARNESS_H
@@ -29,6 +33,8 @@ static int nev, batch;
 static uint64_t sem_base;
 static pthread_mutex_t h_mu = PTHREAD_MUTEX_INITIALIZER;   // the record is shared when several threads drive the exec
 static int h_fail_cmd, h_fail_submit, h_retire, h_fail_launch, h_fail_copy, h_fail_ring, h_gsp_fault;
+static uint64_t h_enter_want;
+static int h_place_wrap;
 static void rec(int kind, uint64_t a, uint64_t b) {
   pthread_mutex_lock(&h_mu);
   if (nev < 4096) { ev[nev].kind = kind; ev[nev].batch = batch; ev[nev].a = a; ev[nev].b = b; nev++; }
@@ -110,11 +116,18 @@ int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, 
 uint64_t tinynv_arena_place(const tinynv_exec_region_t *rg, uint64_t bytes, uint64_t align, int *wrap) {
   (void)align; *wrap = 0;
   tinynv_exec_region_t *w = (tinynv_exec_region_t *)rg;
+  if (h_place_wrap && cur && rg == &cur->region[1]) { h_place_wrap--; *wrap = 1; return 0; }   // region 1: AR_CMD
   uint64_t step = (bytes + 255) & ~255ull;
   if (w->next + step > w->size) w->next = 0;   // the stand-in arena laps without waiting: nothing here reads it back
   uint64_t off = w->next; w->next += step; return off;
 }
-uint64_t tinynv_arena_enter(tinynv_exec_region_t *rg, uint64_t off, uint64_t bytes) { (void)rg; (void)off; (void)bytes; return 0; }
+uint64_t tinynv_arena_enter(tinynv_exec_region_t *rg, uint64_t off, uint64_t bytes) {
+  (void)off; (void)bytes;
+  if (!h_enter_want || !cur || rg != &cur->region[1]) return 0;   // region 1: AR_CMD (exec_internal.h)
+  uint64_t v = h_enter_want;
+  h_enter_want = 0;
+  return v;
+}
 void tinynv_arena_take(tinynv_exec_region_t *rg, uint64_t off, uint64_t bytes) { (void)rg; (void)off; (void)bytes; }
 void tinynv_arena_submitted(tinynv_exec_region_t *rg, uint64_t value) { (void)rg; (void)value; }
 void tinynv_arena_mark(tinynv_exec_region_t *rg, uint64_t lo, uint64_t hi, uint64_t value) { (void)rg; (void)lo; (void)hi; (void)value; }
@@ -152,6 +165,7 @@ static tinynv_exec_t *fresh(void) {
   ex.inline_max = 4096;
   nev = 0; batch = 0; nplaced = 0; cur = &ex;
   h_fail_cmd = h_fail_submit = h_retire = h_fail_launch = h_fail_copy = h_fail_ring = h_gsp_fault = 0;
+  h_enter_want = 0; h_place_wrap = 0;
   memset(h_owed, 0, sizeof h_owed);
   return &ex;
 }
