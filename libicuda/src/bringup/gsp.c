@@ -1610,17 +1610,28 @@ static int init_boot_binary_image(tinynv_gpu_t *g) {
   if (!sha) return tinynv_fail("no riscv bootloader hash is pinned for %s, so its image cannot be trusted", g->dev.fw_name);
   if (tinynv_fw_load(g->dev.fw_name, "bootloader-" TINYNV_FW_VER ".bin", sha, &gsp->bl_fw)) return -1;
 
+  const uint8_t *data;
+  size_t data_len;
+  if (tinynv_gsp_bl_parse(gsp->bl_fw.data, gsp->bl_fw.size, &gsp->bl_desc, &data, &data_len)) return -1;
+  gsp->bootloader_size = data_len;
+  return tinynv_alloc_boot_mem(&g->mm, data_len, data, -1, &gsp->bootloader);
+}
+
+// The bootloader container's header check on its own (F4): the descriptor and the payload, both inside the file, and
+// the payload within the bound the firmware reservation was sized for.
+int tinynv_gsp_bl_parse(const uint8_t *b, size_t n, tinynv_riscv_ucode_desc_t *desc, const uint8_t **data, size_t *data_len) {
   tinynv_nvfw_bin_hdr_t h;
-  if (gsp->bl_fw.size < sizeof(h)) return tinynv_fail("the riscv bootloader is truncated");
-  memcpy(&h, gsp->bl_fw.data, sizeof(h));
-  if ((uint64_t)h.data_offset + h.data_size > gsp->bl_fw.size || (uint64_t)h.header_offset + sizeof(gsp->bl_desc) > gsp->bl_fw.size)
+  if (!b || n < sizeof(h)) return tinynv_fail("the riscv bootloader is truncated");
+  memcpy(&h, b, sizeof(h));
+  if ((uint64_t)h.data_offset + h.data_size > n || (uint64_t)h.header_offset + sizeof(*desc) > n)
     return tinynv_fail("the riscv bootloader's header points outside the file");
-  memcpy(&gsp->bl_desc, gsp->bl_fw.data + h.header_offset, sizeof(gsp->bl_desc));
-  gsp->bootloader_size = h.data_size;
   if (h.data_size > TINYNV_FW_BOOTBIN_BOUND)   // same reason as the image bound above
     return tinynv_fail("the riscv bootloader is %u bytes, past the %llu MB the firmware reservation was sized for "
                        "(fw_layout.h)", h.data_size, (unsigned long long)(TINYNV_FW_BOOTBIN_BOUND >> 20));
-  return tinynv_alloc_boot_mem(&g->mm, h.data_size, gsp->bl_fw.data + h.data_offset, -1, &gsp->bootloader);
+  memcpy(desc, b + h.header_offset, sizeof(*desc));
+  *data = b + h.data_offset;
+  *data_len = h.data_size;
+  return 0;
 }
 
 // One structure naming everything above, which is what the chain of trust message actually points at.

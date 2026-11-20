@@ -163,18 +163,17 @@ static int fwsec_patch(uint8_t *image, size_t image_len, const tinynv_falcon_uco
   return 0;
 }
 
-int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_t *out) {
+// The parse, on its own: a ROM image in host memory and a fuse reader in, the descriptor and both patched images out.
+// No device and no video memory, so the fuzz harness (test/fuzz/fuzz_fwsec.c, F1) runs exactly this.
+int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_offset, tinynv_fuse_rd_t fuse_rd,
+                             void *ctx, tinynv_fwsec_parsed_t *out) {
   memset(out, 0, sizeof *out);
-  uint8_t *rom = malloc(VBIOS_SIZE);
-  if (!rom) return tinynv_fail("no memory for the vbios image");
-  nv_rd_block(&g->dev.mmio, VBIOS_MMIO_BASE, rom, VBIOS_SIZE);
-
   int rc = -1;
   size_t exp_off = 0, desc_off = 0, desc_size = 0;
   uint8_t *image = NULL, *sb = NULL;
-  if (find_expansion_rom(rom, VBIOS_SIZE, &exp_off)) goto done;
-  if (find_fwsec_desc(rom, VBIOS_SIZE, exp_off, &desc_off, &desc_size)) goto done;
-  if (rom_get(rom, VBIOS_SIZE, desc_off, &out->desc, sizeof out->desc, "fwsec descriptor")) goto done;
+  if (find_expansion_rom(rom, rom_len, &exp_off)) goto done;
+  if (find_fwsec_desc(rom, rom_len, exp_off, &desc_off, &desc_size)) goto done;
+  if (rom_get(rom, rom_len, desc_off, &out->desc, sizeof out->desc, "fwsec descriptor")) goto done;
 
   // The signature block sits after the v3 layout, followed by the image.
   // Each 0x180-byte signature corresponds to a set bit in SignatureVersions.
@@ -185,10 +184,10 @@ int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_
   // choose the signature matching the hardware rollback fuse, not the last one.
   unsigned uid = out->desc.UcodeId;
   if (!uid || uid > 16) { tinynv_fail("invalid FWSEC ucode id %u", uid); goto done; }
-  uint32_t fuse = tinynv_rd32(&g->dev, 0x008241c0u + 4u * (uid - 1));
+  uint32_t fuse = fuse_rd(ctx, 0x008241c0u + 4u * (uid - 1));
   unsigned version, index;
   if (tinynv_fwsec_signature(fuse, out->desc.SignatureVersions, out->desc.SignatureCount,
-                            sig_len, sig_off, VBIOS_SIZE, &version, &index)) {
+                            sig_len, sig_off, rom_len, &version, &index)) {
     tinynv_fail("FWSEC fuse %#x has no valid signature in mask %#x/count %u or signature bounds are invalid",
                 fuse, out->desc.SignatureVersions, out->desc.SignatureCount); goto done;
   }
@@ -198,14 +197,14 @@ int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_
   const uint8_t *sig = rom + sig_off + selected;
 
   size_t image_len = (out->desc.StoredSize + 0xff) & ~(size_t)0xff;
-  if (!(image = malloc(image_len))) { tinynv_fail("no memory for the fwsec image"); goto done; }
-  if (rom_get(rom, VBIOS_SIZE, desc_off + desc_size, image, image_len, "fwsec image")) goto done;
+  if (!(image = malloc(image_len ? image_len : 1))) { tinynv_fail("no memory for the fwsec image"); goto done; }
+  if (rom_get(rom, rom_len, desc_off + desc_size, image, image_len, "fwsec image")) goto done;
 
   // The SB variant is built now, from the same bytes, and kept in host memory until the driver unloads. NVIDIA's driver
   // and nouveau both prepare it at init rather than read the ROM again at unload, after GSP-RM has had the card; and it
   // costs the recorded boot nothing, because nothing about it reaches the device until then. A failure here only
   // means there will be no SB step at unload, so it is recorded rather than allowed to fail the boot.
-  if ((sb = malloc(image_len))) {
+  if ((sb = malloc(image_len ? image_len : 1))) {
     memcpy(sb, image, image_len);
     if (fwsec_patch(sb, image_len, &out->desc, FWSEC_SB_CMD, 0, sig)) {
       snprintf(out->sb_error, sizeof out->sb_error, "%s", tinynv_last_error());
@@ -215,19 +214,44 @@ int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_
   } else snprintf(out->sb_error, sizeof out->sb_error, "no memory for the fwsec-sb image");
 
   if (fwsec_patch(image, image_len, &out->desc, FWSEC_FRTS_CMD, frts_offset, sig)) goto done;
-
-  // Video memory, not host memory: the falcon's own DMA engine fetches this, and it is told a physical address.
-  if (tinynv_alloc_boot_mem(&g->mm, image_len, image, 0, &out->image)) goto done;
+  out->image = image;
   out->image_len = image_len;
   out->sb_image = sb;
-  sb = NULL;
+  image = sb = NULL;
   rc = 0;
 
 done:
   free(sb);
   free(image);
-  free(rom);
   return rc;
+}
+
+void tinynv_vbios_fwsec_parsed_free(tinynv_fwsec_parsed_t *p) {
+  free(p->image);
+  free(p->sb_image);
+  memset(p, 0, sizeof *p);
+}
+
+static uint32_t fuse_from_card(void *ctx, uint32_t reg) { return tinynv_rd32(ctx, reg); }
+
+int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_t *out) {
+  memset(out, 0, sizeof *out);
+  uint8_t *rom = malloc(VBIOS_SIZE);
+  if (!rom) return tinynv_fail("no memory for the vbios image");
+  nv_rd_block(&g->dev.mmio, VBIOS_MMIO_BASE, rom, VBIOS_SIZE);
+  tinynv_fwsec_parsed_t p;
+  int rc = tinynv_vbios_fwsec_parse(rom, VBIOS_SIZE, frts_offset, fuse_from_card, &g->dev, &p);
+  free(rom);
+  if (rc) return -1;
+  out->desc = p.desc;
+  snprintf(out->sb_error, sizeof out->sb_error, "%s", p.sb_error);
+  // Video memory, not host memory: the falcon's own DMA engine fetches this, and it is told a physical address.
+  if (tinynv_alloc_boot_mem(&g->mm, p.image_len, p.image, 0, &out->image)) { tinynv_vbios_fwsec_parsed_free(&p); return -1; }
+  out->image_len = p.image_len;
+  out->sb_image = p.sb_image;
+  p.sb_image = NULL;
+  tinynv_vbios_fwsec_parsed_free(&p);
+  return 0;
 }
 
 void tinynv_vbios_fwsec_free(tinynv_gpu_t *g, tinynv_fwsec_t *f) {

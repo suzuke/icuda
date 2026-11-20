@@ -351,7 +351,58 @@ static void send_bad_peer(void) {
   done();
 }
 
-int main(void) {
+// --- the register sequencer (audit M6): run with the argument "seq" ---------------------------------------------
+// A sequence request then the start-up notice, through tinynv_gsp_init_hw with a 0.5 s start-up wait. The sequence must
+// stay inside BAR0 and inside the wait's own deadline.
+static uint32_t seqw[64];
+static void seq_case(const char *name, const uint32_t *ops, uint32_t nwords, int expect_ok, const char *needle) {
+  if (setup()) return;
+  memset(seqw, 0, sizeof seqw);
+  seqw[0] = 10 + nwords;
+  seqw[1] = nwords;
+  memcpy(seqw + 10, ops, nwords * 4);
+  uint32_t plen = (10 + nwords) * 4;
+  put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_RUN_CPU_SEQUENCER, seqw, plen, 0, 0);
+  put_rec(STAT, 1, 1, 1, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
+  header(STAT, 2);
+  double t0 = tinynv_now_s();
+  int rc = tinynv_gsp_init_hw(&g);
+  double took = tinynv_now_s() - t0;
+  char why[256] = "";
+  int st = latched(why, sizeof why);
+  CHECK(expect_ok ? rc == 0 : rc != 0, "%s: %s (%s)", name, expect_ok ? "accepted" : "refused", rc ? tinynv_last_error() : "");
+  CHECK(took < 2.0, "%s: done inside the 0.5 s wait's budget (%.2f s)", name, took);
+  CHECK(st != ICD_ST_MISUSE, "%s: no access the transport refused (%s)", name, why);
+  CHECK(!needle || strstr(tinynv_last_error(), needle), "%s: says '%s': %s", name, needle ? needle : "", tinynv_last_error());
+  done();
+}
+static void seq_cases(void) {
+  setenv("TINYNV_INIT_TIMEOUT", "0.5", 1);
+  const uint32_t R = NV_THERM_I2CS_SCRATCH;
+  {   // control: a write, a short delay, a poll that matches at once, a save
+    uint32_t ops[] = {0, R, 0x11, 3, 1000, 2, R, 0x11, 0x11, 0, 0, 4, R, 2};
+    seq_case("seq_ok", ops, sizeof ops / 4, 1, NULL);
+  }
+  {   // a write far outside BAR0: the old sequencer handed it to the transport, which refused it and latched MISUSE
+    uint32_t ops[] = {0, 0xfffffff0u, 1};
+    seq_case("seq_bad_reg", ops, sizeof ops / 4, 0, "BAR0");
+  }
+  {   // a five second delay: the old sequencer slept it
+    uint32_t ops[] = {3, 5000000};
+    seq_case("seq_long_delay", ops, sizeof ops / 4, 0, "delay");
+  }
+  {   // three polls that never match: the old sequencer waited ten seconds for each
+    uint32_t ops[] = {2, R, 1, 1, 0, 0, 2, R, 1, 1, 0, 0, 2, R, 1, 1, 0, 0};
+    seq_case("seq_polls", ops, sizeof ops / 4, 0, NULL);
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "seq")) {
+    seq_cases();
+    printf(fails ? "gsp sequencer: %d of %d checks failed\n" : "gsp sequencer: all %d checks passed\n", fails ? fails : checks, checks);
+    return fails ? 1 : 0;
+  }
   setenv("TINYNV_INIT_TIMEOUT", "0.3", 1);
   ok_one();
   ok_wrapped();

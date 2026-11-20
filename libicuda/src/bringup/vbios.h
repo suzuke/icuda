@@ -25,5 +25,19 @@ typedef struct {
 // A second copy patched for the SB command (put the pre-OS applications back, run at unload just before booter_unload
 // tears the region down) is kept in host memory; see tinynv_flcn_unload_prepare.
 int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_t *out);
+
+// The parse alone, over a ROM image in host memory (no device, no video memory): the fuzz harness's entry (F1). The
+// rollback fuse is read through `fuse_rd(ctx, register)` at the point the signature is chosen.
+typedef uint32_t (*tinynv_fuse_rd_t)(void *ctx, uint32_t reg);
+typedef struct {
+  tinynv_falcon_ucode_desc_v3_t desc;
+  uint8_t *image;      // patched for FRTS, image_len bytes, owned
+  uint8_t *sb_image;   // patched for SB, owned, or NULL with sb_error saying why
+  size_t image_len;
+  char sb_error[160];
+} tinynv_fwsec_parsed_t;
+int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_offset, tinynv_fuse_rd_t fuse_rd,
+                             void *ctx, tinynv_fwsec_parsed_t *out);
+void tinynv_vbios_fwsec_parsed_free(tinynv_fwsec_parsed_t *p);
 void tinynv_vbios_fwsec_free(tinynv_gpu_t *g, tinynv_fwsec_t *f);
 #endif

@@ -28,6 +28,11 @@ typedef struct {
   uint32_t code_off, code_sz, data_off, data_sz;
 } tinynv_booter_t;
 
+// A booter container's parse alone (no device, no file): out's code/data fields, and the payload with its signature
+// patched in, malloc'd, in *image_out. The fuzz harness's entry (F3).
+int tinynv_flcn_booter_parse(const uint8_t *b, size_t n, const char *which, tinynv_booter_t *out, uint8_t **image_out,
+                             size_t *len_out);
+
 typedef struct {
   tinynv_gpu_t *gpu;
   uint64_t falcon; // the register base of the GSP falcon

@@ -163,6 +163,9 @@ int tinynv_gsp_init_channel(tinynv_gpu_t *g);
 // bad news. Cheap, and the only way a stalled engine ever explains itself.
 int tinynv_gsp_poll(tinynv_gpu_t *g);
 
+// The riscv bootloader container's header check alone (no device): the fuzz harness's entry (F4).
+int tinynv_gsp_bl_parse(const uint8_t *b, size_t n, tinynv_riscv_ucode_desc_t *desc, const uint8_t **data, size_t *data_len);
+
 // Allocate the graphics engine's context buffers, tell GSP-RM where they are, and attach the compute and copy classes.
 int tinynv_gsp_init_gr_context(tinynv_gpu_t *g);
 

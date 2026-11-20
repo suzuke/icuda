@@ -205,8 +205,14 @@ static int flcn_parse_booter(tinynv_gpu_t *g, const char *which, const char *sha
   snprintf(name, sizeof name, "%s-" TINYNV_FW_VER ".bin", which);
   if (tinynv_fw_load(g->dev.fw_name, name, sha, &out->fw)) return -1;
 
-  const uint8_t *b = out->fw.data;
-  size_t n = out->fw.size;
+  return tinynv_flcn_booter_parse(out->fw.data, out->fw.size, which, out, image_out, len_out);
+}
+
+// The container's parse on its own, over bytes in host memory: the fuzz harness's entry (F3). Fills out's code and data
+// offsets and sizes, and returns the payload with the chosen signature patched in.
+int tinynv_flcn_booter_parse(const uint8_t *b, size_t n, const char *which, tinynv_booter_t *out, uint8_t **image_out,
+                             size_t *len_out) {
+  *image_out = NULL;
   tinynv_nvfw_bin_hdr_t bh;
   tinynv_nvfw_hs_header_v2_t hs;
   tinynv_nvfw_hs_load_header_v2_t lh;
