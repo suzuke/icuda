@@ -51,7 +51,8 @@ The rules above make image.c's present arithmetic safe without any change to ima
 - `strtab_name`. The string table is in the file, so `str->off + at` with `at < str->size` stays inside it.
 
 The fuzz harness (`make fuzz-d`, `test/drv/fuzz_cubin.c`) holds image.c to this. It runs parse, then image with
-bytes, then relocate, then every global lookup, on each mutated input, under ASan and UBSan.
+bytes, then relocate, then every global lookup, on each mutated input, under ASan and UBSan. The image stage runs for
+layouts under 32 MiB, and is skipped for an input that reaches one of the leaking refusals below.
 
 Some checks are image.c's to keep, and some changes are recommended to module C. None of them can be reached as a
 memory error once the reader's contract holds.
@@ -63,6 +64,22 @@ memory error once the reader's contract holds.
    patches the start of the image. That is memory-safe, but it writes the wrong bytes. Skip such targets, as the
    oracle skips `.eh_frame`.
 3. Read section bytes through `tinynv_cubin_bytes()`, which refuses NOBITS, rather than through `img + off`.
+
+### Leaks on refusal (found by fuzz_cubin, for module C to fix)
+
+`tinynv_cubin_image` has two refusals in its relocation loop that return without freeing anything: a relocation whose
+symbol index is past the symbol table (image.c:201), and one against an undefined symbol other than `vprintf` and
+`__assertfail` (image.c:238). Each leaks the laid-out image (`bytes`, up to the 256 MiB layout bound), the section
+addresses (`addr`), and the relocations collected so far (`out->relocs`). Neither caller (tinynv.c:658,
+launch.c:63) calls `tinynv_image_free` after a failure, and it could not free `bytes` anyway, since that is still local.
+
+The impact is that a guest can repeat `cuModuleLoadData` with such a cubin and grow the daemon's memory by up to
+256 MiB per attempt. libFuzzer's RSS limit found it: 7 GB after 167k inputs. macOS `leaks` showed the stacks through
+`tinynv_cubin_image`, image.c:157 (`place`).
+
+The fix belongs in image.c: free `addr` and `bytes` and call `tinynv_image_free(out)` on both paths, ideally through
+one cleanup label. Once that is in, remove `image_would_leak()` from fuzz_cubin.c so the harness covers these paths
+again.
 
 ## Errors
 

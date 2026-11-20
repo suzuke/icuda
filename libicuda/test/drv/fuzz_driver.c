@@ -80,6 +80,7 @@ int main(int argc, char **argv) {
   if (!s) s = 1;
   for (int i = 0; i < nseeds; i++) run(seeds[i].b, seeds[i].n);
   buf_t m = {malloc(cap), 0};
+  if (!m.b) { fprintf(stderr, "%s: out of memory for the mutant buffer\n", fuzz_target_name); return 2; }
   for (long it = 0; it < N; it++) {
     const buf_t *from = &seeds[it % nseeds];
     memcpy(m.b, from->b, from->n);
@@ -92,6 +93,9 @@ int main(int argc, char **argv) {
     run(m.b, m.n);
   }
   remove("fuzz-crash.bin");
+  free(m.b);
+  for (int i = 0; i < nseeds; i++) free(seeds[i].b);
+  free(seeds);
   printf("%s: %d seeds and %ld mutants, no failure\n", fuzz_target_name, nseeds, N);
   return 0;
 }
