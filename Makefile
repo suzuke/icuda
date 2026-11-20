@@ -41,7 +41,7 @@ DRV_T := libicuda/test/drv
 DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost test_cubin test_api test_submit test_reloc \
              test_tlsf_used test_events test_kernel_attrs test_elf_abi test_module_unload test_upload_order test_ce_route \
              test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
-             test_global test_thread_limit test_mm test_open_null test_xport_fail
+             test_global test_thread_limit test_mm test_open_null test_xport_fail test_cubin_malformed
 drv-tests: $(addprefix $(B)/drv/,$(DRV_TESTS))
 # the check floors some tests compare against, grepped from the test itself at build time (as macuda's Makefile did)
 DRV_FLOOR = $$(grep -c 'CHECK[(]' $<)
