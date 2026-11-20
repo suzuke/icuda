@@ -96,6 +96,7 @@ TINYNV_TEST_MMU_VER=2 run test_mm pass
 run test_reloc pass -- $s/printf_kernel.sm120.cubin
 run test_fwsec_signature pass
 run test_open_null pass
+run test_gspq xfail C-H1
 # the hash vectors always; the firmware half only with NVIDIA's images (ICUDA_FW_DIR), which are not in this tree
 if [ -n "${ICUDA_FW_DIR:-}" ] && [ -d "$ICUDA_FW_DIR" ]; then TINYNV_FW_DIR=$ICUDA_FW_DIR run test_fw pass
 else TINYNV_ALLOW_NO_FIRMWARE=1 run test_fw pass; skip "test_fw(firmware)" "the firmware half: no firmware images (set ICUDA_FW_DIR)"; fi
