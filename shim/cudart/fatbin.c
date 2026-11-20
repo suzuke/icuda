@@ -1,21 +1,19 @@
 // shim/cudart/fatbin.c - bounded readers of the device code a program embeds: clang's fatbin wrapper, the fatbin
-// container, the ELF images inside it, and the kernel names a cubin carries.
+// container, and the ELF images inside it.
 // Origin: macuda cuda-shim/libtinycudart/fatbin.c @ 4dfe821. Audit E/F row "libtinycudart/fatbin.c": rewrite (M1).
 // Rewrite: every read is checked against a length before it happens.
 //   - The 8 MiB fallback scan for "\x7fELF" from an unbounded pointer is gone. Accepted input is clang's wrapper
 //     {magic 0x466243b1, version, data, filename} around a fatbin (its header gives the length), a bare fatbin, or a
 //     bare ELF (its own header gives the extent). Anything else, and NULL, is "no image".
 //   - ELF extents use overflow-checked arithmetic and require ELFCLASS64, little-endian and the standard entry sizes.
-//   - icudart_cubin_kernels checks shstrndx < shnum, the string table's bounds, and that every name ends inside it,
-//     before strncmp or strdup; its allocations are checked (L8).
+//   - the kernel-name reader (icudart_cubin_kernels) is gone: the driver's cubin reader lists them (tinynv.h).
 // Fuzzed by shim/test/fuzz_e.c (`make fuzz-e`), the deterministic mutation loop over all three readers.
-// The architecture rule is the driver's own (libicuda/src/drv/arch_compat.h tinynv_sm_fits), included rather than
-// copied so the two cannot disagree; making it public in tinynv.h is listed as a driver API request.
+// The architecture rule is the driver's own, public tinynv_sm_fits (tinynv.h), so the two cannot disagree. The kernel
+// names of a cubin come from the driver too (tinynv_module_kernel_name), read by the same reader that loads it.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "icudart.h"
-#include "arch_compat.h"
 
 #define WRAPPER_MAGIC 0x466243b1u
 #define FATBIN_MAGIC 0xBA55ED50u
@@ -100,42 +98,4 @@ int icudart_extract_cubin(const void *fat, unsigned cc, const void **out, size_t
     return icudart_pick_image(data, x, cc, out, out_len, n_out);
   }
   return -1;
-}
-
-void icudart_free_names(char **names, int n) {
-  if (!names) return;
-  for (int i = 0; i < n; i++) free(names[i]);
-  free(names);
-}
-
-// The names of the kernels a cubin carries: PROGBITS sections named .text.<kernel> (the driver's reader uses the same
-// rule, so the two never disagree about what is a kernel). Needed because clang on macOS and nvcc on Linux mangle the
-// same kernel differently, and the runtime has to find nvcc's name for clang's.
-int icudart_cubin_kernels(const void *cubin, size_t len, char ***names_out) {
-  const unsigned char *e = cubin;
-  *names_out = NULL;
-  if (!e || !elf_extent(e, len)) return -1;
-  uint64_t shoff = rd64(e + 0x28);
-  uint16_t shnum = rd16(e + 0x3c), shstrndx = rd16(e + 0x3e);
-  if (!shnum) { *names_out = NULL; return 0; }
-  if (shstrndx >= shnum) return -1;
-  const unsigned char *strsh = e + shoff + (uint64_t)shstrndx * 64;
-  uint64_t stroff = rd64(strsh + 24), strsz = rd64(strsh + 32), strend;
-  if (__builtin_add_overflow(stroff, strsz, &strend) || strend > len || !strsz) return -1;
-  const char *strtab = (const char *)e + stroff;
-  char **names = calloc(shnum, sizeof(char *));
-  if (!names) return -1;
-  int n = 0;
-  for (uint16_t i = 0; i < shnum; i++) {
-    const unsigned char *sh = e + shoff + (uint64_t)i * 64;
-    uint32_t name = rd32(sh), type = rd32(sh + 4);
-    if (type != 1 /* SHT_PROGBITS */ || name >= strsz) continue;
-    const char *s = strtab + name;
-    if (!memchr(s, 0, strsz - name)) continue;   // not terminated inside the table
-    if (strncmp(s, ".text.", 6) || !s[6]) continue;
-    if (!(names[n] = strdup(s + 6))) { icudart_free_names(names, n); return -1; }
-    n++;
-  }
-  *names_out = names;
-  return n;
 }

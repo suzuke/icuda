@@ -49,7 +49,8 @@ struct tinynv_gpu {
 };
 
 // port: macuda's kinds, named onto libicuda's (a lost server is a lost transport session)
-enum { TINYNV_LOST_SERVER = ICD_LOST_TRANSPORT, TINYNV_LOST_CARD = ICD_LOST_CARD, TINYNV_LOST_WINDOW = ICD_LOST_WINDOW };
+// TINYNV_LOST_CARD and TINYNV_LOST_WINDOW are tinynv.h's public tinynv_lost_t, with the same values (tinynv.c checks)
+enum { TINYNV_LOST_SERVER = ICD_LOST_TRANSPORT };
 static inline int tinynv_gpu_lost(tinynv_gpu_t *g) { return atomic_load(&g->lost.kind); }
 // An impossible value was read: find out why, and latch the loss if it is one. Returns the TINYNV_LOST_* found (and
 // then says it once on stderr and, for a lost server, starts the emergency bus-master clear), or 0 when the card

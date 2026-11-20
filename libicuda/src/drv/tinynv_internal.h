@@ -48,6 +48,12 @@ void tinynv_dump_host_writes(int sig);
 // suggestion, 2026-09-14.)
 int tinynv_is_faithful(void);
 
+// Tests only (test_shim_api.c): make the public API's one device a card on the session `pci`, as tinynv_init does
+// when TINYNV_SOCKET opens, without booting anything; NULL makes it the null device again. A test's mock icd_dev_t
+// then stands where the card would, so the card-side answers that need no boot (a NULL stream refused, the lost latch)
+// can be held without one.
+void tinynv_test_attach(icd_dev_t *pci);
+
 // The drain tinynv_module_unload refuses on (tinynv.c): tests only - see the comment there.
 extern int (*tinynv_module_unload_drain)(tinynv_module_t);
 void tinynv_set_faithful(int on);

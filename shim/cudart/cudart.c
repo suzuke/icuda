@@ -66,6 +66,7 @@ static void at_exit(void) {
 
 static _Thread_local cudaError_t t_last = cudaSuccess;
 static _Atomic int g_sticky = cudaSuccess;
+static tinynv_device_t g_dev;   // set once, in init_once
 
 cudaError_t icudart_err(cudaError_t e) {
   if (e != cudaSuccess) t_last = e;
@@ -88,8 +89,12 @@ cudaError_t icudart_status(tinynv_status_t st, int exec, const char *what) {
     case TINYNV_ERR_UNSUPPORTED: e = cudaErrorNotSupported; break;
     case TINYNV_ERR_DRIVER: default: e = exec ? cudaErrorLaunchFailure : cudaErrorUnknown; break;
   }
+  // a lost device is lost for every call, not only the ones that queued work: the driver's latch decides (it costs no
+  // bus operation to ask), so a cudaMalloc refused because the session died is the sticky launch failure too
+  tinynv_lost_t lost = tinynv_device_lost(g_dev);
+  if (lost != TINYNV_LOST_NONE) e = cudaErrorLaunchFailure;
   // every driver failure is reported with the driver's own words: the caller only ever prints the CUDA error
-  icudart_log("%s failed: %s (%s)", what, tinynv_status_str(st), tinynv_last_error());
+  icudart_log("%s failed: %s (%s)%s", what, tinynv_status_str(st), tinynv_last_error(), lost != TINYNV_LOST_NONE ? " - the device is lost" : "");
   if (e == cudaErrorLaunchFailure) icudart_set_sticky(e, what);
   return icudart_err(e);
 }
@@ -99,7 +104,6 @@ cudaError_t icudart_status(tinynv_status_t st, int exec, const char *what) {
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static cudaError_t g_init_err = cudaErrorInitializationError;
-static tinynv_device_t g_dev;
 static unsigned g_cc;
 static int g_null;
 static icudart_stream_t g_legacy = { ICUDART_STREAM_MAGIC, NULL, cudaStreamDefault, 1, 0, NULL };
@@ -189,69 +193,24 @@ cudaError_t icudart_unsupported(const char *api, const char *why) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// device allocations (H3). Sorted by base; one reader-writer lock.
+// device allocations (H3). The driver keeps them and answers what a range is (tinynv_ptr_kind): no second table here
+// that could drift from the driver's.
 
-typedef struct { uintptr_t base; size_t size; } dalloc_t;
-static pthread_rwlock_t g_alock = PTHREAD_RWLOCK_INITIALIZER;
-static dalloc_t *g_allocs; static size_t g_nallocs, g_acap;
-
-// index of the last allocation whose base is <= p, or -1; caller holds the lock
-static long alloc_at(uintptr_t p) {
-  size_t lo = 0, hi = g_nallocs;
-  while (lo < hi) { size_t mid = lo + (hi - lo) / 2; if (g_allocs[mid].base <= p) lo = mid + 1; else hi = mid; }
-  return (long)lo - 1;
-}
-int icudart_ptr_kind(const void *ptr, size_t n) {
-  uintptr_t p = (uintptr_t)ptr, end;
-  if (!n) n = 1;
-  if (__builtin_add_overflow(p, n, &end)) return ICUDART_PTR_BAD;
-  int kind = ICUDART_PTR_HOST;
-  pthread_rwlock_rdlock(&g_alock);
-  long i = alloc_at(p);
-  if (i >= 0 && p - g_allocs[i].base < g_allocs[i].size)
-    kind = end - g_allocs[i].base <= g_allocs[i].size ? ICUDART_PTR_DEVICE : ICUDART_PTR_BAD;
-  else if ((size_t)(i + 1) < g_nallocs && g_allocs[i + 1].base < end)
-    kind = ICUDART_PTR_BAD;   // a host range that runs into device memory
-  pthread_rwlock_unlock(&g_alock);
-  return kind;
-}
+int icudart_ptr_kind(const void *ptr, size_t n) { return (int)tinynv_ptr_kind(g_dev, ptr, n); }
 cudaError_t icudart_dev_alloc(size_t n, void **out) {
   *out = NULL;
   tinynv_devptr_t d = 0;
   tinynv_status_t st = tinynv_malloc(g_dev, n, &d);
   if (st != TINYNV_OK || !d) return icudart_status(st != TINYNV_OK ? st : TINYNV_ERR_OOM, 0, "cudaMalloc");
-  pthread_rwlock_wrlock(&g_alock);
-  if (g_nallocs == g_acap) {
-    size_t c = g_acap ? g_acap * 2 : 64;
-    dalloc_t *a = realloc(g_allocs, c * sizeof(*a));
-    if (!a) {
-      pthread_rwlock_unlock(&g_alock);
-      tinynv_free(g_dev, d);
-      return icudart_err(cudaErrorMemoryAllocation);
-    }
-    g_allocs = a; g_acap = c;
-  }
-  long i = alloc_at((uintptr_t)d);
-  memmove(&g_allocs[i + 2], &g_allocs[i + 1], (g_nallocs - (size_t)(i + 1)) * sizeof(*g_allocs));
-  g_allocs[i + 1].base = (uintptr_t)d; g_allocs[i + 1].size = n ? n : 1;
-  g_nallocs++;
-  pthread_rwlock_unlock(&g_alock);
   *out = (void *)(uintptr_t)d;
   return cudaSuccess;
 }
 cudaError_t icudart_dev_free(void *ptr) {
-  uintptr_t p = (uintptr_t)ptr;
-  pthread_rwlock_wrlock(&g_alock);
-  long i = alloc_at(p);
-  if (i < 0 || g_allocs[i].base != p) {
-    pthread_rwlock_unlock(&g_alock);
+  if (tinynv_ptr_kind(g_dev, ptr, 1) != TINYNV_PTR_DEVICE) {
     icudart_log("cudaFree(%p): not the start of a device allocation", ptr);
     return icudart_err(cudaErrorInvalidValue);
   }
-  memmove(&g_allocs[i], &g_allocs[i + 1], (g_nallocs - (size_t)i - 1) * sizeof(*g_allocs));
-  g_nallocs--;
-  pthread_rwlock_unlock(&g_alock);
-  return icudart_status(tinynv_free(g_dev, (tinynv_devptr_t)p), 0, "cudaFree");
+  return icudart_status(tinynv_free(g_dev, (tinynv_devptr_t)(uintptr_t)ptr), 0, "cudaFree");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -290,7 +249,8 @@ static char *canon(const char *mangled) {
 
 // Each fatbin gets its own handle (the ABI treats the returned void** as opaque), so functions register against the
 // module they came from and the module is unloaded exactly once.
-typedef struct { tinynv_module_t mod; int kernels, resolved, renamed, matched, nnames; char **names, **canon; } fatbin_handle_t;
+// names: the module's own (tinynv_module_kernel_name), valid until it is unloaded; canon: ours, one per name
+typedef struct { tinynv_module_t mod; int kernels, resolved, renamed, matched, nnames; const char **names; char **canon; } fatbin_handle_t;
 static _Atomic int g_modules, g_kernels_total, g_resolved_total;
 
 // host-stub address -> kernel: open addressing on the stub address (ggml registers ~8000 kernels and launches thousands
@@ -352,10 +312,12 @@ void **__cudaRegisterFatBinary(void *fatCubin) {
   }
   atomic_fetch_add(&g_modules, 1);
   if (!quiet()) icudart_log("loaded module: cubin %zu bytes", len);
-  h->nnames = icudart_cubin_kernels(cubin, len, &h->names);
+  h->nnames = tinynv_module_kernel_count(h->mod);
   if (h->nnames < 0) h->nnames = 0;
-  if (h->nnames && !(h->canon = calloc((size_t)h->nnames, sizeof(char *)))) h->nnames = 0;
-  for (int i = 0; i < h->nnames; i++) h->canon[i] = canon(h->names[i]);
+  if (h->nnames && (!(h->names = calloc((size_t)h->nnames, sizeof(char *))) || !(h->canon = calloc((size_t)h->nnames, sizeof(char *))))) {
+    free(h->names); h->names = NULL; h->nnames = 0;   // L8: no demangled matching for this module, said at the end
+  }
+  for (int i = 0; i < h->nnames; i++) { h->names[i] = tinynv_module_kernel_name(h->mod, i); h->canon[i] = h->names[i] ? canon(h->names[i]) : NULL; }
   return (void **)h;
 }
 void __cudaRegisterFatBinaryEnd(void **hh) {
@@ -372,9 +334,10 @@ void __cudaUnregisterFatBinary(void **hh) {
   pthread_rwlock_wrlock(&g_flock);
   for (size_t i = 0; i < g_fcap; i++) if (g_funcs[i].hostfun && g_funcs[i].h == h) { g_funcs[i].k = NULL; g_funcs[i].h = NULL; }
   pthread_rwlock_unlock(&g_flock);
+  for (int i = 0; h->canon && i < h->nnames; i++) free(h->canon[i]);
+  free(h->canon);
+  free(h->names);
   if (h->mod) tinynv_module_unload(h->mod);
-  icudart_free_names(h->names, h->nnames);
-  icudart_free_names(h->canon, h->canon ? h->nnames : 0);
   free(h);
 }
 // Find the kernel the cubin calls `name`: exactly, then without clang's internal-linkage L, then by demangled text.

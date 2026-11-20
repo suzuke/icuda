@@ -34,7 +34,7 @@
 #define MAGIC_GRAPH 0x6d477270u
 struct tinynv_device { uint32_t magic; };
 struct tinynv_stream { uint32_t magic; int legacy, recording, id; };
-struct tinynv_module { uint32_t magic; };
+struct tinynv_module { uint32_t magic; int nnames; char **names; };   // names: the cubin's .text.<kernel> sections
 struct tinynv_kernel { uint32_t magic; char name[256]; };
 struct tinynv_event { uint32_t magic; };
 struct tinynv_graph { uint32_t magic; int n; };
@@ -64,7 +64,7 @@ static tinynv_status_t bad(const char *what) {
 // device memory: a PROT_NONE window, bump-allocated; each allocation has its own shadow
 #define WINDOW ((size_t)16 << 30)
 static uintptr_t g_win, g_next;
-typedef struct { uintptr_t base; size_t size; unsigned char *shadow; } dmem_t;
+typedef struct { uintptr_t base; size_t size, asked; unsigned char *shadow; } dmem_t;   // size: rounded; asked: as given
 #define MAXMEM 4096
 static dmem_t g_mem[MAXMEM]; static int g_nmem;
 static unsigned char *shadow_of(tinynv_devptr_t p, size_t n) {
@@ -135,6 +135,54 @@ tinynv_status_t tinynv_mem_info(tinynv_device_t d, uint64_t *fr, uint64_t *tot) 
   return TINYNV_OK;
 }
 
+// The kernel names a cubin carries, as libicuda's reader lists them (PROGBITS sections named .text.<kernel>): the
+// shim's own reader, moved here when the shim began asking the driver (tinynv_module_kernel_name). -1 on a malformed
+// ELF. Not every image the tests load is an ELF; those carry no names.
+static uint16_t r16(const unsigned char *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static uint32_t r32(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t r64(const unsigned char *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static int cubin_kernels(const void *cubin, size_t len, char ***names_out) {
+  const unsigned char *e = cubin;
+  *names_out = NULL;
+  if (len < 64 || memcmp(e, "\x7f" "ELF", 4) || e[4] != 2 || e[5] != 1) return -1;
+  uint64_t shoff = r64(e + 0x28), shend;
+  uint16_t shnum = r16(e + 0x3c), shstrndx = r16(e + 0x3e);
+  if (!shnum) return 0;
+  if (r16(e + 0x3a) != 64 || shstrndx >= shnum || __builtin_mul_overflow((uint64_t)shnum, 64, &shend) ||
+      __builtin_add_overflow(shend, shoff, &shend) || shend > len) return -1;
+  const unsigned char *strsh = e + shoff + (uint64_t)shstrndx * 64;
+  uint64_t stroff = r64(strsh + 24), strsz = r64(strsh + 32), strend;
+  if (__builtin_add_overflow(stroff, strsz, &strend) || strend > len || !strsz) return -1;
+  const char *strtab = (const char *)e + stroff;
+  char **names = calloc(shnum, sizeof(char *));
+  if (!names) return -1;
+  int n = 0;
+  for (uint16_t i = 0; i < shnum; i++) {
+    const unsigned char *sh = e + shoff + (uint64_t)i * 64;
+    uint32_t name = r32(sh), type = r32(sh + 4);
+    if (type != 1 /* SHT_PROGBITS */ || name >= strsz) continue;
+    const char *s = strtab + name;
+    if (!memchr(s, 0, strsz - name) || strncmp(s, ".text.", 6) || !s[6]) continue;
+    if (!(names[n] = strdup(s + 6))) break;
+    n++;
+  }
+  *names_out = names;
+  return n;
+}
+#ifdef TINYNV_HAS_SHIM_API   // test-shim-red builds this file against macuda's tinynv.h, which has none of these
+int tinynv_module_kernel_count(tinynv_module_t m) {
+  pthread_mutex_lock(&g_lock); int ok = obj_has(m, MAGIC_MOD); pthread_mutex_unlock(&g_lock);
+  if (!ok) { bad("module_kernel_count: unknown module"); return 0; }
+  return m->nnames;
+}
+const char *tinynv_module_kernel_name(tinynv_module_t m, int i) {
+  pthread_mutex_lock(&g_lock); int ok = obj_has(m, MAGIC_MOD); pthread_mutex_unlock(&g_lock);
+  if (!ok) { bad("module_kernel_name: unknown module"); return NULL; }
+  return i >= 0 && i < m->nnames ? m->names[i] : NULL;
+}
+int tinynv_sm_fits(unsigned sm, unsigned cc) { return sm && cc && sm / 10 == cc / 10 && sm % 10 <= cc % 10; }
+#endif
+
 tinynv_status_t tinynv_module_load(tinynv_device_t d, const void *cubin, size_t len, tinynv_module_t *out) {
   need_dev(d);
   if (g_mode_slow) usleep(20000);
@@ -143,6 +191,8 @@ tinynv_status_t tinynv_module_load(tinynv_device_t d, const void *cubin, size_t 
   struct tinynv_module *m = calloc(1, sizeof *m);
   if (!m) return TINYNV_ERR_OOM;
   m->magic = MAGIC_MOD;
+  m->nnames = cubin_kernels(cubin, len, &m->names);
+  if (m->nnames < 0) m->nnames = 0;
   pthread_mutex_lock(&g_lock); obj_add(m); pthread_mutex_unlock(&g_lock);
   *out = m;
   return TINYNV_OK;
@@ -153,6 +203,8 @@ tinynv_status_t tinynv_module_unload(tinynv_module_t m) {
   if (ok) obj_del(m);
   pthread_mutex_unlock(&g_lock);
   if (!ok) return bad("module_unload: unknown module");
+  for (int i = 0; i < m->nnames; i++) free(m->names[i]);
+  free(m->names);
   free(m);
   return TINYNV_OK;
 }
@@ -192,12 +244,39 @@ tinynv_status_t tinynv_malloc(tinynv_device_t d, size_t n, tinynv_devptr_t *out)
   if (g_nmem == MAXMEM || g_next + sz > g_win + WINDOW) { pthread_mutex_unlock(&g_lock); return TINYNV_ERR_OOM; }
   void *sh = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   if (sh == MAP_FAILED) { pthread_mutex_unlock(&g_lock); return TINYNV_ERR_OOM; }
-  g_mem[g_nmem++] = (dmem_t){ g_next, sz, sh };
+  g_mem[g_nmem++] = (dmem_t){ g_next, sz, n ? n : 1, sh };
   *out = g_next;
   g_next += sz + 4096;   // a gap, so a range that runs off one allocation never lands in the next
   pthread_mutex_unlock(&g_lock);
   return TINYNV_OK;
 }
+static _Atomic int g_lost;   // the lost latch: mock_set_lost() sets it, as libicuda latches it once
+#ifdef TINYNV_HAS_SHIM_API
+// as libicuda answers (tinynv.h): by the size asked for, not the rounded one
+tinynv_ptr_kind_t tinynv_ptr_kind(tinynv_device_t d, const void *ptr, size_t n) {
+  uintptr_t p = (uintptr_t)ptr, end;
+  if (!n) n = 1;
+  if (__builtin_add_overflow(p, n, &end)) return TINYNV_PTR_BAD;
+  if (!d) return TINYNV_PTR_HOST;
+  need_dev(d);
+  tinynv_ptr_kind_t kind = TINYNV_PTR_HOST;
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < g_nmem; i++) {
+    uintptr_t b = g_mem[i].base, sz = g_mem[i].asked;
+    if (p >= b && p - b < sz) { kind = end - b <= sz ? TINYNV_PTR_DEVICE : TINYNV_PTR_BAD; break; }
+    if (b > p && b < end) kind = TINYNV_PTR_BAD;
+  }
+  pthread_mutex_unlock(&g_lock);
+  return kind;
+}
+tinynv_lost_t tinynv_device_lost(tinynv_device_t d) {
+  if (!d) return TINYNV_LOST_NONE;
+  need_dev(d);
+  return (tinynv_lost_t)atomic_load(&g_lost);
+}
+#endif
+void mock_set_lost(int kind) { atomic_store(&g_lost, kind); }
+
 tinynv_status_t tinynv_free(tinynv_device_t d, tinynv_devptr_t p) {
   need_dev(d);
   pthread_mutex_lock(&g_lock);

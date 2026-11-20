@@ -27,7 +27,7 @@ static inline uint32_t tinynv_arch_cc(uint32_t boot42_arch) {
 
 // 1 when code compiled for sm_<cubin_sm> runs on a card of compute capability <card_cc> (both major*10+minor), else 0.
 // An unknown on either side is 0: refusing is recoverable, running the wrong instruction set is not.
-static inline int tinynv_sm_fits(uint32_t cubin_sm, uint32_t card_cc) {
+static inline int tinynv_arch_sm_fits(uint32_t cubin_sm, uint32_t card_cc) {
   if (!cubin_sm || !card_cc) return 0;
   return cubin_sm / 10 == card_cc / 10 && cubin_sm % 10 <= card_cc % 10;
 }

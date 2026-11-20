@@ -6,8 +6,9 @@
 //     nothing (mock_count of every record kind unchanged); an accepted one must have launched.
 //  2. Fatbin and cubin parsing: the embedded copy1d cubin wrapped as clang wraps one, with random bytes of the fatbin
 //     header, entry header and ELF header/section table overwritten and the length cut at random. The fatbin's header
-//     and size fields are then fixed to the buffer (a fatbin has no length of its own outside them), and icudart_extract_cubin,
-//     icudart_pick_image and icudart_cubin_kernels must stay inside the buffer (ASan) and return a sub-range of it.
+//     and size fields are then fixed to the buffer (a fatbin has no length of its own outside them), and icudart_extract_cubin
+//     and icudart_pick_image must stay inside the buffer (ASan) and return a sub-range of it. (The kernel names are the
+//     driver's to read now, tinynv_module_kernel_name; libicuda's fuzz_cubin covers that reader.)
 // Usage: fuzz_e [iterations]   (default 20000 of each; the count run is printed and 0 fails)
 #include <stdint.h>
 #include <stdio.h>
@@ -19,8 +20,6 @@
 
 int icudart_pick_image(const void *, size_t, unsigned, const void **, size_t *, unsigned *);
 int icudart_extract_cubin(const void *, unsigned, const void **, size_t *, unsigned *);
-int icudart_cubin_kernels(const void *, size_t, char ***);
-void icudart_free_names(char **, int);
 extern unsigned char icudart_cubin_copy1d[];
 extern unsigned int icudart_cubin_copy1d_len;
 
@@ -130,7 +129,7 @@ static int fatbin_fuzz(int iters) {
   memcpy(seed + 16 + eh, cubin, clen);
   // the ELF header's section-table fields, where a lie sends a reader off the end
   uint64_t shoff; memcpy(&shoff, cubin + 0x28, 8);
-  int ran = 0, images = 0, kernels = 0;
+  int ran = 0, images = 0;
   for (int it = 0; it < iters; it++) {
     size_t len = pick(4) ? full : (size_t)pick((int)full) + 1;
     unsigned char *b = malloc(len);
@@ -156,19 +155,14 @@ static int fatbin_fuzz(int iters) {
     struct { int magic, version; const void *data; void *filename; } w = { 0x466243b1, 1, b, NULL };
     int rc = len >= 16 && *(uint32_t *)(void *)b == 0xBA55ED50u ? icudart_extract_cubin(&w, pick(2) ? 120 : 86, &out, &olen, &n) : -1;
     if (rc == 0 && !inside(out, olen, b, len)) FAIL("fatbin %d: extract_cubin returned bytes outside the buffer", it);
-    if (rc == 0) {
-      images++;
-      char **names = NULL;
-      int nk = icudart_cubin_kernels(out, olen, &names);
-      if (nk > 0) { kernels += nk; icudart_free_names(names, nk); }
-    }
+    if (rc == 0) images++;
     rc = icudart_pick_image(b + (len > 16 + eh ? 16 + eh : 0), len > 16 + eh ? len - 16 - eh : len, pick(2) ? 120 : 86, &out, &olen, &n);
     if (rc == 0 && !inside(out, olen, b, len)) FAIL("fatbin %d: pick_image returned bytes outside the buffer", it);
     free(b);
     ran++;
   }
   free(seed);
-  printf("fuzz-e fatbin: %d iterations, %d images extracted, %d kernel names read\n", ran, images, kernels);
+  printf("fuzz-e fatbin: %d iterations, %d images extracted\n", ran, images);
   return ran;
 }
 

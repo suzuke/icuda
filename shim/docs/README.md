@@ -98,11 +98,12 @@ Unsupported entry points fail with `cudaErrorNotSupported` / `CUBLAS_STATUS_NOT_
 - `batched_capture.c`: `icudart_`/`icublas_` names; sets `CUBLAS_TF32_TENSOR_OP_MATH`, as ggml does (M6).
 - `test_pick_image.c`: `icudart_` names; links the archive instead of including `fatbin.c`.
 
-## Driver API wanted from libicuda (not changed here)
+## Driver API from libicuda (asked for here, provided in `libicuda/include/tinynv.h`)
 
-- `tinynv_ptr_kind(dev, p, n)`: whether a range is device memory, so the shim need not keep its own allocation registry.
-- A NULL stream refused on hardware (the null device treats it as "host"), so a shim bug cannot pass silently.
-- A query for the sticky lost-device latch, so `cudaErrorLaunchFailure` can come from the driver.
-- `tinynv_sm_fits` and a kernel-name list exported as API (today `arch_compat.h` is header-only and the shim reads the
-  cubin's section table itself).
-- The null device's `tinynv_launch` updates `submitted` and its announcement outside `g_lock` (a race under threads).
+| Request | libicuda | The shim now | Tests (red on c9bf8b1 / macuda, green here) |
+|---|---|---|---|
+| `tinynv_ptr_kind(dev, p, n)` | DEVICE / HOST / BAD from the driver's own allocation table, by the size asked for; the null device records its allocations too, and `tinynv_free` refuses a pointer that is not one | `icudart_ptr_kind` asks the driver; the runtime's own registry is gone | `test_shim_api ptr_kind` (new symbol); the shim's H3/H5 cases on the recording driver |
+| A NULL stream refused on hardware | every call taking a stream returns `TINYNV_ERR_INVALID`, named, with nothing written, when the device is a card; `stream_needs_wait(NULL)` answers 1; the null device keeps NULL as "host" | nothing to switch: it never passes NULL, and now could not do so silently | `test_shim_api null_stream`: 10 of 15 checks fail on c9bf8b1's driver |
+| The lost-device latch | `tinynv_device_lost(dev)`: NONE / TRANSPORT / CARD / WINDOW, no bus operation; before a boot, the session's own latch | `icudart_status` maps any failure on a lost device to the sticky `cudaErrorLaunchFailure`, not only an exec's | `test_shim_api lost`; findings `drv_lost_sticky` (RED on macuda's shim) |
+| `tinynv_sm_fits` and a kernel-name list | `tinynv_sm_fits` is public (the inline rule is `tinynv_arch_sm_fits`); `tinynv_module_kernel_count` / `_name` list what the driver's cubin reader found | `fatbin.c` uses `tinynv_sm_fits`; registration takes the names from the module; the shim's own section-table reader (`icudart_cubin_kernels`) is gone, and `shim.mk` no longer reaches into `libicuda/src/drv` | `test_shim_api sm_fits`; findings L9/M3 cases on the recording driver (which now lists names as the driver does) |
+| The null device's `tinynv_launch` race | its launch count and its line under `g_lock`, and `event_record` reads the count under it | - | `test_null_threads` under TSan (`make test-tsan`): a data race at `tinynv_launch` on c9bf8b1 |

@@ -21,9 +21,9 @@ endif
 SHIM_LLVM := $(ICUDA_LLVM_PREFIX)
 SHIM_DEMANGLE := $(SHIM_LLVM)/lib/libLLVMDemangle.a
 CXX ?= c++
-SHIM_INC := -Ishim/cudart -Ilibicuda/include -Ilibicuda/src/drv -isystem $(CUDA_INC)
+SHIM_INC := -Ishim/cudart -Ilibicuda/include -isystem $(CUDA_INC)
 SHIM_CFLAGS = $(CFLAGS) -ffile-prefix-map=$(CURDIR)/= $(SHIM_INC)
-SHIM_H := $(wildcard shim/cudart/*.h) libicuda/include/tinynv.h libicuda/src/drv/arch_compat.h
+SHIM_H := $(wildcard shim/cudart/*.h) libicuda/include/tinynv.h
 
 # a named stop for each missing input, checked once per build
 $(SB)/.inputs: | $(B)

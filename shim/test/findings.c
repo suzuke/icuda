@@ -91,6 +91,20 @@ static int h1_refused_launch_surfaces(void) {
   CHECK(cudaGetLastError() == e && e != cudaSuccess, "and cudaGetLastError still reports the refused launch");
   return 0;
 }
+// The driver's lost latch (tinynv_device_lost, the shim's request to libicuda): any failure while the device is lost
+// is the sticky launch failure, whichever call it came from - not only a launch's. macuda's shim had no such query: a
+// cudaMalloc refused after the session died was "out of memory", and the next call tried again.
+static int drv_lost_sticky(void) {
+  void *p = dmalloc(64), *q = NULL;
+  CHECK(p != NULL, "a cudaMalloc on a healthy device");
+  CHECK(cudaMalloc(&q, (size_t)13 << 30) == cudaErrorMemoryAllocation, "too much memory, while not lost, is out of memory");
+  CHECK(cudaGetLastError() == cudaErrorMemoryAllocation && cudaGetLastError() == cudaSuccess, "and not sticky");
+  mock_set_lost(1);   // TINYNV_LOST_TRANSPORT (not in macuda's tinynv.h, which test-shim-red builds against)
+  CHECK(cudaMalloc(&q, (size_t)13 << 30) == cudaErrorLaunchFailure, "the same refusal on a lost device is the launch failure");
+  CHECK(cudaGetLastError() == cudaErrorLaunchFailure && cudaGetLastError() == cudaErrorLaunchFailure, "sticky");
+  CHECK(cudaMalloc(&q, 64) == cudaErrorLaunchFailure && cudaFree(p) == cudaErrorLaunchFailure, "every later call returns it");
+  return 0;
+}
 static int h1_sticky(void) {
   register_kernels();
   cudaError_t e = classic(&k_driverfail, 1, 0, 0);
@@ -885,6 +899,7 @@ static const shim_case_t cases[] = {
   { "h1_per_thread", "H1", RED, h1_per_thread },
   { "h1_refused_launch_surfaces", "H1", RED, h1_refused_launch_surfaces },
   { "h1_sticky", "H1", RED, h1_sticky },
+  { "drv_lost_sticky", "drv", RED, drv_lost_sticky },
   { "h2_cublas_stream_zero", "H2", RED, h2_cublas_stream_zero },
   { "h2_cublas_per_thread", "H2", RED, h2_cublas_per_thread },
   { "h2_cudart_per_thread", "H2", RED, h2_cudart_per_thread },

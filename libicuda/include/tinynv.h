@@ -219,6 +219,43 @@ int tinynv_throttle_str(unsigned mask, const char** out, int max);
 
 const char* tinynv_status_str(tinynv_status_t);
 
+// ---- asked for by the runtime shim (shim/docs/README.md, "Driver API wanted from libicuda") ----
+#define TINYNV_HAS_SHIM_API 1   // a header with the five below (macuda's tinynv.h has none of them)
+
+// What an address range [p, p + n) is to this device. n == 0 is taken as 1.
+//   TINYNV_PTR_DEVICE  wholly inside one live allocation from tinynv_malloc
+//   TINYNV_PTR_HOST    touches no allocation
+//   TINYNV_PTR_BAD     starts inside an allocation and runs past its end, runs from outside into one, or wraps
+// The driver keeps the allocations, so a caller needs no registry of its own that could drift from them. Sizes are
+// what the caller asked for, not what the allocator rounded to. On the null device its allocations are host memory and
+// are answered the same way. A NULL device has no allocations: everything is HOST.
+typedef enum { TINYNV_PTR_HOST = 0, TINYNV_PTR_DEVICE = 1, TINYNV_PTR_BAD = 2 } tinynv_ptr_kind_t;
+tinynv_ptr_kind_t tinynv_ptr_kind(tinynv_device_t, const void *p, size_t n);
+
+// A NULL stream: on the null device it means "host" (its copies are memcpy). On a card it is REFUSED by every call that
+// takes a stream (TINYNV_ERR_INVALID, named in tinynv_last_error), so a runtime that loses its stream fails loudly
+// instead of writing to a device address from the host.
+
+// The device's lost latch: sticky, set once, from the cheapest evidence up (libicuda/include/icuda_lost.h).
+//   TINYNV_LOST_NONE       not lost (and always on the null device)
+//   TINYNV_LOST_TRANSPORT  the session to the card is latched: no request reaches the card from this process
+//   TINYNV_LOST_CARD       the session answers, but the function reads all ones: it is off the bus
+//   TINYNV_LOST_WINDOW     config space answers, BAR0 reads all ones: decode was cleared under it
+// Asking costs no bus operation: it reads the latch, and latches TRANSPORT when the session already has. A runtime
+// maps any answer but NONE to its sticky "unspecified launch failure"; nothing more is submitted to a lost device.
+typedef enum { TINYNV_LOST_NONE = 0, TINYNV_LOST_TRANSPORT, TINYNV_LOST_CARD, TINYNV_LOST_WINDOW } tinynv_lost_t;
+tinynv_lost_t tinynv_device_lost(tinynv_device_t);
+
+// The architecture rule (libicuda/src/drv/arch_compat.h): 1 when SASS for sm_<cubin_sm> runs on a card of compute
+// capability card_cc (both major*10+minor: same major, minor the same or older), else 0; an unknown (0) on either side
+// is 0. tinynv_module_load's card check and a runtime choosing among a fat binary's images use this one function.
+int tinynv_sm_fits(unsigned cubin_sm, unsigned card_cc);
+// The kernels a loaded module carries, as the driver's own cubin reader found them (PROGBITS sections .text.<name>):
+// how many, and the i-th name (NULL when i is out of range or the module is NULL). The names belong to the module and
+// are valid until tinynv_module_unload.
+int tinynv_module_kernel_count(tinynv_module_t);
+const char *tinynv_module_kernel_name(tinynv_module_t, int i);
+
 #ifdef __cplusplus
 }
 #endif

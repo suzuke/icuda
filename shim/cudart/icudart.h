@@ -31,6 +31,7 @@ ICUDART_HIDDEN cudaError_t icudart_err(cudaError_t e);
 // The driver's status as a CUDA error (one table for every file, audit M3), recorded, with the driver's own words on
 // stderr. `exec` says whether the call put work on the card or waited for it: there TINYNV_ERR_DRIVER means the
 // queue's state is unknown, which is latched as the process's sticky error (cudaErrorLaunchFailure), as CUDA does.
+// Any failure while the driver reports the device lost (tinynv_device_lost) is that sticky error too, whatever the call.
 ICUDART_HIDDEN cudaError_t icudart_status(tinynv_status_t st, int exec, const char *what);
 ICUDART_HIDDEN cudaError_t icudart_sticky(void);
 ICUDART_HIDDEN void icudart_set_sticky(cudaError_t e, const char *why);
@@ -56,10 +57,10 @@ typedef struct icudart_stream {
 ICUDART_HIDDEN cudaError_t icudart_stream(cudaStream_t s, icudart_stream_t **out);
 ICUDART_HIDDEN icudart_stream_t *icudart_legacy_stream(void);
 
-// --- device allocations (cudart.c; audit H3). Every device pointer this library hands out is in one table. ---
-enum { ICUDART_PTR_HOST = 0, ICUDART_PTR_DEVICE = 1, ICUDART_PTR_BAD = 2 };
+// --- device allocations (cudart.c; audit H3). The driver keeps the table (tinynv_ptr_kind); the runtime asks it. ---
+enum { ICUDART_PTR_HOST = TINYNV_PTR_HOST, ICUDART_PTR_DEVICE = TINYNV_PTR_DEVICE, ICUDART_PTR_BAD = TINYNV_PTR_BAD };
 // What [p, p+n) is: DEVICE when it lies inside one live device allocation, HOST when it touches none, BAD when it
-// starts inside one and runs past its end (or wraps). n == 0 is treated as 1.
+// starts inside one and runs past its end (or wraps). n == 0 is treated as 1. Before init: HOST (nothing allocated).
 ICUDART_HIDDEN int icudart_ptr_kind(const void *p, size_t n);
 ICUDART_HIDDEN cudaError_t icudart_dev_alloc(size_t n, void **out);   // recorded on failure
 ICUDART_HIDDEN cudaError_t icudart_dev_free(void *p);                 // p must be an allocation's base
@@ -95,9 +96,7 @@ ICUDART_HIDDEN int icudart_pick_image(const void *blob, size_t len, unsigned cc,
 // The device code behind the pointer clang passes to __cudaRegisterFatBinary. Same returns as above; -1 also for NULL
 // and for anything that is neither clang's wrapper, a fatbin nor an ELF.
 ICUDART_HIDDEN int icudart_extract_cubin(const void *fat, unsigned cc, const void **out, size_t *out_len, unsigned *n_out);
-// The kernel names a cubin carries (PROGBITS sections named .text.<kernel>), malloc'd; -1 on a malformed ELF.
-ICUDART_HIDDEN int icudart_cubin_kernels(const void *cubin, size_t len, char ***names_out);
-ICUDART_HIDDEN void icudart_free_names(char **names, int n);
+// (The kernel names a cubin carries come from the driver: tinynv_module_kernel_count / _name on the loaded module.)
 
 // --- graph.c: stream capture (audit M5) ---
 struct icudart_capture;
