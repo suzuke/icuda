@@ -62,12 +62,12 @@ static const float one = 1.f, zero = 0.f;
 // H1: the last error, per thread, with CUDA's sticky errors
 
 static int h1_success_keeps_error(void) {
-  char buf[16];
-  CHECK(cudaMemcpy(buf, buf, sizeof buf, (enum cudaMemcpyKind)7) != cudaSuccess, "an invalid kind is refused");
-  int n = 0;
-  CHECK(cudaGetDeviceCount(&n) == cudaSuccess && n == 1, "a later call succeeds");
+  char buf[16];   // a refusal macuda's shim also makes, so the case is red only for H1
+  CHECK(cudaHostRegister(buf, sizeof buf, 0) == cudaErrorNotSupported, "cudaHostRegister is refused");
+  char *d = dmalloc(64);   // the audit's probe: a refusal, then a successful cudaMemsetAsync
+  CHECK(d && cudaMemsetAsync(d, 0, 64, 0) == cudaSuccess, "a later call succeeds");
   cudaError_t e = cudaGetLastError();
-  CHECK(e != cudaSuccess, "cudaGetLastError still reports the refusal after a success (got %d)", e);
+  CHECK(e == cudaErrorNotSupported, "cudaGetLastError still reports the refusal after a success (got %d)", e);
   CHECK(cudaGetLastError() == cudaSuccess, "and reading it cleared it");
   return 0;
 }
@@ -75,12 +75,12 @@ static cudaError_t g_thread_err;
 static void *h1_other(void *a) { (void)a; g_thread_err = cudaGetLastError(); return NULL; }
 static int h1_per_thread(void) {
   char buf[16];
-  (void)cudaMemcpy(buf, buf, sizeof buf, (enum cudaMemcpyKind)7);
+  CHECK(cudaHostRegister(buf, sizeof buf, 0) == cudaErrorNotSupported, "a refusal on this thread");
   pthread_t t;
   pthread_create(&t, NULL, h1_other, NULL);
   pthread_join(t, NULL);
   CHECK(g_thread_err == cudaSuccess, "another thread does not see this thread's error (got %d)", g_thread_err);
-  CHECK(cudaPeekAtLastError() != cudaSuccess, "this thread still does");
+  CHECK(cudaPeekAtLastError() == cudaErrorNotSupported, "this thread still does");
   return 0;
 }
 static int h1_refused_launch_surfaces(void) {

@@ -74,7 +74,7 @@ SHIM_T := shim/test
 SHIM_TFLAGS = $(SHIM_CFLAGS) -I$(SHIM_T)
 $(SB)/mock_tinynv.o: $(SHIM_T)/mock_tinynv.c $(SHIM_T)/mock_tinynv.h libicuda/include/tinynv.h | $(SB)/.inputs
 	$(CC) $(SHIM_TFLAGS) -c $< -o $@
-$(SB)/findings $(SB)/threads $(SB)/fuzz_e: $(SB)/%: $(SHIM_T)/%.c $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_T)/mock_tinynv.h $(SHIM_T)/harness.h
+$(SB)/findings $(SB)/threads $(SB)/fuzz_e: $(SB)/%: $(SHIM_T)/%.c $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_T)/mock_tinynv.h $(SHIM_T)/harness.h $(SHIM_T)/fixture.h
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_LINK)
 # on libicuda's null device (ICUDA_NULL_DEVICE=1): macuda's shim tests, ported
 SHIM_NULL_TESTS := link_smoke cublas_contract splitk_dispatch batched_capture test_pick_image
@@ -86,6 +86,7 @@ shim: $(B)/libicudart.a $(B)/libicublas.a $(addprefix $(SB)/,findings threads fu
 SHIM_RUN := env -u TINYNV_SOCKET -u TINYNV_PCI
 test-shim: shim
 	$(MAKE) --no-print-directory test-shim-run
+	$(MAKE) --no-print-directory test-shim-tsan
 # the runs alone, against whatever $(B) holds (test-asan calls this with B=build-asan after building it)
 test-shim-run:
 	$(SHIM_RUN) $(SB)/findings
@@ -137,7 +138,7 @@ $(SO)/%_cubin.o: $(SB)/cubin/%.cubin
 $(SO)/mock_tinynv.o: $(SHIM_T)/mock_tinynv.c $(SHIM_T)/mock_tinynv.h | $(SB)/.inputs
 	@mkdir -p $(@D)
 	$(CC) $(SO_FLAGS) -Ilibicuda/include -I$(SHIM_T) -c $< -o $@
-$(SO)/findings: $(SHIM_T)/findings.c $(SHIM_T)/harness.h $(SO_OBJ) $(SO)/mock_tinynv.o
+$(SO)/findings: $(SHIM_T)/findings.c $(SHIM_T)/harness.h $(SHIM_T)/fixture.h $(SO_OBJ) $(SO)/mock_tinynv.o
 	$(CC) $(SO_FLAGS) -Ilibicuda/include -I$(SHIM_T) -DSHIM_OLD -o $@ $< $(SO_OBJ) $(SO)/mock_tinynv.o $(SHIM_LINK)
 test-shim-red: $(SO)/findings $(SB)/findings
 	@git -C $(MACUDA) log -1 --format='test-shim-red: macuda %h %s' 2>/dev/null || true
