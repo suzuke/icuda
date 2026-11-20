@@ -176,3 +176,8 @@ The port is merged with these left to modules C and D (they do not weaken the tr
   first transport op whether or not the check is there, and reaching it needs a TinyGPU session (mock_tg plus icudad,
   modules A/B).
 - `tinynv_device_cc` (tinynv.c:463) makes 2 BAR0 reads with the fp8 knob set (no device state change).
+
+### Module D, open after the third verification (2026-11-20; all six items confirmed)
+- Low, copy.c:321/331: a gpu lost during the CE bring-up self-check wait falls back to the graphics queue and the exec open returns 0 on a lost gpu (contradicts the comment at copy.c:284). Safe today because raw_stage refuses on a lost gpu (submit.c:325); make the wait's health check poison.
+- Low, err.c sole-session count: open paths that fail after icd_dev_init without icd_close (pci_tinygpu.c:308 and :313, pci_null.c:130) leave the count raised, so later lone sessions lose their cause for the life of the process (never a wrong cause). Call icd_close, or undo the count, on those paths.
+- Card-only: a GP_PUT that already landed in USERD stays advanced after a failed submit; whether the engine fetches it without a doorbell needs the card.
