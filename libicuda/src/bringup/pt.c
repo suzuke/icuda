@@ -435,7 +435,15 @@ static void h4_classify(tinynv_mm_t *mm, uint64_t mapping_va, uint64_t va, uint6
 // this was found as tensor floats inside another library's hash table rather than as a fault.
 static int mmu_invalidate(tinynv_mm_t *mm, uint64_t root) {
   // The fence. Any read on the video-memory path serves; the page directory's own root is one this driver always has.
-  (void)nv_rd32(&mm->dev->vram, root);
+  // Its value is checked as well (audit H4, the widened lost sweep): no entry this driver or GSP-RM writes is all ones,
+  // so a fence that reads them is a video memory window that has stopped answering - and then the entry writes above
+  // went nowhere, and an invalidate acknowledged through the other window would re-cache exactly the translations this
+  // was removing, with the page handed back. Latched and reported as lost instead; no device operation is added.
+  uint32_t fence = nv_rd32(&mm->dev->vram, root);
+  if (fence == UINT32_MAX && mm->dev->pci && !nv_dead(mm->dev->pci))
+    icd_latch(mm->dev->pci, ICD_ST_LOST, "the page-table root read as all ones while fencing an mmu invalidate: video "
+              "memory is not answering, so the card or its window is lost");
+  if (pt_lost(mm)) return -1;
   tinynv_wr32(mm->dev, NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE,
               (1u << 0) | (1u << 1) | (1u << 6) | (1u << 31));
   // Then wait for it. A generous deadline, because the cost of being wrong in the other direction is a page handed back

@@ -268,7 +268,8 @@ static void h4_all_ones(void) {
         "state %d): %s", rc, mm.h4_collisions, icd_state(&stub_pci, NULL, 0), tinynv_last_error());
 }
 
-// H4, the second fresh verifier's sweep (h4new.c): the window goes away at every read position of one 4 KB mapping,
+// H4, the second fresh verifier's sweep (h4new.c), widened to the other walk paths: the window goes away at every read
+// position of a 4 KB mapping, a multi-run mapping and an unmap,
 // either latched LOST by the transport (mode 2) or reading all ones with the transport unaware (mode 1, a card off the
 // bus), for both MMU generations, with and without an earlier mapping beside it. Every one must be reported as lost and
 // nothing counted. Before, 250 of the 480 were "AUDIT C-M3 ... corrupted or foreign entry", "a page where a table was
@@ -294,47 +295,69 @@ static int sw_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   return ICD_OK;
 }
 static const struct icd_bar_ops sw_ops = {.rd = sw_rd, .wr = sw_wr};
+// op 0: map 4 KB at 0x1000000000 (the verifier's case); op 1: map 2 MB + 8 KB at 0x1000200000, a run of 2 MB entries
+// and then 4 KB ones; op 2: unmap a 4 KB mapping made before the cut. Every read position of each, measured by an uncut
+// run first.
+static int sweep_op(int op) {
+  if (op == 2) return tinynv_mm_unmap_range(&mm, mm.root_page_table, 0x1000000000ull, 4096);
+  tinynv_paddr_range_t r[2] = {{.paddr = 0x7000000, .size = op ? 2u << 20 : 4096}, {.paddr = 0x7400000, .size = 8192}};
+  return tinynv_mm_map_range(&mm, mm.root_page_table, op ? 0x1000200000ull : 0x1000000000ull, op ? (2u << 20) + 8192 : 4096,
+                             r, op ? 2 : 1, 0);
+}
+static int sweep_setup(int ver, int op, int premap) {
+  atomic_store(&stub_pci.state, 0);
+  atomic_store(&stub_pci.claimed, 0);
+  free((void *)dev.vram.ptr);
+  free(regs);
+  mmu_ver = ver;
+  sw_mode = 0;
+  if (start_up()) return -1;
+  sw_backing = (uint8_t *)dev.vram.ptr;
+  dev.vram.ptr = NULL;
+  dev.vram.ops = &sw_ops;
+  tinynv_paddr_range_t r0 = {.paddr = 0x6000000, .size = 4096};
+  if (premap && tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000010000ull, 4096, &r0, 1, 0)) return -1;
+  tinynv_paddr_range_t r1 = {.paddr = 0x6100000, .size = 4096};
+  if (op == 2 && tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000000000ull, 4096, &r1, 1, 0)) return -1;
+  return 0;
+}
+static void sweep_restore(void) {
+  sw_mode = 0;
+  dev.vram.ptr = sw_backing;
+  dev.vram.ops = NULL;
+}
 static void h4_lost_sweep(void) {
-  alarm(60);
+  alarm(120);
   int bad = 0, cases = 0;
   for (int ver = 2; ver <= 3; ver++)
-    for (int m = 1; m <= 2; m++)
-      for (int premap = 0; premap <= 1; premap++)
-        for (long k = 0; k < 60; k++) {
-          atomic_store(&stub_pci.state, 0);
-          atomic_store(&stub_pci.claimed, 0);
-          free((void *)dev.vram.ptr);
-          free(regs);
-          mmu_ver = ver;
-          sw_mode = 0;
-          if (start_up()) { CHECK(0, "sweep: start-up: %s", tinynv_last_error()); return; }
-          sw_backing = (uint8_t *)dev.vram.ptr;
-          dev.vram.ptr = NULL;
-          dev.vram.ops = &sw_ops;
-          if (premap) {
-            tinynv_paddr_range_t r0 = {.paddr = 0x6000000, .size = 4096};
-            if (tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000010000ull, 4096, &r0, 1, 0)) {
-              CHECK(0, "sweep: the earlier mapping: %s", tinynv_last_error()); return;
+    for (int op = 0; op <= 2; op++)
+      for (int premap = 0; premap <= 1; premap++) {
+        if (sweep_setup(ver, op, premap)) { CHECK(0, "sweep: set-up: %s", tinynv_last_error()); return; }
+        sw_reads = 0;
+        int rc0 = sweep_op(op);
+        long total = sw_reads;
+        sweep_restore();
+        if (rc0) { CHECK(0, "sweep: ver %d op %d uncut: %s", ver, op, tinynv_last_error()); return; }
+        for (int m = 1; m <= 2; m++)
+          for (long k = 0; k <= total; k++) {
+            if (sweep_setup(ver, op, premap)) { CHECK(0, "sweep: set-up: %s", tinynv_last_error()); return; }
+            unsigned before = mm.h4_collisions;
+            sw_reads = 0; sw_at = k; sw_mode = m;
+            int rc = sweep_op(op);
+            long used = sw_reads;
+            sweep_restore();
+            cases++;
+            const char *msg = rc ? tinynv_last_error() : "";
+            int lost = rc && strstr(msg, "lost") && icd_state(&stub_pci, NULL, 0) == ICD_ST_LOST;
+            int finished_first = !rc && used <= k;   // done before the window went away
+            if (mm.h4_collisions != before || !(lost || finished_first)) {
+              if (bad++ < 5) printf("  sweep ver %d op %d mode %d premap %d read %ld of %ld: rc %d, %u counted: %.160s\n", ver,
+                                    op, m, premap, k, total, rc, mm.h4_collisions - before, rc ? msg : "(done)");
             }
           }
-          tinynv_paddr_range_t r = {.paddr = 0x7000000, .size = 4096};
-          unsigned before = mm.h4_collisions;
-          sw_reads = 0; sw_at = k; sw_mode = m;
-          int rc = tinynv_mm_map_range(&mm, mm.root_page_table, 0x1000000000ull, 4096, &r, 1, 0);
-          long used = sw_reads;
-          sw_mode = 0;
-          dev.vram.ptr = sw_backing;
-          dev.vram.ops = NULL;
-          cases++;
-          const char *msg = rc ? tinynv_last_error() : "";
-          int lost = rc && strstr(msg, "lost") && icd_state(&stub_pci, NULL, 0) == ICD_ST_LOST;
-          int finished_first = !rc && used <= k;   // the mapping was done before the window went away
-          if (mm.h4_collisions != before || !(lost || finished_first)) {
-            if (bad++ < 5) printf("  sweep ver %d mode %d premap %d read %ld: rc %d, %u counted: %.160s\n", ver, m, premap,
-                                  k, rc, mm.h4_collisions - before, rc ? msg : "(mapped)");
-          }
-        }
+      }
   CHECK(!bad, "h4_lost_sweep: %d of %d cases not reported as lost", bad, cases);
+  printf("  h4_lost_sweep: %d cases\n", cases);
 }
 
 // ---- M3: a corrupted table pointer is not followed ----

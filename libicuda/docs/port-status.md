@@ -219,7 +219,8 @@ Test counts added by module C: test_gspq 77 checks (+ seq 16), test_image_bounds
 (libicuda/test/fuzz), fuzz_image among them: image.c against a reference model of its refusal rules. After the second
 fresh verifier (docs/audit/C-bringup.md, status rows "second verifier, 698cda9"), image.c refuses a duplicated kernel
 text section, a doubly bound or malformed constant bank, partial and overlapping relocation records, and applies REL's
-implicit addend; the page-table walk reports a lost session first at every level. For module D: cubin.c's descriptor
+implicit addend; the page-table walk reports a lost session first at every level, and so does an unmap whose
+invalidate fence reads all ones (test_mm_bounds h4_lost_sweep: 4 KB map, multi-run map and unmap, 1,068 cases). For module D: cubin.c's descriptor
 takes the first `.text.<k>` and image.c now refuses two, so they cannot disagree on a load that succeeds; and
 tlsf.c's `tinynv_tlsf_release` walks the whole block list per call (quadratic frees over many 4 KB blocks: the cause of
 fuzz_pt's low throughput, worked around in the harness, not fixed in tlsf.c).
