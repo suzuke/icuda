@@ -644,8 +644,8 @@ inputs, elf 78.2M, booter 96.4M, bl 79.5M, gspq 10.6M, seq 47.3M, pt 57k (each i
 allocation sequence), sha 21.5M.
 
 image.c is driven by module D's fuzz_cubin (F7, feat/module-d), which found the L13 leak. On a merge of the two branches
-made outside the repo, with its leak skip removed, it ran 23.7M inputs in 5 minutes (6.0M images relocated) at a peak
-RSS of 323 MB, with no report.
+made outside the repo, with its leak skip removed, it ran 16.1M inputs in 5 minutes (6.9M images relocated) at a peak
+RSS of 340 MB, with no report; D's `make test` on that merge passed (51 runs).
 
 ### Headers imported with the port, reviewed for module C's use
 
