@@ -113,9 +113,14 @@ static void refused_mmio(int write) {
   // a later failing access does not overwrite the first cause
   tinynv_fail("the caller's own message");
   (void)tinynv_rd32(&dev, 0x100);
-  // (module D, the error slot: the caller's message now carries the session's first failure after it, so the check is
-  // that the later access did not replace the caller's message, not that nothing follows it)
-  CHECK(!strncmp(tinynv_last_error(), "the caller's own message", 24), "a later access left the error alone: %s", tinynv_last_error());
+  // (module D, the error slot: the caller's message carries THIS session's first failure after it, exactly - not a
+  // prefix match, which would pass a message carrying a closed session's cause or appended twice)
+  {
+    char want[640];
+    snprintf(want, sizeof want, "the caller's own message [the session's first failure: %s]", why);
+    CHECK(!strcmp(tinynv_last_error(), want), "a later access left the error alone, with this session's cause after it: %s",
+          tinynv_last_error());
+  }
   double t0 = tinynv_now_s();
   int rc = tinynv_wait_reg(&dev, NV_PMC_BOOT_0, 0xffffffffu, 0x1234, 10000, "the test's poll");
   CHECK(rc && tinynv_now_s() - t0 < 1.0, "%s: a poll on the latched session ends at once", what);

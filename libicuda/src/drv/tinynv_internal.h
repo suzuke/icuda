@@ -14,6 +14,8 @@
 int tinynv_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // The session's first failure, noted on this thread (err.c): every later tinynv_fail message carries it
 void tinynv_note_cause(const void *dev, const char *why);
+// a new session: every thread's noted cause belongs to an earlier one from here on (err.c)
+void tinynv_session_begin(void);
 // port: a transport op's failure (an ICD_* status from icuda_pci.h) recorded as the driver's error, with the session's
 // first cause when it is latched; returns -1 like tinynv_fail
 int tinynv_fail_xport(icd_dev_t *d, int rc, const char *what);

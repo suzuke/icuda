@@ -9,7 +9,16 @@
 //   fork      a forked child of the opener: before it does anything its slot is empty (the opener's failure is not
 //             its own), and its own refused access says it is a forked child, not the opener's cause
 //
+//   race      (verifier, 2026-11-20) 8 threads' reads refused at once, 200 sessions: one latches, and each thread's
+//             follow-on must carry the session's cause - a thread that lost the latch's claim read the state as OK
+//             before the winner published it, and said nothing of the cause (470 of 1600)
+//   later     (verifier) the failed session is closed and a new one begun (tinynv_session_begin, as the driver's open
+//             does): an unrelated error on the healthy new session must not carry the closed session's cause
+//   reuse     (verifier) the new session then fails itself: its follow-on carries ITS cause, also when the device sits
+//             at the old one's address (the slot was keyed by address and kept the first)
+//
 // PRE-REGISTERED (before the fix): follow, thread and both fork checks fail (4); the control passes on both builds.
+// PRE-REGISTERED (verifier's items, before the serial and the publication wait): race, later and reuse fail.
 #include "tinynv_internal.h"
 #include "nv_io.h"
 #include <pthread.h>
@@ -41,6 +50,44 @@ static void open_dev(void) {
   wrapped.rd = w_rd;
   wrapped.rd_issue = NULL;
   bar.ops = &wrapped;
+}
+
+static char race_msg[8][512];
+static icd_bar_t race_bar;
+static _Atomic int race_go;
+static uint64_t race_base = 0x1000;
+static int race_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
+  if (off >= race_base && off < race_base + 8 * 0x10) return icd_fail(ICD_REFUSED, "test: refused read");
+  return null_win->rd(b, off, dst, n);
+}
+static struct icd_bar_ops race_ops;
+static void *racer(void *arg) {
+  long i = (long)arg;
+  while (!atomic_load(&race_go)) {}
+  (void)nv_rd32(&race_bar, race_base + (uint64_t)i * 0x10);
+  tinynv_fail("reads all ones: fallen off the bus (thread %ld)", i);
+  snprintf(race_msg[i], sizeof race_msg[i], "%s", tinynv_last_error());
+  return NULL;
+}
+static void arm_race(void) {
+  int bad = 0, rounds = 200;
+  for (int r = 0; r < rounds; r++) {
+    icd_dev_t *rd;
+    if (icd_open_null(ICD_NULL_RPC, &rd) != ICD_OK || icd_bar_open(rd, 0, 0, 0, &race_bar) != ICD_OK) { printf("null: %s\n", icd_last_error()); exit(2); }
+    tinynv_session_begin();
+    null_win = race_bar.ops;
+    race_ops = *null_win; race_ops.rd = race_rd; race_ops.rd_issue = NULL; race_bar.ops = &race_ops;
+    pthread_t t[8];
+    atomic_store(&race_go, 0);
+    for (long i = 0; i < 8; i++) pthread_create(&t[i], NULL, racer, (void *)i);
+    atomic_store(&race_go, 1);
+    for (int i = 0; i < 8; i++) pthread_join(t[i], NULL);
+    char why[256] = "";
+    icd_state(rd, why, sizeof why);
+    for (int i = 0; i < 8; i++) if (!why[0] || !strstr(race_msg[i], why)) { if (bad++ < 2) printf("    round %d thread %d: [%s] lacks [%s]\n", r, i, race_msg[i], why); }
+    icd_close(rd);
+  }
+  CHECK(bad == 0, "race: %d of %d follow-on messages lack the session's cause", bad, 8 * rounds);
 }
 
 static char other_err[512];
@@ -89,6 +136,30 @@ int main(void) {
     CHECK(!(bad & 2), "fork: (see above) child's cause");
     CHECK(!(bad & 4), "fork: the child did not exit cleanly (%#x)", st);
   }
+  { // later, then reuse: the failed session closed and a new one begun
+    char old_why[256] = "";
+    icd_state(d, old_why, sizeof old_why);
+    icd_dev_t *old = d;
+    icd_close(d);
+    tinynv_session_begin();
+    refuse_rd_at = ~0ull;
+    open_dev();
+    printf("    the new session is at %s address\n", d == old ? "the old one's" : "a different");
+    tinynv_fail("an unrelated error on the new session");
+    CHECK(!strcmp(tinynv_last_error(), "an unrelated error on the new session"),
+          "later: a healthy session's error carries a closed session's cause: %s", tinynv_last_error());
+    refuse_rd_at = 0x1238;
+    (void)nv_rd32(&bar, 0x1238);
+    char why[256] = "";
+    CHECK(icd_state(d, why, sizeof why) == ICD_ST_LOST && strcmp(why, old_why), "reuse: the new session's cause (%s) is not its own", why);
+    tinynv_fail("reads all ones: fallen off the bus");
+    char want[512];
+    snprintf(want, sizeof want, "reads all ones: fallen off the bus [the session's first failure: %s]", why);
+    CHECK(!strcmp(tinynv_last_error(), want), "reuse: the follow-on does not carry the new session's cause, exactly: %s",
+          tinynv_last_error());
+    icd_close(d);
+  }
+  arm_race();
   printf(fails ? "%d of %d checks failed\n" : "error slot: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
