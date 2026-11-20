@@ -48,8 +48,8 @@ run test_qmd_hw pass -- $d/reference-hw.txt
 run test_qmd_hw pass -- $d/reference-hw-sm86.txt
 run test_upload_order pass
 run test_ce_route pass
-run test_exec_poison xfail D-H5
-run test_submit_fail xfail D-H3
+run test_exec_poison pass
+run test_submit_fail pass
 for c in vecadd.sm86 vecadd.sm90 vecadd.sm120; do run test_cubin pass -- $s/$c.cubin; done
 run test_cubin pass -- $s/printf_kernel.sm120.cubin -
 run test_api pass -- $s/vecadd.sm86.cubin 0x160

@@ -328,6 +328,14 @@ typedef struct {
   // Set between a chain flush capturing the value its descriptors will release and handing the chain over. Nothing may
   // take a compute timeline value in that window. See tinynv_exec_flush.
   int in_chain_flush;
+  // D-H5: STICKY. Set at the first failure after which the exec's state cannot be trusted - a chain taken from the
+  // pending list and not handed over, a batch begun (its acquires committed, held uploads drained into it) and never
+  // handed to submit_batch, a submit whose transport writes did not land. Every entry point refuses while it is set,
+  // naming the first cause; nothing clears it but tearing the device down (there is no reset that could prove the
+  // engine and this struct agree again). batch_open counts batches begun and not yet handed over.
+  int poisoned;
+  char poison_why[256];
+  int batch_open;
   int hybrid_delivery;
   int delta_delivery;   // TINYNV_DELTA_DELIVERY: diff AR_DESC against last_delivered, patch only what changed (default OFF since 2026-10-15; =1 opts in)
   uint32_t delta_gap;   // TINYNV_DELTA_GAP: unchanged bytes two differing runs may straddle and still go as one patch

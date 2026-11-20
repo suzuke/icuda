@@ -16,6 +16,7 @@ int tinynv_exec_launch(tinynv_exec_t *ex, uint64_t qmd_va) {
 // Local memory is a property of the die, not of a kernel: every thread that could be resident at once needs its own, so
 // it is sized for the whole chip and only grown when a kernel wants more per thread than the last one did.
 int tinynv_exec_ensure_local_memory(tinynv_exec_t *ex, uint32_t per_thread) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   if (per_thread <= ex->slm_per_thread) return 0;
   ex->slm_per_thread = (per_thread + 31) & ~31u;
 
@@ -44,6 +45,7 @@ int tinynv_exec_ensure_local_memory(tinynv_exec_t *ex, uint32_t per_thread) {
 #define IMAGE_GUARD 0x1000
 
 int tinynv_exec_load(tinynv_exec_t *ex, const tinynv_cubin_t *cb, const char *kernel, tinynv_exec_module_t *out) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   memset(out, 0, sizeof(*out));
   if (tinynv_cubin_image(cb, kernel, 1, &out->layout)) return -1;
   uint64_t bytes = ((out->layout.len + 0xfff) & ~0xfffull) + IMAGE_GUARD;
@@ -194,6 +196,7 @@ static int rec_launch(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tinynv_k
 
 int tinynv_exec_run(tinynv_exec_t *ex, tinynv_exec_module_t *m, const tinynv_kernel_desc_t *k, const uint32_t grid[3],
                     const uint32_t block[3], uint32_t dyn_smem, const void *params, size_t params_len) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   int tinynv_exec_run_inner(tinynv_exec_t *, tinynv_exec_module_t *, const tinynv_kernel_desc_t *, const uint32_t[3],
                             const uint32_t[3], uint32_t, const void *, size_t);
   PROF_START(ex);

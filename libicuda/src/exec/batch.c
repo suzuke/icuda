@@ -32,8 +32,11 @@ int exi_arena_fits(tinynv_exec_t *ex, int r, uint64_t bytes, uint64_t align) {
 
 // Push what has been built since the last push into video memory. The engine reads descriptors from there, so bytes
 // that are only in the shadow are bytes the engine will not see - it reads whatever the arena held before.
-static void push_shadow(tinynv_exec_t *ex) {
-  if (!ex->arena_vram) return;
+// D-H3: the writes are posted and return no status of their own; a write the transport did not make latches the session
+// (nv_io.h), so the latch read afterwards is this function's status. A push that did not land must not be followed by a
+// ring entry, or the engine fetches whatever bytes the recycled arena held before.
+static int push_shadow(tinynv_exec_t *ex) {
+  if (!ex->arena_vram) return 0;
   // Two spans rather than one, and that is required rather than tidy: allocations are consecutive within a region and
   // are not consecutive across them, so a single span covering both would push everything between - which, with the
   // regions megabytes apart, is most of the arena.
@@ -48,7 +51,9 @@ static void push_shadow(tinynv_exec_t *ex) {
                 ex->region[r].shadow + ex->region[r].dirty_lo,
                 (size_t)(ex->region[r].dirty_hi - ex->region[r].dirty_lo));
     ex->region[r].dirty_lo = ex->region[r].dirty_hi = 0;
+    if (nv_dead(ex->g->dev.pci)) return tinynv_fail_xport(ex->g->dev.pci, ICD_ELOST, "pushing the command shadow to video memory");
   }
+  return 0;
 }
 
 void *exi_arena(tinynv_exec_t *ex, int r, uint64_t bytes, uint64_t align, uint64_t *va) {
@@ -199,6 +204,10 @@ int exi_batch_begin(tinynv_exec_t *ex, tinynv_queue_t *q, uint32_t dwords, tinyn
     ex->submitting_inline = 0;
     if (rc) return -1;
   }
+  // D-H5: from here this batch commits state (the chain's and the held uploads' CE need, the acquires it claims, the
+  // arena space) that only its submit makes true. It is open until submit_batch takes it; one abandoned on a failure
+  // below or in the caller poisons the exec at the next entry (exi_refuse).
+  ex->batch_open++;
   // The refill's head timestamp, and it has to be built here rather than in run(): run() is handed a command buffer
   // that already holds the batch's launches, so anything it appends times the end. One semaphore method is six dwords
   // and the space for it is reserved here, by the only code that knows the batch has not been sized for it.
@@ -328,6 +337,7 @@ int exi_batch_begin(tinynv_exec_t *ex, tinynv_queue_t *q, uint32_t dwords, tinyn
 // to what the batch will have reached. Synchronously, wait for it here.
 int exi_submit_batch(tinynv_exec_t *ex, tinynv_queue_t *q, tinynv_cmdbuf_t *c, uint64_t cmdbuf_va, uint64_t upto,
                        int links) {
+  if (ex->batch_open > 0) ex->batch_open--;   // handed over: from here a failure poisons by name (D-H5)
   uint64_t seq = ex->nsubmit++;
   if (ex->ntrail < TINYNV_EXEC_TRAIL) {
     size_t at = (size_t)ex->ntrail++;
@@ -355,7 +365,9 @@ int exi_submit_batch(tinynv_exec_t *ex, tinynv_queue_t *q, tinynv_cmdbuf_t *c, u
   // Nothing is read back after this. These bytes and the ring's write pointer go to the same place by the same path,
   // and tinynv_submit reads that pointer back before it rings, which cannot pass these writes either.
   for (int r = 0; r < 2; r++) tinynv_arena_submitted(&ex->region[r], upto);
-  { PROF_START(ex); push_shadow(ex); PROF_END(ex, PROF_PUSH); }
+  { PROF_START(ex); int pushed = push_shadow(ex); PROF_END(ex, PROF_PUSH);
+    if (pushed) { char why[200]; snprintf(why, sizeof why, "%s", tinynv_last_error());
+                  return exi_poison(ex, "a batch's command bytes did not reach video memory (%s)", why); } }
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
   { PROF_START(ex);
     // Deferred, this writes the ring entry and the pointer and stops. The next batch out calls tinynv_submit, whose
@@ -365,12 +377,14 @@ int exi_submit_batch(tinynv_exec_t *ex, tinynv_queue_t *q, tinynv_cmdbuf_t *c, u
     // doorbells) are timed apart: the read is a round trip to the server process and the writes are not.
     int rc = tinynv_submit_stage(ex->g, q, cmdbuf_va, c->n);
     PROF_END(ex, PROF_SUBMIT);
-    if (rc) return -1;
+    if (rc) { char why[200]; snprintf(why, sizeof why, "%s", tinynv_last_error());
+              return exi_poison(ex, "a batch could not be staged (%s)", why); }
     if (!(ex->defer_ring && !ex->sync)) {
       PROF_START(ex);
       rc = ex->ring_async ? tinynv_submit_ring_send(ex->g) : tinynv_submit_ring(ex->g);
       PROF_END(ex, PROF_RING);
-      if (rc) return -1;
+      if (rc) { char why[200]; snprintf(why, sizeof why, "%s", tinynv_last_error());
+                return exi_poison(ex, "a staged batch could not be announced (%s)", why); }
     } }
   ex->nsubmit_kind[q == &ex->g->gsp.copy_q ? 2 : links ? 0 : 1]++;
   ex->hist[ex->nhist % 128].dwords = c->n; ex->hist[ex->nhist % 128].copy = q == &ex->g->gsp.copy_q;

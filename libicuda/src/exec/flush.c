@@ -97,8 +97,7 @@ int tinynv_delta_runs(const uint8_t *fresh, const uint8_t *last, uint32_t lo, ui
   return over ? -1 : (int)n;
 }
 
-int tinynv_exec_flush(tinynv_exec_t *ex) {
-  if (!ex->nchain) return 0;
+static int flush_chain(tinynv_exec_t *ex) {
   PROF_START(ex);
   int n = ex->nchain;
   ex->nchain = 0;   // before anything that could come back through batch_begin
@@ -480,5 +479,22 @@ int tinynv_exec_flush(tinynv_exec_t *ex) {
   { PROF_START(ex); int bad = tinynv_gsp_poll(ex->g); PROF_END(ex, PROF_POLL);
     if (bad) return tinynv_fail("gsp-rm reported a fault, logged above"); }
   PROF_END(ex, PROF_FLUSH);
+  return 0;
+}
+
+// D-H5: the chain is taken off the pending list before anything that can fail, so a flush that fails has lost the
+// caller's launches; and in_chain_flush, set part-way through, is cleared here on every exit rather than at one line
+// nine failure returns away from where it was set. A failed flush poisons the exec with its cause.
+int tinynv_exec_flush(tinynv_exec_t *ex) {
+  if (exi_refuse(ex)) return -1;
+  if (!ex->nchain) return 0;
+  int n = ex->nchain;
+  int rc = flush_chain(ex);
+  ex->in_chain_flush = 0;
+  if (rc) {
+    char why[200];
+    snprintf(why, sizeof why, "%s", tinynv_last_error());
+    return exi_poison(ex, "a flush failed after taking its %d launches (%s)", n, why);
+  }
   return 0;
 }

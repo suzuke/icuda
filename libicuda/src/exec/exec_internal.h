@@ -141,4 +141,8 @@ void exi_kprof_harvest(tinynv_exec_t *ex, uint64_t reached, int window_end);   /
 void exi_kprof_report(tinynv_exec_t *ex);   // diag.c
 uint64_t exi_qmd_sum(const uint8_t *b);   // diag.c
 void exi_postmortem_desc(tinynv_exec_t *ex, uint64_t head_off);   // diag.c
+// D-H5: the poisoned state (timeline.c). exi_poison records the first cause and returns -1; exi_refuse is every entry
+// point's first line: it poisons on a batch left open by an earlier call, and refuses while poisoned.
+int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+int exi_refuse(tinynv_exec_t *ex);
 #endif

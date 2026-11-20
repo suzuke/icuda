@@ -2,6 +2,28 @@
 // Audit: docs/audit/D-execution.md. This part: the timeline: semaphores, q_last/reserved/timeline, the waits (tinynv_exec_wait, ce_wait), idle, and the exec's
 // lifetime (init, fini). Everything else asks this file "has value V passed".
 #include "exec_internal.h"
+#include <stdarg.h>
+
+int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) {
+  if (!ex->poisoned) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(ex->poison_why, sizeof ex->poison_why, fmt, ap);
+    va_end(ap);
+    ex->poisoned = 1;
+    fprintf(stderr, "libtinynv: the exec is poisoned: %s. Every later launch, copy and wait is refused\n", ex->poison_why);
+  }
+  return tinynv_fail("the exec is poisoned (%s): nothing more is built, submitted or waited for", ex->poison_why);
+}
+
+int exi_refuse(tinynv_exec_t *ex) {
+  if (ex->batch_open && !ex->poisoned) {
+    char why[200];
+    snprintf(why, sizeof why, "%s", tinynv_last_error());
+    exi_poison(ex, "a batch was begun and never handed over (%s)", why);
+  }
+  return ex->poisoned ? exi_poison(ex, "%s", ex->poison_why) : 0;
+}
 
 
 double exi_now(void) {
@@ -148,13 +170,16 @@ int tinynv_exec_reached(tinynv_exec_t *ex, uint64_t value) {
 }
 
 int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
+  if (exi_refuse(ex)) return -1;   // D-H5: a poisoned exec's values may never be released; say so instead of waiting
   // A pending keep-alive is let go before a wait that needs the compute queue past it (the driver's own later work,
   // which never happens on a decode); a wait that needs no more than what came before it leaves the spin alone.
   if (ex->ka_pending && ex->q_last[0] != ex->ka_value) tinynv_exec_keepalive_release(ex, 1);
   // Anything staged and not announced is work the engine has not been told about, so waiting for it would sit out the
   // whole timeout. This is normally empty; it is not when a flush failed between staging the delivery and submitting
   // the chain that would have announced it, and that is exactly the path where a hang would be hardest to read.
-  if (tinynv_submit_ring(ex->g)) return -1;
+  // A ring that fails leaves staged work unannounced (D-H3): poisoned.
+  if (tinynv_submit_ring(ex->g)) { char why[200]; snprintf(why, sizeof why, "%s", tinynv_last_error());
+                                   return exi_poison(ex, "staged work could not be announced (%s)", why); }
   PROF_START(ex);
   uint64_t was = ex->prof_ns[PROF_WAIT];
   int spun = 0;

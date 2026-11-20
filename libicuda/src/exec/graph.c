@@ -18,6 +18,7 @@
 #define TINYNV_GRAPH_BYTES (16u << 20)
 
 int tinynv_exec_graph_begin(tinynv_exec_t *ex) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   if (!ex->graph_resident) return 1;
   if (!ex->tail_release || ex->no_chain_deps || ex->sync) return 1;   // the chain shape a recording relies on
   if (ex->rec) return tinynv_fail("a token is already being recorded");
@@ -56,6 +57,7 @@ void tinynv_exec_graph_free(tinynv_exec_t *ex, tinynv_graph_rec_t *r) {
 }
 
 int tinynv_exec_graph_launch(tinynv_exec_t *ex, tinynv_graph_rec_t *r) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   if (ex->rec) return tinynv_fail("a replay was asked for while a token is being recorded");
   if (!r || !r->sealed) return tinynv_fail("that recording was never sealed");
   if (tinynv_exec_flush(ex)) return -1;   // launches the caller built before this replay go first
@@ -122,6 +124,7 @@ int tinynv_exec_graph_launch(tinynv_exec_t *ex, tinynv_graph_rec_t *r) {
 }
 
 int tinynv_exec_graph_end(tinynv_exec_t *ex, tinynv_graph_rec_t **out) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   tinynv_graph_rec_t *r = ex->rec;
   *out = NULL;
   if (!r) return tinynv_fail("no token is being recorded");

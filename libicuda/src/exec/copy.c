@@ -4,6 +4,7 @@
 
 
 int tinynv_exec_copy(tinynv_exec_t *ex, uint64_t dst_va, uint64_t src_va, uint64_t bytes) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   if (!bytes) return 0;
   uint64_t va;
   tinynv_cmdbuf_t c;
@@ -107,12 +108,14 @@ static int stage_claim(tinynv_exec_t *ex, int s) {
   return 0;
 }
 int tinynv_exec_stage_claim(tinynv_exec_t *ex) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   ex->claim_ext_n++;
   if (ex->stage_pend[0]) ex->claim_ext_blocked++;
   return stage_claim(ex, 0);
 }
 
 int tinynv_exec_upload(tinynv_exec_t *ex, uint64_t dst_va, const void *src, size_t n) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   const uint8_t *p = src;
   // Small, whole dwords, aligned: everything else goes to the engine built for moving bytes. The 20480-byte copy of
   // the seven stays there too - past a few KB the pushbuffer itself has to reach the card, so inlining stops paying.
@@ -246,6 +249,7 @@ void *tinynv_exec_stage_host(const tinynv_exec_t *ex) { return ex->stage[0].dma.
 size_t tinynv_exec_stage_bytes(void) { return STAGE_BYTES; }
 
 int tinynv_exec_download(tinynv_exec_t *ex, void *dst, uint64_t src_va, size_t n) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   uint8_t *p = dst;
   for (size_t off = 0; off < n; off += STAGE_BYTES) {
     size_t chunk = n - off < STAGE_BYTES ? n - off : STAGE_BYTES;
@@ -274,6 +278,7 @@ int tinynv_exec_download(tinynv_exec_t *ex, void *dst, uint64_t src_va, size_t n
 // silence, anything past the end of it. On a card behind thunderbolt the window is 256 MB of 32 GB, so for almost every
 // allocation that flag is a no-op that looks like a guarantee.
 int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes) {
+  if (exi_refuse(ex)) return -1;   // D-H5
   if (!bytes) return 0;
   uint64_t chunk = ex->stage[0].size < bytes ? ex->stage[0].size : bytes;
   if (stage_claim(ex, 0)) return -1;   // an upload's copy may still be reading this buffer

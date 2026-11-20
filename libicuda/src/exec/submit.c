@@ -315,7 +315,6 @@ uint64_t tinynv_ring_entry_read(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t slo
 }
 
 int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
-  // AUDIT D-H3 (submit.c:312-331): left for module work (the ring entry and GP_PUT writes are not checked)
   // AUDIT D-M5 (submit.c:312-331): left for module work (no ring capacity check)
   if (tinynv_gpu_lost(g)) return tinynv_gpu_lost_fail(g);   // a lost gpu is handed nothing more (lost.c)
   if (!q->entries) return tinynv_fail("this channel has no ring");
@@ -330,9 +329,14 @@ int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, 
 
   uint32_t slot = (uint32_t)(q->put % q->entries);
   uint64_t ring_off = q->ring_va - g->gsp.fifo_mem.va;
+  // D-H3: each write is posted and returns no status of its own; one the transport did not make latches the session
+  // (nv_io.h), so the latch is read after each. An entry that did not land is not staged: announcing it would hand the
+  // engine whatever the slot held before. A pointer that did not land leaves q->put where the engine thinks it is.
   nv_wr_block(&g->dev.vram, base + ring_off + (uint64_t)slot * 8, &entry, 8);
+  if (nv_dead(g->dev.pci)) { tinynv_gpu_note_transport(g, "the ring entry's write"); return tinynv_gpu_lost_fail(g); }
+  nv_wr32(&g->dev.vram, base + q->gpput_off, (uint32_t)((q->put + 1) % q->entries));
+  if (nv_dead(g->dev.pci)) { tinynv_gpu_note_transport(g, "the write pointer's write"); return tinynv_gpu_lost_fail(g); }
   q->put++;
-  nv_wr32(&g->dev.vram, base + q->gpput_off, (uint32_t)(q->put % q->entries));
   g->staged[g->nstaged++] = q;
   return 0;
 }
@@ -386,7 +390,6 @@ int tinynv_submit_ring_complete(tinynv_gpu_t *g) {
     int pre = nv_pre(&g->dev.vram), rc = icd_rd_take(&g->dev.vram, &g->ring_tok, &got, 4);
     if (rc != ICD_OK) tinynv_io_fail(&g->dev.vram, rc, pre, "split read's take", 0, 4);
   }
-  // AUDIT D-H3 (submit.c:373-395): left for module work (a mismatch that is not all ones still warns and rings)
   // A write pointer is a ring index, so all ones is not a value it can hold: find out why it read that, before any
   // doorbell rings on top of it (lost.c). A loss latched here or earlier rings nothing - on 2026-11-18 these doorbells
   // went on into a dead connection for half a minute.
@@ -409,11 +412,22 @@ int tinynv_submit_ring_complete(tinynv_gpu_t *g) {
     fprintf(stderr, "tinynv: the write pointer reads back as written, so the read before the doorbell reaches the "
             "device\n");
   }
-  if (tinynv_gpu_lost(g)) {
+  if (tinynv_gpu_lost(g) || nv_dead(g->dev.pci)) {
     g->ring_n = 0;
     g->ring_pending = 0;
     g->nstaged = 0;
+    if (!tinynv_gpu_lost(g)) tinynv_gpu_note_transport(g, "the write-pointer read before the doorbell");
     return tinynv_gpu_lost_fail(g);
+  }
+  // D-H3: a fence that does not say what was just written is not a fence. It used to warn (four times) and ring anyway,
+  // and a doorbell on top of a pointer write that has not landed announces whatever the ring slot held before. Nothing
+  // rings; the caller fails the submission (the exec poisons, timeline.c).
+  if (got != want) {
+    g->ring_n = 0;
+    g->ring_pending = 0;
+    g->nstaged = 0;
+    return tinynv_fail("the write pointer read back as %u where %u was just written, so the read before the doorbell "
+                       "orders nothing: the doorbell is not rung and the submission fails", got, want);
   }
   // one doorbell per queue, however many of its batches were staged: the doorbell says "look", not "how many"
   for (int i = 0; i < g->ring_n; i++) {
