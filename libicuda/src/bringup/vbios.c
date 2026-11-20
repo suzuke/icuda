@@ -208,6 +208,12 @@ int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_o
                 out->desc.IMEMLoadSize, out->desc.DMEMLoadSize, image_len);
     goto done;
   }
+  // the image is inside the rom before anything is allocated for it: StoredSize is the card's word, and a 4 GB malloc
+  // on its say-so was the first thing the fuzzer found (F1)
+  if (desc_off + desc_size > rom_len || image_len > rom_len - desc_off - desc_size) {
+    tinynv_fail("the fwsec image (%#zx bytes at %#zx) runs past the %#zx byte rom", image_len, desc_off + desc_size, rom_len);
+    goto done;
+  }
   if (!(image = malloc(image_len ? image_len : 1))) { tinynv_fail("no memory for the fwsec image"); goto done; }
   if (rom_get(rom, rom_len, desc_off + desc_size, image, image_len, "fwsec image")) goto done;
 

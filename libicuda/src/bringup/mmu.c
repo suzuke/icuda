@@ -25,7 +25,17 @@
 _Static_assert(PAGE == TINYNV_MAP_PAGE, "this file's page size and the one guarantee 3 refuses against "
                                         "have diverged, so a mapping could be aligned for one and not the other");
 
+// only on sizes tinynv_mm_size_ok accepted (or the managed region's own size): those cannot wrap
 static uint64_t round_up(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
+
+int tinynv_mm_size_ok(uint64_t size, uint64_t align, const char *what) {
+  if (size > TINYNV_MM_SIZE_MAX || align > TINYNV_MM_SIZE_MAX) {
+    tinynv_fail("%s: %#llx bytes aligned to %#llx is past the %#llx byte address space", what, (unsigned long long)size,
+                (unsigned long long)align, TINYNV_MM_SIZE_MAX);
+    return -1;
+  }
+  return 0;
+}
 
 static uint64_t region_alloc(tinynv_region_t *r, uint64_t size, uint64_t align, const char *what) {
   if (!r->alloc) {
@@ -67,7 +77,7 @@ static int refuse_if_wedged(tinynv_mm_t *mm) {
 }
 
 uint64_t tinynv_mm_palloc(tinynv_mm_t *mm, uint64_t size, uint64_t align, int zero, tinynv_region_kind_t kind) {
-  if (refuse_if_wedged(mm)) return TINYNV_BAD_ADDR;
+  if (refuse_if_wedged(mm) || tinynv_mm_size_ok(size, align, "physical allocation")) return TINYNV_BAD_ADDR;
   tinynv_region_t *r = kind == TINYNV_REGION_BOOT ? &mm->boot : (kind == TINYNV_REGION_PTABLE && mm->reserve_ptable ? &mm->ptable : &mm->pa);
   uint64_t paddr = region_alloc(r, round_up(size, PAGE), align, "physical allocation");
   if (paddr == TINYNV_BAD_ADDR) return paddr;
@@ -161,7 +171,7 @@ void tinynv_va_ledger_describe(uint64_t fva) {
 }
 
 uint64_t tinynv_mm_alloc_va(tinynv_mm_t *mm, uint64_t size, uint64_t align) {
-  if (refuse_if_wedged(mm)) return TINYNV_BAD_ADDR;
+  if (refuse_if_wedged(mm) || tinynv_mm_size_ok(size, align, "address range")) return TINYNV_BAD_ADDR;
   // the oracle aligns to the largest power of two that fits inside the size, not the smallest that contains it, so a
   // range can start on a boundary the page tables can cover with big pages
   uint64_t sz = round_up(size, PAGE), want = 1;
@@ -224,9 +234,10 @@ int tinynv_mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev) {
 // can both reach, so that is where everything on the boot path ends up on a thunderbolt card.
 int tinynv_alloc_boot_mem(tinynv_mm_t *mm, size_t size, const void *data, int sysmem, tinynv_bootmem_t *out) {
   tinynv_dev_t *d = mm->dev;
-  uint64_t sz = round_up(size, PAGE);
   memset(out, 0, sizeof(*out));
   out->paddr = TINYNV_BAD_ADDR;
+  if (tinynv_mm_size_ok(size, 0, "boot memory")) return -1;
+  uint64_t sz = round_up(size, PAGE);
   out->size = sz;
 
   if (sysmem < 0) sysmem = !d->large_bar;
@@ -337,7 +348,7 @@ int tinynv_mm_reserve_cpu_region(tinynv_mm_t *mm, uint64_t size) {
   uint64_t bar_size = 0;
   if (tinynv_bar_info(d->pci, 1, NULL, &bar_size)) return -1;
   if (bar_size >= d->vram_size) return 0;   // all of video memory is writable; nothing needs reserving
-
+  if (tinynv_mm_size_ok(size, 0, "processor visible region")) return -1;
   size = round_up(size, PAGE);
   uint64_t paddr = tinynv_mm_palloc(mm, size, PAGE, 1, TINYNV_REGION_VRAM);
   if (paddr == TINYNV_BAD_ADDR) return -1;

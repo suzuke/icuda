@@ -494,6 +494,7 @@ static void valloc_unwind(tinynv_mm_t *mm, tinynv_vmap_t *out) {
 // Physical memory, a virtual address for it, and the mapping between them.
 int tinynv_mm_valloc(tinynv_mm_t *mm, uint64_t size, uint64_t align, int contiguous, int uncached, tinynv_vmap_t *out) {
   memset(out, 0, sizeof(*out));
+  if (tinynv_mm_size_ok(size, align, "allocation")) return -1;   // audit M1
   size = (size + PAGE - 1) / PAGE * PAGE;
   uint64_t va = tinynv_mm_alloc_va(mm, size, align);
   if (va == TINYNV_BAD_ADDR) return -1;
@@ -556,6 +557,8 @@ int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_acc
   // built with -Wno-unused-parameter): `zero` is never read, so a caller's request for zeroed memory is not honoured
   (void)zero;
   memset(out, 0, sizeof(*out));
+  // audit M1: refused before any rounding, so a size near 2^64 cannot round to 0 and come back mapped to nothing
+  if (tinynv_mm_size_ok(size, 0, "buffer")) return -1;
 
   // Whether the window is small decides where this goes, and asking is an operation at the boundary like any other. The
   // question is skipped entirely when the caller has already said it wants host memory, which is what the oracle's

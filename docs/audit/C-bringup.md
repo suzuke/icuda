@@ -595,6 +595,7 @@ One row per finding: what was done, and the test that was red before the fix and
 | L1 | fixed: the sums are widened before they are added | test_parsers fwsec_imem_wrap (refused before too: the mapper's size_t sum did not wrap; kept as a regression check) | |
 | L2 | fixed: the booter's code and data inside its payload | test_parsers booter_code_outside, booter_data_outside | |
 | L14 | fixed: the hash is mandatory, `fseek`/`ftell` checked, a 256 MB cap before the read, path truncation refused. test_dev's firmware presence probe opens the path instead | by reading; test_fw (hash half) still passes | |
+| M1 | **fixed**: every allocator entry (`alloc_buffer`, `valloc`, `alloc_va`, `palloc`, `alloc_boot_mem`, `reserve_cpu_region`) refuses a size or alignment past the 2^44 byte address space (`tinynv_mm_size_ok`) before any rounding, so no rounding wraps and the alignment loop ends. `tinynv.c:737`'s unchecked `n + slack` is module D's caller; with this cap a wrapped sum is refused here | test_mm_bounds buffer_near_2_64, va_2_63, valloc_near_2_64 (hangs before), palloc_wrap; control. Fuzz F9 found the same on its first seed | |
 | L7 | fixed with H1: free space against GSP-RM's read pointer, a 10 s bounded wait that a lost session ends, a record larger than the ring refused | test_gspq send_full, send_bad_peer | |
 
 ## Assumptions (for checking)

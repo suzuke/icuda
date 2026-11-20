@@ -1,0 +1,103 @@
+// F9 (docs/audit/C-bringup.md, fuzz plan; with F8's allocator arithmetic): the memory manager and its page tables on a
+// fake video memory window, driven by a sequence of operations, each three bytes:
+//   0: allocate (n % 4096 + 1) pages        2: allocate a size within 2^20 pages of 2^64 (M1: must refuse, not hang)
+//   1: free live allocation n % live         3: allocate n + 1 bytes (not a page multiple)
+// Invariants: an allocation covers what was asked, overlaps nothing live, and its first and last pages translate
+// through the page tables; after a free neither does; a refusal is the only alternative. Everything live is freed at
+// the end of each input, so inputs are independent apart from the allocators' fragmentation.
+#include "mmu.h"
+#include "nv_regs.h"
+#include "tinynv_internal.h"
+#include "fuzz.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define WINDOW (128u << 20)
+#define VRAM (32ull << 30)
+#define REGS (16u << 20)
+static tinynv_dev_t dev;
+static tinynv_mm_t mm;
+static int bar_info(icd_dev_t *p, int bar, uint64_t *base, uint64_t *size) {
+  (void)p; (void)bar;
+  if (base) *base = 0;
+  if (size) *size = WINDOW;
+  return ICD_OK;
+}
+static const struct icd_dev_ops stub_ops = {.bar_info = bar_info};
+static icd_dev_t stub_pci = {.ops = &stub_ops, .name = "fuzz"};
+static uint32_t *regs;
+static int reg_rd(const icd_bar_t *m, uint64_t off, void *dst, size_t n) {
+  (void)m;
+  for (size_t i = 0; i < n; i += 4) {
+    uint32_t v = regs[(off + i) / 4];
+    if (off + i == NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE) v &= ~(1u << 31);
+    memcpy((uint8_t *)dst + i, &v, n - i < 4 ? n - i : 4);
+  }
+  return ICD_OK;
+}
+static int reg_wr(const icd_bar_t *m, uint64_t off, const void *src, size_t n) {
+  (void)m;
+  memcpy((uint8_t *)regs + off, src, n);
+  return ICD_OK;
+}
+static const struct icd_bar_ops reg_ops = {.rd = reg_rd, .wr = reg_wr};
+
+int LLVMFuzzerInitialize(int *argc, char ***argv) {
+  (void)argc; (void)argv;
+  void *window = calloc(1, WINDOW);
+  regs = calloc(1, REGS);
+  FUZZ_CHECK(!(!window || !regs));
+  stub_pci.gen = atomic_load(&icd_proc_gen);
+  stub_pci.owner = getpid();
+  stub_pci.timeout_ms = ICD_TIMEOUT_DEFAULT_MS;
+  dev.vram = (icd_bar_t){.ptr = window, .size = WINDOW, .index = 1, .flags = ICD_WIN_DEVICE, .dev = &stub_pci};
+  dev.mmio = (icd_bar_t){.ptr = NULL, .size = REGS, .index = 0, .flags = ICD_WIN_DEVICE, .dev = &stub_pci, .ops = &reg_ops};
+  dev.vram_size = VRAM;
+  dev.mmu_ver = 3;
+  dev.pci = &stub_pci;
+  FUZZ_CHECK(!(tinynv_mm_init(&mm, &dev)));
+  return 0;
+}
+
+static int mapped(uint64_t va) {
+  tinynv_pt_walk_t w;
+  tinynv_pt_walk_begin(&w, &mm, mm.root_page_table, va, 0);
+  uint64_t left = 4096, off = 0;
+  tinynv_pt_run_t run;
+  return tinynv_pt_walk_next(&w, &left, &off, 0, &run) > 0 && tinynv_pt_valid(&mm, &run.pt, run.idx);
+}
+
+#define MAXLIVE 32
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+  static tinynv_vmap_t live[MAXLIVE];
+  uint64_t asked[MAXLIVE];
+  int n = 0;
+  for (size_t i = 0; i + 3 <= size && i < 3 * 64; i += 3) {
+    uint32_t op = data[i] % 4, arg = data[i + 1] | (uint32_t)data[i + 2] << 8;
+    if (op == 1) {
+      if (!n) continue;
+      int k = (int)(arg % (uint32_t)n);
+      uint64_t va = live[k].va, sz = live[k].size;
+      tinynv_vmap_free(&mm, &live[k]);
+      FUZZ_CHECK(!(mapped(va) || mapped(va + sz - 4096)));
+      live[k] = live[--n];
+      asked[k] = asked[n];
+      continue;
+    }
+    if (n == MAXLIVE) continue;
+    uint64_t want = op == 0 ? ((uint64_t)(arg % 4096) + 1) * 4096 : op == 2 ? ~0ull - (uint64_t)arg * 4096 * 16 : (uint64_t)arg + 1;
+    tinynv_vmap_t m;
+    memset(&m, 0, sizeof m);
+    if (tinynv_mm_alloc_buffer(&mm, want, 0, 0, 0, 1, 0, &m)) continue;   // a refusal is allowed
+    FUZZ_CHECK(!(op == 2 || m.size < want));   // nothing near 2^64 fits; and what was handed back covers the ask
+    for (int k = 0; k < n; k++)
+      FUZZ_CHECK(!(!(m.va + m.size <= live[k].va || live[k].va + live[k].size <= m.va)));
+    FUZZ_CHECK(!(!mapped(m.va) || !mapped(m.va + m.size - 4096)));
+    live[n] = m;
+    asked[n++] = want;
+  }
+  while (n) tinynv_vmap_free(&mm, &live[--n]);
+  return 0;
+}

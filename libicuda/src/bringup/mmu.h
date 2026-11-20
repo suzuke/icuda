@@ -142,6 +142,10 @@ typedef struct {
 } tinynv_bootmem_t;
 
 int tinynv_mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev);
+// audit M1: no allocation is larger than the address space the allocator hands out (2^44 bytes from 0x1000000000), so
+// every entry refuses a size or alignment past it before rounding, and no rounding after that can wrap. 0 or -1.
+#define TINYNV_MM_SIZE_MAX (1ull << 44)
+int tinynv_mm_size_ok(uint64_t size, uint64_t align, const char *what);
 uint64_t tinynv_mm_palloc(tinynv_mm_t *mm, uint64_t size, uint64_t align, int zero, tinynv_region_kind_t kind);
 uint64_t tinynv_mm_alloc_va(tinynv_mm_t *mm, uint64_t size, uint64_t align);
 // VA LEDGER (post-mortem only): every range handed out and given back, so a faulting address can be named.
