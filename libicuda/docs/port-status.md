@@ -224,3 +224,9 @@ invalidate fence reads all ones (test_mm_bounds h4_lost_sweep: 4 KB map, multi-r
 takes the first `.text.<k>` and image.c now refuses two, so they cannot disagree on a load that succeeds; and
 tlsf.c's `tinynv_tlsf_release` walks the whole block list per call (quadratic frees over many 4 KB blocks: the cause of
 fuzz_pt's low throughput, worked around in the harness, not fixed in tlsf.c).
+
+### Module C, open after the third verification (2026-11-20; items 1, 2, 4-7 confirmed, 3 confirmed for whole all-ones words)
+- Low-medium, fail-closed but misreported (R1): icd_mapped_rd (icuda_pci.h:232-236) reads an 8-byte entry as two 32-bit loads, so a card lost between them gives low=real, high=0xffffffff; entry_read (pt.c:66) latches only on a whole all-ones word, and level_down refuses at the M3 check (pt.c:240) with "corrupted or foreign entry" while the session stays OK (220 of 1,944 torn cases). Latch LOST when either half reads all ones, or re-read the word. Separately, a one-time corruption of a single read (no lost card) can make an unmap clear a root entry and return success.
+- Low (R2, pre-existing): tinynv_cubin_global takes the first of two OBJECT symbols with the same name (image.c:557-583); refuse duplicates. None of the 245 real ELFs has one.
+- R_CUDA 0x38/0x39 (ABS32_LO/HI) widths rest on memory of NVIDIA's numbering; REL refuses them and no real cubin uses them (all 34,042 relocations are type 2).
+- Image bytes differ from macuda's for 531 of 608 real images: REL implicit addends, all in .rel.debug_frame (constant-bank REL addends are all zero), so kernel code and banks are unchanged.
