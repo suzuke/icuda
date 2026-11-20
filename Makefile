@@ -42,7 +42,7 @@ DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost tes
              test_tlsf_used test_events test_kernel_attrs test_elf_abi test_module_unload test_upload_order test_ce_route \
              test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
              test_global test_thread_limit test_mm test_open_null test_xport_fail test_cubin_malformed \
-             test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot
+             test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field
 drv-tests: $(addprefix $(B)/drv/,$(DRV_TESTS))
 # the check floors some tests compare against, grepped from the test itself at build time (as macuda's Makefile did)
 DRV_FLOOR = $$(grep -c 'CHECK[(]' $<)
@@ -55,6 +55,41 @@ DRV_TFLAGS = $(if $(filter test_submit,$*),-DTINYNV_SUBMIT_CHECKS=$(DRV_FLOOR)) 
 $(B)/drv/%: $(DRV_T)/%.c $(DRV_T)/fake_exec_unreachable.c $(DRV_T)/exec_harness.h $(B)/libicuda.a
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(DRV_INC) $(DRV_TFLAGS) -o $@ $< $(B)/libicuda.a -lpthread
+
+# Module D's fuzzing (libicuda/test/drv/fuzz_*.c: F7 the cubin reader, F8 the allocator's size arithmetic, the
+# descriptor encoders and their launch parameters). The gate: each target under AddressSanitizer and UBSan, driven by
+# fuzz_driver.c for FUZZ_N deterministic mutants of its seeds (the repo's cubins for the reader). Then, where Homebrew
+# LLVM's clang is installed (it carries libFuzzer; Apple's does not), the same targets under libFuzzer for
+# FUZZ_LF_RUNS runs each, its corpus kept in build-fuzz/corpus-*. Any report, broken promise or crash fails the target.
+BF := build-fuzz
+FUZZ_N ?= 100000
+FUZZ_LF_RUNS ?= 200000
+LLVM_CC ?= /opt/homebrew/opt/llvm/bin/clang
+FUZZ_D := fuzz_cubin fuzz_tlsf fuzz_qmd
+FUZZ_SEEDS := $(wildcard $(DRV_T)/fixtures/*.cubin $(DRV_T)/fixtures/spike/*.cubin)
+FUZZ_ENV := UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ASAN_OPTIONS=abort_on_error=1
+# Homebrew clang's -fsanitize=function prologues are not accepted by Apple's linker ("invalid r_symbolnum"): off there
+LF_SAN := $(SAN) -fno-sanitize=function
+fuzz-d:
+	$(MAKE) B=$(BF) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" $(BF)/libicuda.a
+	@set -e; for t in $(FUZZ_D); do \
+	  $(CC) -O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN) $(DRV_INC) -o $(BF)/$$t $(DRV_T)/$$t.c \
+	    $(DRV_T)/fuzz_driver.c $(BF)/libicuda.a -lpthread; done
+	cd $(BF) && $(FUZZ_ENV) ./fuzz_cubin $(FUZZ_N) $(addprefix $(CURDIR)/,$(FUZZ_SEEDS))
+	cd $(BF) && $(FUZZ_ENV) ./fuzz_tlsf $(FUZZ_N)
+	cd $(BF) && $(FUZZ_ENV) ./fuzz_qmd $(FUZZ_N)
+	@if [ -x $(LLVM_CC) ]; then \
+	  $(MAKE) -B B=$(BF)/lf CC=$(LLVM_CC) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(LF_SAN) -fsanitize=fuzzer-no-link" $(BF)/lf/libicuda.a || exit 1; \
+	  for t in $(FUZZ_D); do \
+	    $(LLVM_CC) -O1 -g -std=c11 -D_DARWIN_C_SOURCE $(LF_SAN) -fsanitize=fuzzer $(DRV_INC) -o $(BF)/lf/$$t $(DRV_T)/$$t.c $(BF)/lf/libicuda.a -lpthread || exit 1; \
+	    mkdir -p $(BF)/corpus-$$t; \
+	    if [ $$t = fuzz_cubin ]; then cp $(FUZZ_SEEDS) $(BF)/corpus-$$t/; fi; \
+	    $(FUZZ_ENV) $(BF)/lf/$$t -runs=$(FUZZ_LF_RUNS) -max_len=262144 -print_final_stats=1 \
+	      -artifact_prefix=$(BF)/$$t- $(BF)/corpus-$$t 2>$(BF)/lf-$$t.log || { tail -40 $(BF)/lf-$$t.log; exit 1; }; \
+	    echo "fuzz-d: libFuzzer $$t: $$(grep -E '^Done|stat::number_of_executed_units' $(BF)/lf-$$t.log | tr '\n' ' ')"; \
+	  done; \
+	else echo "fuzz-d: $(LLVM_CC) not found, so the libFuzzer half is skipped (the deterministic gate above ran)"; fi
+	@echo "fuzz-d: no failure"
 
 $(B):
 	mkdir -p $(B)
@@ -237,7 +272,7 @@ clean:
 	if [ -n "$$(git ls-files -- "$$b" 2>/dev/null)" ]; then echo "clean: refusing B='$$b': git tracks files under it" >&2; exit 1; fi; \
 	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
-.PHONY: all libicuda drv-tests test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
+.PHONY: all libicuda drv-tests fuzz-d test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench clean
 
 # module E: the CUDA runtime and cuBLAS shims (libicudart.a, libicublas.a) and their tests. A hard include for every
 # goal but `clean`, so a checkout without shim/shim.mk stops here (shim/test/makefile-guard.sh); `clean` alone does not

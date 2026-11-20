@@ -75,7 +75,13 @@ static uint64_t field_mask(uint32_t lo, uint32_t hi) {
   return w >= 64 ? ~0ull : ((1ull << w) - 1);
 }
 
+// Module D (found by fuzz_qmd): a field is at most 64 bits once its offset in its first byte is counted - the eight bytes
+// gathered below - and inside the block. Neither was checked: a wider one shifted by 64 (undefined) and one past the
+// block read past q->b. Both come only from the constant tables today; get answers 0 for one, set refuses it.
+static int field_ok(uint32_t lo, uint32_t hi, uint32_t bytes) { return lo <= hi && hi < bytes * 8 && hi - lo + 1 + lo % 8 <= 64; }
+
 uint64_t tinynv_qmd_get(const tinynv_qmd_t *q, uint32_t lo, uint32_t hi) {
+  if (!field_ok(lo, hi, TINYNV_QMD_BYTES)) return 0;
   uint64_t num = 0;
   for (uint32_t i = lo / 8; i <= hi / 8; i++) num |= (uint64_t)q->b[i] << (8 * (i - lo / 8));
   return (num >> (lo % 8)) & field_mask(lo, hi);
@@ -83,8 +89,8 @@ uint64_t tinynv_qmd_get(const tinynv_qmd_t *q, uint32_t lo, uint32_t hi) {
 
 int tinynv_qmd_set(tinynv_qmd_t *q, uint32_t lo, uint32_t hi, uint64_t v) {
   uint32_t bytes = q->v3 ? TINYNV_QMD_V3_BYTES : TINYNV_QMD_BYTES;
-  if (hi >= bytes * 8 || lo > hi)
-    return tinynv_fail("descriptor field [%u,%u] is not inside the %u byte block", lo, hi, bytes);
+  if (!field_ok(lo, hi, bytes))
+    return tinynv_fail("descriptor field [%u,%u] is not inside the %u byte block, or spans more than 64 bits", lo, hi, bytes);
   uint64_t mask = field_mask(lo, hi);
   if (v & ~mask) return tinynv_fail("%#llx does not fit the %u bit descriptor field at %u", (unsigned long long)v, hi - lo + 1, lo);
 

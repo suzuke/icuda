@@ -7,3 +7,4 @@ models/
 *.o
 *.a
 .DS_Store
+build-fuzz/
