@@ -98,6 +98,15 @@ int tg_conn_fd(const tg_conn_t *c);
 // for a crash handler on another thread: it sets the flag (one relaxed store, async-signal-safe) and the engine stops
 // at its next send, without the handler touching the connection. Set it before the connection is shared.
 void tg_conn_set_stop(tg_conn_t *c, const _Atomic int *flag);
+// An optional cut descriptor, owned by the caller (-1, the default after tg_conn_init, is none): added in phase 1 for
+// icudad's stop while WEDGED. While it is set, every wait the engine makes also polls fd for reading, and the wait ends
+// when fd is readable exactly as when its deadline passes: the same latch (LATE on a message boundary, DESYNC
+// mid-message; both still drainable), the same return. The engine never reads or drains fd; the caller does, and
+// sets the cut again (or -1) before the next call. Nothing else changes: work that needs no wait is still done, and
+// a send or receive already inside the kernel finishes. Race-free by construction: a byte written to the pipe before
+// or during the poll is seen by it (a flag read before poll() would not be). Not for a connection shared between
+// threads: set it only while one thread uses the connection.
+void tg_conn_set_cut(tg_conn_t *c, int fd);
 
 // The sticky state (TG_CONN_*), and when why is non-NULL, its first cause (empty while OK).
 int tg_conn_state(tg_conn_t *c, char *why, size_t n);
@@ -244,5 +253,6 @@ struct tg_conn {
   size_t call_cap;
   int *call_fd;
   const _Atomic int *stop;   // tg_conn_set_stop: the caller's flag, NULL for none
+  int cut_on, cut_fd;        // tg_conn_set_cut: the caller's descriptor, when cut_on
 };
 #endif

@@ -87,8 +87,8 @@ check 'has "$L/icudad.log" "CFG_WRITE PCI_COMMAND <- 0x6 (size 2, bus master on)
   "the client turned bus mastering on through icudad, on the mock"
 check 'has "$L/icudad.log" "client 2 gone" && has "$L/icudad.log" "clear: PCI_COMMAND read 0x0006" && has "$L/icudad.log" "teardown of client 2 done"' \
   "icudad's teardown of the killed client: cleared from 0x0006 and done"
-check 'has "$L/icudad.log" "recycling the upstream session 1" && has "$L/icudad.log" "upstream session 2: connect() returned"' \
-  "the session with DMA mapped was recycled after the clear (the stop's clear then runs on session 2)"
+check 'has "$L/icudad.log" "recycling the upstream session 1" && has "$L/icudad.log" "upstream session 2: connected before session 1 closed" && has "$L/icudad.log" "upstream session 2 confirmed in"' \
+  "the session with DMA mapped was recycled after the clear, the next one connected first and confirmed (the stop's clear then runs on session 2)"
 check 'has "$L/icudad.log" "SIGTERM: bus master off and read back; closing the upstream and exiting 0" && has "$D/ok.out" "exited 0; clear on the stop verified: yes"' \
   "SIGTERM: icudad cleared again and exited 0"
 check '! has "$D/ok.mock.log" "BUS MASTER ON"' "no mock session ended with bus mastering on (the panic stand-in)"

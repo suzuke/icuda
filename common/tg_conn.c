@@ -110,6 +110,7 @@ void tg_conn_init(tg_conn_t *c, int fd) {
 int tg_conn_fd(const tg_conn_t *c) { return c->fd; }
 void tg_conn_set_stop(tg_conn_t *c, const _Atomic int *flag) { c->stop = flag; }
 static int stopped(const tg_conn_t *c) { return c->stop && atomic_load_explicit(c->stop, memory_order_relaxed); }
+void tg_conn_set_cut(tg_conn_t *c, int fd) { c->cut_on = fd >= 0; c->cut_fd = fd; }
 
 int tg_conn_state(tg_conn_t *c, char *why, size_t n) {
   int s = atomic_load_explicit(&c->state, memory_order_acquire);
@@ -118,14 +119,16 @@ int tg_conn_state(tg_conn_t *c, char *why, size_t n) {
 }
 
 // ---- waiting ----
-// 1 ready (or an error the next call will report), 0 the deadline passed, -1 poll itself failed
+// 1 ready (or an error the next call will report), 0 the deadline passed (or the caller's cut descriptor is readable:
+// tg_conn_set_cut), -1 poll itself failed
 static int wait_io(tg_conn_t *c, short ev, uint64_t deadline) {
   for (;;) {
     uint64_t now = tg_now_ns();
     if (now >= deadline) return 0;
     uint64_t ms = (deadline - now + 999999u) / 1000000u;
-    struct pollfd p = {.fd = c->fd, .events = ev, .revents = 0};
-    int n = poll(&p, 1, ms > INT_MAX ? INT_MAX : (int)ms);
+    struct pollfd p[2] = {{.fd = c->fd, .events = ev, .revents = 0}, {.fd = c->cut_fd, .events = POLLIN, .revents = 0}};
+    int n = poll(p, c->cut_on ? 2 : 1, ms > INT_MAX ? INT_MAX : (int)ms);
+    if (n > 0 && c->cut_on && p[1].revents) return 0;   // cut: as at the deadline
     if (n > 0) return 1;
     if (n == 0) continue;   // the clock decides, not poll's rounding
     if (errno == EINTR) { atomic_fetch_add(&c->n_eintr, 1); continue; }

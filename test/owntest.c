@@ -837,27 +837,185 @@ static void c_readonly_wedged_term(void) {
   stop();
 }
 
-// After a recycle, another process is ahead of icudad in the server's queue (server.c serves one client at a time):
-// the new session is logged as queued and unconfirmed, a client timed out on it is told why, and once the other
-// process leaves, icudad's session is served and recovers
-static void c_recycle_queued(void) {
-  if (start(NULL, (const char *[]){"ICUDAD_UP_TIMEOUT_MS=500", NULL}, NULL)) return;
+// ===================== phase 1: the WEDGED stop, the wake-ups, the recycle race =====================
+
+// a SIGTERM during a long WEDGED attempt cuts that attempt short (it used to run to its own deadline, here 8 s); the
+// capped attempts after it go on, and icudad exits 0 once the reply comes and a clear reads back
+static void c_term_wedged_cut(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=5000", NULL},
+            (const char *[]){"ICUDAD_DRAIN_MS=8000", "ICUDAD_CLEAR_MS=300", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400", NULL}, NULL)) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  if (fd >= 0) close(fd);   // the teardown's clear: its CFG_READ (request 2) stalls past ICUDAD_CLEAR_MS
+  CHECK(wait_log(g_ilog, "WEDGED: attempt 1 in", 3000), "WEDGED after the clear's read timed out");
+  usleep(700000);           // well inside attempt 1's 8 s drain of that read
+  CHECK(!tgc_log_has(g_ilog, "WEDGED: attempt 1 failed"), "attempt 1 is still waiting");
+  uint64_t t0 = tgc_now_ns();
+  kill(g_ip.pid, SIGTERM);
+  CHECK(wait_log(g_ilog, "WEDGED: attempt 1 failed", 1500) && ms_since(t0) < 500, "SIGTERM: attempt 1 ends at once, not at its 8 s deadline (%llu ms)", (unsigned long long)ms_since(t0));
+  CHECK(wait_log(g_ilog, "cut attempt 1 short", 500), "the log says the stop cut it short");
+  CHECK(alive(&g_ip) && !mock_session_ended(), "still WEDGED, the upstream open");
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 8000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0, "exits 0 once the reply comes and the clear reads back (status %#x)", st);
+  CHECK(wait_log(g_mlog, "mock: client disconnected", 2000) && !tgc_log_has(g_mlog, "BUS MASTER ON") && mock_cmd() == 0x2,
+        "bus master off before the upstream closed (PCI_COMMAND %#x)", mock_cmd());
+  stop();
+}
+// --readonly WEDGED in a long drain attempt: a stop exits at once (it used to wait for the attempt's deadline)
+static void c_readonly_wedged_cut(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=0", NULL},
+            (const char *[]){"ICUDAD_UP_TIMEOUT_MS=300", "ICUDAD_DRAIN_MS=3000", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400", NULL}, "--readonly")) return;
+  int fd = client();
+  CHECK(cfg_read0(fd), "first request answered");
+  tg_resp_t r;
+  CHECK(tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "the stalled request drops the client");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "WEDGED: attempt 1 in", 5000), "WEDGED after the teardown's drain timed out");
+  usleep(700000);   // inside attempt 1's 3 s drain
+  uint64_t t0 = tgc_now_ns();
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 5000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 0 && ms_since(t0) < 1000,
+        "SIGTERM: exits 0 within a second, not at the attempt's deadline (status %#x, %llu ms)", st, (unsigned long long)ms_since(t0));
+  CHECK(!tgc_log_has(g_mlog, "mock: req cmd=4 "), "no CFG_WRITE ever reached the mock");
+  stop();
+}
+
+// The reply side is blocked sending to a client that does not read, and the request side ends on an upstream fault:
+// the client is dropped at once. It used to wait out ICUDAD_CLIENT_MS (here 10 s): the reply side's wait on the client
+// polled the main thread's wake pipe (also the shape of the roadmap's possible lost wake-up), not its own.
+static void reply_end_client(int fd) {
+  tgc_send_req(fd, CMD_MMIO_READ, 1, 0, 24u << 20, 0);   // a 24 MB reply it never reads: the reply side blocks on it
+  static uint8_t w[8u << 20];
+  memset(w, 0x5a, sizeof(w));
+  for (int i = 0; i < 4; i++) if (tgc_post(fd, CMD_MMIO_WRITE, 0, 0, w, sizeof(w))) break;   // the mock stops reading at request 2
+}
+static void c_reply_side_end(void) {
+  if (start((const char *[]){"MOCK_TG_FAULT=noread", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=0", NULL},
+            (const char *[]){"ICUDAD_UP_TIMEOUT_MS=1000", "ICUDAD_CLIENT_MS=10000", "ICUDAD_DRAIN_MS=300", "ICUDAD_CLEAR_MS=300", NULL}, NULL)) return;
+  pid_t v = fork();
+  if (v == 0) {
+    int fd = client();
+    if (fd < 0) _exit(3);
+    reply_end_client(fd);
+    for (;;) pause();
+  }
+  CHECK(v > 0, "the client started");
+  CHECK(wait_log(g_ilog, "upstream call failed", 8000), "the request side's upstream send timed out (the mock stopped reading)");
+  uint64_t t0 = tgc_now_ns();
+  CHECK(wait_log(g_ilog, "client 1 gone", 4000) && ms_since(t0) < 3000, "the client is dropped at once, not after ICUDAD_CLIENT_MS (%llu ms)",
+        (unsigned long long)ms_since(t0));
+  if (v > 0) { kill(v, SIGKILL); waitpid(v, NULL, 0); }
+  stop();
+}
+
+// THE RECYCLE: nobody queued. The next session is connected before the old one closes, then confirmed by a clear
+// before any client: its first three requests are icudad's CFG_READ, CFG_WRITE, CFG_READ of PCI_COMMAND.
+static void c_recycle_confirm(void) {
+  if (start(NULL, NULL, NULL)) return;
+  CHECK(map_many(2) == 2, "client 1 mapped DMA");
+  CHECK(wait_log(g_ilog, "upstream session 2: connected before session 1 closed", 3000), "the next session was connected before the old one closed");
+  CHECK(wait_log(g_ilog, "upstream session 2 confirmed in", 3000), "and confirmed by a clear before any client");
+  int s2 = line_of(g_mlog, "mock: client connected", line_of(g_mlog, "mock: client disconnected", 0));
+  int r1 = line_of(g_mlog, "mock: req cmd=", s2), r2 = line_of(g_mlog, "mock: req cmd=", r1 + 1), r3 = line_of(g_mlog, "mock: req cmd=", r2 + 1);
+  char l1[200] = "", l2[200] = "", l3[200] = "";
+  FILE *f = fopen(g_mlog, "r");
+  char line[1024];
+  for (int n = 0; f && fgets(line, sizeof(line), f); n++) {
+    if (n == r1) snprintf(l1, sizeof(l1), "%s", line);
+    if (n == r2) snprintf(l2, sizeof(l2), "%s", line);
+    if (n == r3) snprintf(l3, sizeof(l3), "%s", line);
+  }
+  if (f) fclose(f);
+  CHECK(s2 > 0 && strstr(l1, "cmd=3 bar=0 off=0x4 len=2") && strstr(l2, "cmd=4 bar=0 off=0x4 len=2") && strstr(l3, "cmd=3 bar=0 off=0x4 len=2"),
+        "session 2 began with the confirm's read, write, read of PCI_COMMAND (%s|%s|%s)", l1, l2, l3);
+  CHECK(served_now(), "the next client is served on session 2");
+  stop();
+}
+// THE RECYCLE: another process holds the server's one queue slot when the client leaves. The recycle is postponed
+// (closing would hand the server to it); the next client is served at once on the same session. Past
+// ICUDAD_RECYCLE_DEFER_MAX it recycles anyway, and the new session is confirmed once the server gets to it.
+static void c_recycle_defer(void) {
+  if (start(NULL, (const char *[]){"ICUDAD_RECYCLE_DEFER_MAX=2", "ICUDAD_CONFIRM_MS=3000", NULL}, NULL)) return;
   int fd = client(), sfd = -1;
   tg_resp_t r;
   CHECK(fd >= 0 && tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 14, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) == 0 && sfd >= 0, "a DMA buffer mapped");
   if (sfd >= 0) close(sfd);
-  int other = tgc_connect_wait(g_sock, 2000);   // another process, queued behind icudad's session
+  int other = tgc_connect_wait(g_sock, 2000);   // queued behind icudad's session, in the one slot
+  CHECK(other >= 0, "another process connected to the server (queued)");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "not recycling upstream session 1 yet", 3000), "the recycle is postponed: the next session's connect was refused");
+  CHECK(wait_log(g_ilog, "accepting the next client", 2000) && count_lines(g_mlog, "mock: client connected") == 1, "session 1 kept");
+  uint64_t t0 = tgc_now_ns();
+  CHECK(served_now() && ms_since(t0) < 1000, "the next client is served at once on session 1 (%llu ms)", (unsigned long long)ms_since(t0));
+  if (other >= 0) close(other);   // gone, but its connection holds the slot until the server accepts it
+  CHECK(map_many(1) == 1, "a third client maps one more buffer (2 on session 1: ICUDAD_RECYCLE_DEFER_MAX)");
+  CHECK(wait_log(g_ilog, "recycling anyway", 3000), "past the cap it recycles anyway");
+  CHECK(wait_log(g_ilog, "upstream session 2 confirmed in", 4000), "and confirms session 2 once the server got to it");
+  CHECK(served_now(), "the next client is served");
+  stop();
+}
+// a recycle forced while another process is queued: icudad's new session waits behind it, and clients are refused
+// with a message at once (they used to be forwarded into the queued session and time out); once the other process
+// leaves, the confirm completes and clients are served again
+static void c_recycle_queued_refuse(void) {
+  if (start(NULL, (const char *[]){"ICUDAD_RECYCLE_DEFER_MAX=1", "ICUDAD_CONFIRM_MS=400", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400", NULL}, NULL)) return;
+  int fd = client(), sfd = -1;
+  tg_resp_t r;
+  CHECK(fd >= 0 && tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 14, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) == 0 && sfd >= 0, "a DMA buffer mapped");
+  if (sfd >= 0) close(sfd);
+  int other = tgc_connect_wait(g_sock, 2000);   // queued; served (and holding the server) once icudad's session closes
   CHECK(other >= 0, "another process connected to the server");
   if (fd >= 0) close(fd);
-  CHECK(wait_log(g_ilog, "queued, unconfirmed", 3000), "the new session is logged as queued and unconfirmed");
-  CHECK(!tgc_log_has(g_ilog, "connected in"), "and not as connected");
+  CHECK(wait_log(g_ilog, "recycling anyway", 3000), "the cap is 1: recycled at once");
+  CHECK(wait_log(g_ilog, "upstream session 2 not confirmed", 3000), "the new session is not served: not confirmed");
+  int before = count_lines(g_mlog, "mock: req cmd=");
   int c = client();
-  CHECK(c >= 0 && tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) < 0, "a client on it times out");
+  char msg[512] = {0};
+  size_t tl = 0;
+  uint64_t t0 = tgc_now_ns();
+  int rc = c >= 0 ? tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, msg, sizeof(msg) - 1, &tl, NULL) : -9;
+  CHECK(rc == 1 && strstr(msg, "has not been served yet") && ms_since(t0) < 1500, "a client is refused at once with the reason (rc %d, %llu ms: %s)", rc,
+        (unsigned long long)ms_since(t0), msg);
   if (c >= 0) close(c);
-  CHECK(wait_log(g_ilog, "probably serving another process", 1000), "the log says the server is probably serving another process");
+  usleep(200000);
+  CHECK(count_lines(g_mlog, "mock: req cmd=") == before, "nothing of that client reached the mock (%d requests before, %d after)", before,
+        count_lines(g_mlog, "mock: req cmd="));
   if (other >= 0) close(other);
-  CHECK(wait_log(g_ilog, "re-wrapping the same connection", 6000), "icudad's session is served once the other leaves, and recovers");
+  CHECK(wait_log(g_ilog, "recovered", 4000), "once the other process leaves, the retry is served and reads bit 2 back clear");
   CHECK(served_now(), "the next client is served");
+  stop();
+}
+// the same, and a stop while the new session was never served: icudad closes it and exits 3 (no clear verified on
+// it; the supervisor's one-shot clear follows), at once
+static void c_recycle_queued_term(void) {
+  if (start(NULL, (const char *[]){"ICUDAD_RECYCLE_DEFER_MAX=1", "ICUDAD_CONFIRM_MS=400", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400",
+                                    "ICUDAD_DRAIN_MS=5000", NULL}, NULL)) return;
+  CHECK(map_many(1) == 1, "client 1 mapped DMA");
+  int other = tgc_connect_wait(g_sock, 2000);
+  CHECK(other >= 0, "another process connected to the server");
+  // map_many closed client 1 already; the other may have connected after the teardown began, so look at what happened
+  CHECK(wait_log(g_ilog, "upstream session 2", 3000), "a second session");
+  if (!tgc_log_has(g_ilog, "not confirmed")) {
+    CHECK(wait_log(g_ilog, "upstream session 2 not confirmed", 3000), "the new session is not served: not confirmed");
+  }
+  usleep(300000);
+  uint64_t t0 = tgc_now_ns();
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 3000, &st) && WIFEXITED(st) && WEXITSTATUS(st) == 3 && ms_since(t0) < 1500,
+        "SIGTERM: exits 3 at once (status %#x, %llu ms)", st, (unsigned long long)ms_since(t0));
+  CHECK(tgc_log_has(g_ilog, "was never served (no reply on it) and carries nothing but icudad's own CFG_READ"), "and says why");
+  if (other >= 0) close(other);
+  stop();
+}
+// --confirm-start: before any client, the first session is confirmed by a clear (bus mastering the dext's start left on
+// is cleared before anyone is served); a client is then served as usual
+static void c_confirm_start(void) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, "--confirm-start")) return;
+  CHECK(wait_log(g_ilog, "upstream session 1 confirmed in", 3000), "session 1 confirmed at start");
+  CHECK(wait_log(g_mlog, "PCI_COMMAND=0x0002 after CFG_WRITE", 2000) && mock_cmd() == 0x2, "bus master cleared before any client (PCI_COMMAND %#x)", mock_cmd());
+  CHECK(served_now(), "a client is served");
   stop();
 }
 
@@ -963,9 +1121,16 @@ static const tcase_t CASES[] = {
   {"pipe_fault_badstatus", c_pipe_fault_badstatus, RED, "status 7 mid-burst"},
   {"pipe_fault_mmiolen", c_pipe_fault_mmiolen, RED, "a too-long MMIO_READ reply mid-burst"},
   {"pipe_fault_stall", c_pipe_fault_stall, RED, "a stalled reply mid-burst"},
-  {"recycle_queued", c_recycle_queued, RED, "another process ahead of icudad after a recycle"},
   {"stats", c_stats, RED, "ICUDAD_STATS: counts by command, timed replies, intervals"},
   {"stats_off", c_stats_off, GREEN, "no statistics line by default (phase 0 has none either)"},
+  {"term_wedged_cut", c_term_wedged_cut, RED, "SIGTERM cuts a long WEDGED attempt short"},
+  {"readonly_wedged_cut", c_readonly_wedged_cut, RED, "SIGTERM of a WEDGED --readonly in a long attempt"},
+  {"reply_side_end", c_reply_side_end, RED, "the reply side, blocked on a client, sees the request side's end"},
+  {"recycle_confirm", c_recycle_confirm, RED, "a recycled session connected first, then confirmed by a clear"},
+  {"recycle_defer", c_recycle_defer, RED, "another process queued at the server: the recycle is postponed"},
+  {"recycle_queued_refuse", c_recycle_queued_refuse, RED, "a forced recycle queued behind another process: clients refused"},
+  {"recycle_queued_term", c_recycle_queued_term, RED, "a stop on a never-served session"},
+  {"confirm_start", c_confirm_start, RED, "--confirm-start"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
 #define CASE_TIMEOUT_MS 20000

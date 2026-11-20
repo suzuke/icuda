@@ -155,7 +155,17 @@ test-install: all
 # verifies, the mock ends with bit 2 clear; the stop grace; the clear first
 test-own-crash: all
 	bash test/own-crash-test.sh $(B)
-.PHONY: test-bmclear test-install test-own-crash
+# owntest's phase 1 cases on icudad as it was before them (main c9bf8b1, from git): each must fail there
+OWN_PREV := c9bf8b1
+OWN_RED := term_wedged_cut readonly_wedged_cut reply_side_end recycle_defer recycle_confirm recycle_queued_refuse recycle_queued_term confirm_start
+$(B)/icudad-prev: | $(B)
+	rm -rf $(B)/icudad-prev.src && mkdir -p $(B)/icudad-prev.src/icudad $(B)/icudad-prev.src/common
+	git show $(OWN_PREV):icudad/icudad.c > $(B)/icudad-prev.src/icudad/icudad.c
+	for f in tg.c tg.h tg_conn.c tg_conn.h; do git show $(OWN_PREV):common/$$f > $(B)/icudad-prev.src/common/$$f; done
+	$(CC) $(CFLAGS) -o $@ $(B)/icudad-prev.src/icudad/icudad.c $(B)/icudad-prev.src/common/tg_conn.c $(B)/icudad-prev.src/common/tg.c
+test-red-own: $(B)/mock_tg $(B)/owntest $(B)/icudad-prev
+	$(B)/owntest $(B) --old $(B)/icudad-prev $(OWN_RED)
+.PHONY: test-bmclear test-install test-own-crash test-red-own
 # ---- end phase 1 ----
 
 # the card fault test's stand-in for macuda's client (test/card/fakeclient.c), for the mock rehearsal only
@@ -313,7 +323,8 @@ test-tsan:
 	@d=$$(mktemp -d $(abspath $(BT))/tsan.XXXXXX) && echo "test-tsan: icudad's reports go to $$d" && \
 	TSAN_OPTIONS=log_path=$$d/tsan:halt_on_error=1 $(BT)/owntest $(BT) pipe_order pipe_eof_next pipe_half_close pipe_drain_clear \
 	  pipe_fault_fd pipe_fault_badstatus pipe_fault_mmiolen pipe_fault_stall eof_owed kill_mid_message drain_stall sigterm \
-	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle recycle_queued stats stats_off && \
+	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle term_wedged_cut reply_side_end recycle_confirm recycle_defer \
+	  recycle_queued_refuse stats stats_off && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-tsan: ThreadSanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-tsan: no ThreadSanitizer report from icudad"
 	$(MAKE) --no-print-directory test-shim-tsan

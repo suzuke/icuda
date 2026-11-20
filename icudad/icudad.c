@@ -63,9 +63,12 @@
 //             retried with backoff (ICUDAD_RETRY_MS doubling to ICUDAD_RETRY_MAX_MS); the first retry that reads
 //             bit 2 back clear returns to serving. A stream whose framing is lost (BROKEN) allows nothing: icudad
 //             stays WEDGED, holding the connection, until an operator acts. A stop signal does not make it exit
-//             (exiting closes the upstream); it ends the backoff: the next attempt runs at once, later ones every
+//             (exiting closes the upstream); it ends the backoff and cuts the attempt in progress short (phase 1:
+//             tg_conn_set_cut on the wake pipe ends its waits as a deadline would); the next attempt runs at once, later ones every
 //             TERM_RETRY_MS with each drain capped at TERM_DRAIN_MS and each clear call at TERM_CLEAR_MS, and icudad
 //             exits 0 as soon as one reads bit 2 back clear. (--readonly exits at once: see below.)
+//             A stop on a session the server never answered, carrying only icudad's own confirm read (see THE RECYCLE
+//             RACE), exits 3 at once: nothing of a client's and no DMA is on it, but no clear was verified either.
 //   GONE      the server ended the session itself (end of file, the peer reset or gone, or server.c's refusal of
 //             the session before its first reply, server.c:192-196). Nothing icudad holds can be closed later, so it
 //             says so and exits 1. Any other socket failure (the engine latches those CLOSED too) is WEDGED, for good.
@@ -73,8 +76,9 @@
 // tearing down the DMA mappings under a mastering card). Read its log for the cause. If the server answers again,
 // icudad recovers by itself. If it does not (a server stuck in an IOKit call, or a BROKEN stream): with the card in
 // view, decide whether to reboot (safest: nothing tears down DMA under a running card), or to SIGKILL icudad and then
-// at once run the one-shot clear (macuda tools/tinynv_bmclear.c clear(): read, write without bit 2, read back) on the
-// server's socket, accepting the window between the two.
+// at once run the one-shot clear (icuda-bmclear, icudad/bmclear.c: read, write without bit 2, read back) on the
+// server's socket, accepting the window between the two. Under icuda-supervise (launchd/, phase 1) that second choice
+// is what the supervisor does by itself when a stop's grace runs out, and after any death of icudad but exit 0.
 //
 // WHAT A PERSISTENT UPSTREAM SESSION ACCUMULATES, and the policy. The protocol has no unmap.
 //   MAP_SYSMEM_FD  server.c map_sysmem_fd keeps each buffer (shm fd, mapping) in g_sysmem (server.c:152-154) and
@@ -91,16 +95,34 @@
 //   already off, the order the upstream fix asks for, and TinyGPUDriverUserClient::Start_Impl does not touch
 //   PCI_COMMAND (:55-76; only TinyGPUDriver::Start_Impl, at device start, sets bus mastering), so the next session
 //   starts with it off. Each client that maps DMA thus gets a fresh session, as under macuda (one server session per
-//   run). A session with no DMA mapped is kept, so icudad stays the only client most of the time; while it
-//   reconnects another client could take the server (the window the design's "always connected" rule avoids; not
-//   closed in this step, see docs/roadmap notes). connect() succeeding shows nothing: server.c serves one client at a
-//   time (server.c:274) and queues the rest, so the new session is logged "queued, unconfirmed" and "confirmed" at the
-//   server's first reply; a client timed out on an unconfirmed session is told that the server is probably serving
-//   another process. If the reconnect fails within ICUDAD_RECONNECT_MS, icudad holds nothing and exits 1. A byte cap was not chosen:
+//   run). A session with no DMA mapped is kept, so icudad stays the only client most of the time. How the recycle
+//   keeps others off the card: THE RECYCLE RACE, below. If a reconnect fails within ICUDAD_RECONNECT_MS, icudad holds
+//   nothing and exits 1. A byte cap was not chosen:
 //   server.c's count limit, not bytes, is what ends a persistent session's DMA.
 //   A latched connection that drained, cleared and read back with no DMA mapped is re-wrapped on the same socket
 //   (tg_conn_init): the drain brought the stream back to a message boundary and the three rescue round trips show it
 //   in step. A BROKEN or CLOSED one never is.
+//
+// THE RECYCLE RACE (phase 1). server.c serves one client at a time and queues others with listen(fd, 1) (server.c:268,
+// :274); on Darwin 24 that queue holds exactly one connection (measured: the next connect is refused, and a queued
+// connection whose client has closed keeps the slot until it is accepted). Closing a session hands the server to
+// whoever holds that slot. So the recycle (after_clear):
+//   1 connects the NEXT session first, while the old one is still being served. If that succeeds icudad holds the one
+//     slot: when it closes the old session, server.c's accept() can only return icudad's. No other process is served
+//     in between.
+//   2 if that connect is refused, someone else holds the slot. The recycle is POSTPONED: the old session (bus mastering
+//     read back off) is kept, its mappings stay wired until a later recycle, and it is tried again after the next
+//     client. Only past ICUDAD_RECYCLE_DEFER_MAX MAP_SYSMEM_FD on the session (default 64; server.c refuses the 129th)
+//     does it recycle anyway: close, then connect, queued behind the other.
+//   3 every new session is CONFIRMED before a client: icudad's own clear on it (the first read waits up to
+//     ICUDAD_CONFIRM_MS), whose answer proves the server is serving icudad and whose read-back proves bit 2 is off.
+//     Unconfirmed, icudad is WEDGED: clients are refused at once with a "not served yet" message (none of their
+//     requests is forwarded into a queued session), the confirm is retried with backoff, and a stop exits 3.
+//   --confirm-start does the same for the first session (the plist uses it).
+// NOT CLOSED within the protocol: the forced recycle of 2 (another process is served between icudad's sessions, and can
+// do anything with the card then); any process served while icudad is not running at all (between a crash and its
+// restart, or at the server's restart); a dead connection that holds the slot (it delays icudad, a confirm reports it).
+// Closing those needs an unmap in the protocol (no recycle at all), or a server, or dext, that serves icudad only.
 //
 // --readonly: only CFG_READ, MAP_BAR and MMIO_READ are forwarded (tg_cmd_readonly, common/tg.h, which cites the
 // server.c and dext lines showing that none of the three writes to the device). Any other command drops the client
@@ -127,13 +149,16 @@
 // the crash signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT; SIGTRAP, SIGSYS raised by the kernel) keep their
 // default action, even when sent with kill(). They mean
 // icudad's own state is broken, and clearing from their handler would mean driving the upstream from inside a signal
-// handler, the shape audit C1 rules out. Those, and SIGKILL, are left to launchd (KeepAlive) plus the one-shot clear
-// run when icudad exits abnormally (design.zh-TW.md, "它自己由 launchd 看管"; phase 1).
-// launchd's ExitTimeOut: launchd sends SIGTERM, then SIGKILL after ExitTimeOut (default 20 s). The worst case for a
-// stop while serving, with the default deadlines, is one forwarded call (ICUDAD_UP_TIMEOUT_MS 30 s), the drain
-// (ICUDAD_DRAIN_MS 30 s) and the clear (3 x ICUDAD_CLEAR_MS 5 s): 75 s. The phase 1 plist should set ExitTimeOut to
-// at least 90 (or lower these deadlines to fit). In WEDGED the stop is bounded only by the server answering again;
-// a SIGKILL after ExitTimeOut there is the documented operator choice (above), so launchd must run the one-shot clear.
+// handler, the shape audit C1 rules out. Those, and SIGKILL, are left to the supervisor: icuda-supervise
+// (icudad/supervise.c) is icudad's parent under launchd (launchd/icudad.plist.in) and runs the one-shot clear
+// (icuda-bmclear) the moment icudad is gone by anything but exit 0 (design.zh-TW.md, "它自己由 launchd 看管"; phase 1).
+// Exit status: 0 only after a verified clear (or --readonly); 1 the server ended the session (GONE) or a reconnect
+// failed; 2 usage or a refused setup; 3 a stop on a never-served session (above). The supervisor clears after all but 0.
+// launchd's ExitTimeOut: launchd sends SIGTERM, then SIGKILL after ExitTimeOut. The worst case for a stop while
+// serving, with the default deadlines, is one forwarded call (ICUDAD_UP_TIMEOUT_MS 30 s), the drain (ICUDAD_DRAIN_MS
+// 30 s) and the clear (3 x ICUDAD_CLEAR_MS 5 s): 75 s. The plist sets ExitTimeOut 150 and the supervisor's stop grace
+// 100 s; in WEDGED the stop is bounded only by the server answering again, so when the grace runs out the supervisor
+// SIGKILLs icudad and runs the clear itself, before launchd's SIGKILL could take both (test/install-test.sh checks it).
 #include "../common/tg_conn.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -169,7 +194,7 @@ static uint64_t g_reconnect_ms = 10000; // ICUDAD_RECONNECT_MS: connecting again
 static tg_conn_t g_up;   // the upstream (static: the struct is large)
 static int g_kq = -1;    // the serving wait (see THE WAIT)
 static int kq_watch(int fd, int on);
-static int g_up_fd = -1, g_lis = -1, g_wake[2] = {-1, -1};
+static int g_up_fd = -1, g_lis = -1, g_wake[2] = {-1, -1}, g_ctl[2] = {-1, -1};   // g_ctl wakes the reply side
 static const char *g_listen_path, *g_upath;
 static int g_readonly, g_card, g_real_ok;
 // the signal that asked icudad to exit, 0 if none. Atomic, not volatile sig_atomic_t: the reply thread reads it too
@@ -182,6 +207,15 @@ static unsigned long g_sess_dma;       // MAP_SYSMEM_FD forwarded on this upstre
 static _Atomic int g_sess_confirmed;   // the server has answered on this session (written by the reply side, read by both)
 static _Atomic unsigned long g_sess_replies;   // replies read on this upstream session (re-wraps included): server.c's
                                        // refusal can only be the first (server.c:192-196)
+static unsigned long g_sess_forwarded; // client requests sent upstream on this upstream session (phase 1: a session that
+                                       // carries none and was never answered may be closed on a stop)
+// phase 1, the recycle race and the confirm (see THE RECYCLE RACE in the header)
+static uint64_t g_confirm_ms = 10000;          // ICUDAD_CONFIRM_MS: a new session's first answer (the server may still be
+                                               // tearing down the last one: its IOServiceClose)
+static unsigned long g_defer_max = 64;         // ICUDAD_RECYCLE_DEFER_MAX: MAP_SYSMEM_FD on a session past which a recycle
+                                               // is no longer postponed (server.c refuses the 129th, :130)
+static int g_confirm_start;                    // --confirm-start
+static int g_confirming;                       // main thread: a new session's confirm has not read back yet
 static int g_wedged;
 // per-client counters, printed when the client goes
 static unsigned long g_n_req, g_n_posted, g_n_cmdreg, g_n_map, g_n_mapfd, g_n_dropped, g_n_cut, g_n_refused, g_n_unknown;
@@ -339,10 +373,15 @@ static const char *signame(int s) {
   }
 }
 
+// Each pipe has ONE reader (phase 1; the roadmap's possible lost wake-up): g_wake is read by the main thread only (its
+// kqueue, wedged_wait, the idle poll, wake_clear), g_ctl by the reply thread only (its kqueue, and wait_client while
+// it sends to the client). Before, the reply thread's wait_client polled and drained g_wake too, so a stop's byte could
+// be taken by one thread from under the other's poll. The handler writes both.
 static void on_signal(int sig) {
   int e = errno;
   atomic_store_explicit(&g_term, sig, memory_order_relaxed);
   if (g_wake[1] >= 0) (void)!write(g_wake[1], "x", 1);
+  if (g_ctl[1] >= 0) (void)!write(g_ctl[1], "x", 1);
   errno = e;
 }
 static void on_trap_sys(int sig, siginfo_t *si, void *uc) {
@@ -396,28 +435,36 @@ static int up_connect(void) {
   g_sess_dma = 0;
   g_sess_replies = 0;
   g_sess_confirmed = 0;
+  g_sess_forwarded = 0;
   return 0;
 }
 
 // ---- the client side ----
 
-// wait for ev on fd, or a signal (the wake pipe): 1 ready, 0 the deadline passed, -1 a signal asked icudad to stop.
-// stoppable 0: a signal does not end the wait (the WEDGED refusal, which a signal does not end either)
-static int wait_client(int fd, short ev, uint64_t deadline, int stoppable) {
+static _Atomic int g_c_end;   // why the request side ended (0: still going); see THE PIPELINE
+static int delivers_after(int c);
+// wait for ev on fd, or a wake on wfd (the calling thread's own pipe: g_wake[0] on the main thread, g_ctl[0] on the
+// reply thread, each drained only by its thread): 1 ready, 0 the deadline passed, -1 told to stop. stoppable 0: nothing
+// ends the wait early (the WEDGED refusal, on the main thread); 1 (the reply side): a stop signal, or the request side's
+// end for a reason after which nothing more is handed on.
+static int wait_client(int fd, short ev, uint64_t deadline, int stoppable, int wfd) {
   for (;;) {
-    if (g_term && stoppable) return -1;
+    if (stoppable) {
+      int c = atomic_load(&g_c_end);
+      if (g_term || (c && !delivers_after(c))) return -1;
+    }
     uint64_t now = tg_now_ns();
     if (now >= deadline) return 0;
     uint64_t ms = (deadline - now + 999999u) / 1000000u;
-    struct pollfd p[2] = {{.fd = fd, .events = ev}, {.fd = g_wake[0], .events = POLLIN}};
+    struct pollfd p[2] = {{.fd = fd, .events = ev}, {.fd = wfd, .events = POLLIN}};
     int n = poll(p, 2, ms > 600000 ? 600000 : (int)ms);
     if (n < 0 && errno != EINTR) return 0;
     if (n > 0 && p[0].revents) return 1;
-    if (n > 0 && p[1].revents) wake_clear();
+    if (n > 0 && p[1].revents) { char b[64]; while (read(wfd, b, sizeof(b)) > 0) {} }   // then look at the flags again
   }
 }
 // len bytes to the client, the first carrying `pass` (an fd, or -1), within the deadline. 0 sent, -1 not.
-static int cl_send_x(int fd, const void *buf, size_t len, int pass, uint64_t deadline, int stoppable) {
+static int cl_send_x(int fd, const void *buf, size_t len, int pass, uint64_t deadline, int stoppable, int wfd) {
   size_t off = 0;
   while (off < len) {
     union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } cb;
@@ -436,12 +483,13 @@ static int cl_send_x(int fd, const void *buf, size_t len, int pass, uint64_t dea
     ssize_t n = sendmsg(fd, &m, MSG_DONTWAIT);
     if (n > 0) { off += (size_t)n; pass = -1; continue; }   // the descriptor went with the first byte
     if (n < 0 && errno == EINTR) continue;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_client(fd, POLLOUT, deadline, stoppable) == 1) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_client(fd, POLLOUT, deadline, stoppable, wfd) == 1) continue;
     return -1;
   }
   return 0;
 }
-static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadline) { return cl_send_x(fd, buf, len, pass, deadline, 1); }
+// the reply side's sends (its own wake pipe, g_ctl)
+static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadline) { return cl_send_x(fd, buf, len, pass, deadline, 1, g_ctl[0]); }
 static void client_socket(int cfd) {
   int one = 1, lowat = 2048;
   setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -458,17 +506,26 @@ static const char WEDGED_MSG[] =
     "icudad is WEDGED: the TinyGPU server did not answer in time, or its stream broke, while bus mastering may be on. "
     "icudad keeps the session open and retries the clear; it is not serving. See icudad's log.";
 _Static_assert(sizeof(WEDGED_MSG) - 1 <= TG_MAX_ERRMSG, "a client's tg_resp_check takes messages up to TG_MAX_ERRMSG");
+// ...and while the upstream session has not been served yet (phase 1: a session confirmed by a clear before any client,
+// after a recycle or with --confirm-start, and the server serving someone else), this one instead.
+static const char QUEUED_MSG[] =
+    "icudad is not serving: its session with the TinyGPU server has not been served yet (the server serves one client at "
+    "a time and is serving another process, or is stuck). icudad retries; see icudad's log.";
+_Static_assert(sizeof(QUEUED_MSG) - 1 <= TG_MAX_ERRMSG, "a client's tg_resp_check takes messages up to TG_MAX_ERRMSG");
 static void refuse_client(int cfd) {
   client_socket(cfd);
-  if (wait_client(cfd, POLLIN, tg_deadline_ms(1000), 0) == 1) {
+  if (wait_client(cfd, POLLIN, tg_deadline_ms(1000), 0, g_wake[0]) == 1) {
     uint8_t h[sizeof(tg_req_t)];
     (void)!recv(cfd, h, sizeof(h), 0);
   }
-  tg_resp_t r = {.status = 1, .resp0 = sizeof(WEDGED_MSG) - 1, .resp1 = 0};
+  int queued = g_confirming && !g_sess_confirmed;   // the confirm's first read never answered: not served yet
+  const char *msg = queued ? QUEUED_MSG : WEDGED_MSG;
+  size_t len = queued ? sizeof(QUEUED_MSG) - 1 : sizeof(WEDGED_MSG) - 1;
+  tg_resp_t r = {.status = 1, .resp0 = len, .resp1 = 0};
   uint64_t dl = tg_deadline_ms(1000);
-  if (cl_send_x(cfd, &r, sizeof(r), -1, dl, 0) == 0) (void)cl_send_x(cfd, WEDGED_MSG, sizeof(WEDGED_MSG) - 1, -1, dl, 0);
+  if (cl_send_x(cfd, &r, sizeof(r), -1, dl, 0, g_wake[0]) == 0) (void)cl_send_x(cfd, msg, len, -1, dl, 0, g_wake[0]);
   close(cfd);
-  say("WEDGED: refused a client (server.c's refusal shape, with icudad's message)");
+  say("%s: refused a client (server.c's refusal shape, with icudad's message)", queued ? "WEDGED, session not served yet" : "WEDGED");
 }
 
 // ---- forwarding ----
@@ -556,8 +613,7 @@ enum { I_UP = 1, I_LOCAL };
 static struct item { uint8_t kind, cmd; uint64_t rlen, cap, budget, deadline, t_in, t_q; } g_q[QMAX];   // rlen: MMIO_READ's data
 static _Atomic unsigned g_qh, g_qt;                      // the FIFO, [g_qh, g_qt): the reply side moves g_qh
 static _Atomic uint64_t g_up_in, g_up_out, g_bytes_in, g_bytes_out;   // upstream replies pushed / taken, and their budget
-static _Atomic int g_c_end, g_r_end;                     // why each side ended (0: still going; g_r_end -1: done, no fault)
-static int g_ctl[2] = {-1, -1};                          // wakes the reply side
+static _Atomic int g_r_end;                              // why the reply side ended (0: still going; -1: done, no fault)
 static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER; // the request side's wait for room
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 // the request side's
@@ -841,6 +897,7 @@ static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint6
 static int dispatch(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
   int rc;
   note_request(q);
+  g_sess_forwarded++;   // before the send: once anything of it may be upstream, the session carries a client's request
   uint64_t wire = sizeof(tg_req_t) + pay;
   if (wire > TG_BATCH_MAX) {   // a bulk write, after everything before it
     if ((rc = batch_flush())) return rc;
@@ -1034,11 +1091,11 @@ static int serve_client(int cfd) {
 #define TERM_DRAIN_MS 2000
 #define TERM_CLEAR_MS 1000
 static uint64_t capped(uint64_t ms, uint64_t cap) { return g_term && g_wedged && ms > cap ? cap : ms; }
-static int rescue(uint8_t cmd, uint64_t val, uint64_t *out, double *ms) {
+static int rescue(uint8_t cmd, uint64_t val, uint64_t *out, double *ms, uint64_t call_ms) {
   tg_req_t q = {.cmd = cmd, .dev_id = 0, .bar = 0, .arg0 = TG_PCI_COMMAND, .arg1 = 2, .arg2 = val};
   tg_resp_t r;
   uint64_t t0 = tg_now_ns();
-  int rc = tg_rescue_call(&g_up, &q, &r, tg_deadline_ms(capped(g_clear_ms, TERM_CLEAR_MS)));
+  int rc = tg_rescue_call(&g_up, &q, &r, tg_deadline_ms(capped(call_ms, TERM_CLEAR_MS)));
   *ms = ms_since(t0);
   if ((rc == 0 || rc == 1) && tg_conn_state(&g_up, NULL, 0) != TG_CONN_CLOSED) { g_sess_replies++; g_sess_confirmed = 1; }
   if (out) *out = r.resp0;
@@ -1056,11 +1113,12 @@ static int rescue_failed(const char *step, int rc, double ms, char *why, size_t 
   say("clear: %s", why);
   return -1;
 }
-// THE CLEAR. 0 when PCI_COMMAND was read back with bit 2 clear.
-static int clear_bm(char *why, size_t n, int *retry) {
+// THE CLEAR. 0 when PCI_COMMAND was read back with bit 2 clear. first_ms: the first read's deadline (a confirm of a new
+// session waits longer for the server to get to it); 0: ICUDAD_CLEAR_MS, as every other call.
+static int clear_bm(char *why, size_t n, int *retry, uint64_t first_ms) {
   uint64_t before = 0, after = 0;
   double m1, m2 = 0, m3;
-  int rc = rescue(CMD_CFG_READ, 0, &before, &m1);
+  int rc = rescue(CMD_CFG_READ, 0, &before, &m1, first_ms ? first_ms : g_clear_ms);
   if (rc) return rescue_failed("reading", rc, m1, why, n, retry);
   if (before == 0xffff) {   // config reads of all ones: no device answering; writing would set every other bit
     snprintf(why, n, "PCI_COMMAND reads 0xffff after %.1f ms: the card does not answer config reads; nothing written", m1);
@@ -1069,9 +1127,9 @@ static int clear_bm(char *why, size_t n, int *retry) {
     return -1;
   }
   uint64_t w = before & ~(uint64_t)TG_PCI_COMMAND_MASTER;   // unconditional: written whatever bit 2 reads
-  rc = rescue(CMD_CFG_WRITE, w, NULL, &m2);
+  rc = rescue(CMD_CFG_WRITE, w, NULL, &m2, g_clear_ms);
   if (rc) return rescue_failed("writing", rc, m2, why, n, retry);
-  rc = rescue(CMD_CFG_READ, 0, &after, &m3);
+  rc = rescue(CMD_CFG_READ, 0, &after, &m3, g_clear_ms);
   if (rc) return rescue_failed("reading back", rc, m3, why, n, retry);
   if (after == 0xffff || (after & TG_PCI_COMMAND_MASTER)) {
     snprintf(why, n, "PCI_COMMAND read 0x%04llx (%.1f ms), wrote 0x%04llx (%.1f ms), read back 0x%04llx: bit 2 still set",
@@ -1146,7 +1204,7 @@ static int settle(char *why, size_t n, int *retry) {
     say("drain: nothing owed, nothing partly sent");
   }
   if (g_readonly) { say("clear: readonly: none (it would be a write; no DMA can be mapped in this mode)"); return 0; }
-  return clear_bm(why, n, retry);
+  return clear_bm(why, n, retry, 0);
 }
 
 static void finish_term(void) __attribute__((noreturn));
@@ -1158,31 +1216,113 @@ static void finish_term(void) {
   exit(0);
 }
 
+// A stop while the upstream session was never served: nothing of a client's is on it (g_sess_forwarded 0), no DMA,
+// and no reply ever came, so all it can carry is icudad's own CFG_READ (a confirm's first call: nothing is written
+// before that read is answered). Closing it is safe for the card: if the server reaches it later it reads that one
+// CFG_READ and the end of the stream; there is no DMA for Stop_Impl to complete. But icudad verified no clear on it,
+// so it does not exit 0 (which says "verified"): exit 3, and the supervisor runs the one-shot clear.
+static int unserved_probe_only(void) { return !g_sess_confirmed && g_sess_replies == 0 && g_sess_forwarded == 0 && g_sess_dma == 0; }
+static void finish_unserved(void) __attribute__((noreturn));
+static void finish_unserved(void) {
+  say("%s: upstream session %u was never served (no reply on it) and carries nothing but icudad's own CFG_READ: no client's "
+      "request, no DMA. Closing it is safe, but no clear was verified on it: exiting 3", signame(g_term), g_upsess);
+  if (g_listen_path) unlink(g_listen_path);
+  close(g_up_fd);
+  _exit(3);
+}
+
+// A new upstream session (after a recycle, or at start with --confirm-start) is CONFIRMED before any client is served
+// on it: icudad's own clear (CFG_READ, CFG_WRITE without bit 2, CFG_READ back), the first read with ICUDAD_CONFIRM_MS
+// to be answered. Its answer proves the server is serving this connection (a connect alone proves nothing: server.c
+// queues it), and the read-back proves bus mastering is off in it, whatever happened between the sessions. Until then
+// clients are not accepted; if it does not come, WEDGED (clients refused with the "not served yet" message, retried
+// with backoff, a stop exits 3: see finish_unserved).
+static void confirm_session(const char *when) {
+  char why[512];
+  int retry = 1;
+  uint64_t t0 = tg_now_ns();
+  say("upstream session %u: confirming it (%s) with a clear before any client; the first read may wait %llu ms (ICUDAD_CONFIRM_MS)",
+      g_upsess, when, (unsigned long long)g_confirm_ms);
+  g_confirming = 1;
+  if (clear_bm(why, sizeof(why), &retry, g_confirm_ms) == 0) {
+    g_confirming = 0;
+    say("upstream session %u confirmed in %.1f ms: the server is serving it, bus master read back off", g_upsess, ms_since(t0));
+    return;
+  }
+  char w[700];
+  snprintf(w, sizeof(w), "upstream session %u not confirmed (%s): %s", g_upsess, when,
+           g_sess_replies ? why : "the server has not answered it: it is serving another process (one client at a time, server.c:274), "
+                                 "still tearing down the last session, or stuck");
+  wedged(w, retry);   // returns once a retry read bit 2 back clear (after_clear done), or never
+  g_confirming = 0;
+}
+
 // After a verified clear: recycle a session that holds DMA mappings, re-wrap a latched one, or keep it as it is.
+// THE RECYCLE, phase 1: the next session is connected BEFORE this one is closed. server.c listens with a backlog of 1
+// (server.c:268), which on Darwin 24 holds exactly one waiting connection and refuses the next (measured; a waiting
+// connection whose peer closed keeps the slot until accepted). So:
+//   - the connect succeeds: icudad's next session holds the only queue slot while this one is still being served. When
+//     this one closes, server.c's accept() can only return icudad's: no other process is served between the two. Then
+//     the new session is confirmed (confirm_session) before any client.
+//   - the connect is refused: somebody (another process, or a dead connection left by one) holds the slot and would be
+//     served the moment this session closed. The recycle is POSTPONED: this session is kept (bus mastering read back
+//     off; its DMA mappings stay wired, as they would until the next recycle anyway) and the recycle is tried again
+//     after the next client. Past ICUDAD_RECYCLE_DEFER_MAX MAP_SYSMEM_FD on the session (server.c refuses the 129th,
+//     :130) it recycles anyway, as before: close, reconnect (queued behind whoever holds the slot), then the confirm,
+//     which refuses clients until the server gets to icudad. That last case is the window this cannot close.
 static void after_clear(void) {
   if (g_term) finish_term();
   char why[256];
   int st = tg_conn_state(&g_up, why, sizeof(why));
   if (g_sess_dma) {
+    int err = 0, nfd = tg_connect_try(g_upath, g_real_ok, &err);
+    if (nfd < 0 && g_sess_dma < g_defer_max) {
+      say("not recycling upstream session %u yet (%lu MAP_SYSMEM_FD on it): connecting the next session first was refused (%s): "
+          "another process, or a connection it left, holds the server's one queue slot (server.c:268) and would be served the "
+          "moment this session closed. Kept, bus mastering read back off; tried again after the next client (forced past %lu "
+          "MAP_SYSMEM_FD, ICUDAD_RECYCLE_DEFER_MAX)", g_upsess, g_sess_dma, strerror(err), g_defer_max);
+      if (st != TG_CONN_OK) {
+        say("upstream was latched %s (%s); drained, cleared and read back in step: re-wrapping the same connection", tg_conn_state_name(st), why);
+        tg_conn_init(&g_up, g_up_fd);
+      }
+      return;
+    }
     say("recycling the upstream session %u after a verified clear: %lu MAP_SYSMEM_FD forwarded on it, which server.c and "
-        "the dext release only when it ends (server.c:175-182, TinyGPUDriverUserClient.cpp:78-97); closing it and connecting again",
-        g_upsess, g_sess_dma);
+        "the dext release only when it ends (server.c:175-182, TinyGPUDriverUserClient.cpp:78-97); closing it%s",
+        g_upsess, g_sess_dma, nfd >= 0 ? ", the next session already connected" : " and connecting again");
     close(g_up_fd);
     g_up_fd = -1;
-    uint64_t t0 = tg_now_ns(), deadline = tg_deadline_ms(g_reconnect_ms), delay = 10;
-    while (up_connect()) {
-      if (tg_now_ns() >= deadline) {
-        say("upstream lost: could not connect again within %llu ms after closing a session whose bus mastering was read back off; "
-            "icudad holds nothing now. Exiting 1", (unsigned long long)g_reconnect_ms);
-        if (g_listen_path) unlink(g_listen_path);
-        _exit(1);
+    uint64_t t0 = tg_now_ns();
+    if (nfd >= 0) {
+      tg_conn_init(&g_up, nfd);   // SO_NOSIGPIPE, FD_CLOEXEC, O_NONBLOCK: the engine's from here on
+      g_up_fd = nfd;
+      g_sess_dma = 0;
+      g_sess_replies = 0;
+      g_sess_confirmed = 0;
+      g_sess_forwarded = 0;
+      g_upsess++;
+      say("upstream session %u: connected before session %u closed, so it held the server's one queue slot: no other process "
+          "can be served between the two", g_upsess, g_upsess - 1);
+    } else {
+      say("upstream session %u had %lu MAP_SYSMEM_FD, at ICUDAD_RECYCLE_DEFER_MAX (%lu), and the next session's connect is still "
+          "refused (%s): recycling anyway. Another process may be served before icudad's next session (the recycle race: "
+          "docs/roadmap.md)", g_upsess, g_sess_dma, g_defer_max, strerror(err));
+      uint64_t deadline = tg_deadline_ms(g_reconnect_ms), delay = 10;
+      while (up_connect()) {
+        if (tg_now_ns() >= deadline) {
+          say("upstream lost: could not connect again within %llu ms after closing a session whose bus mastering was read back off; "
+              "icudad holds nothing now. Exiting 1", (unsigned long long)g_reconnect_ms);
+          if (g_listen_path) unlink(g_listen_path);
+          _exit(1);
+        }
+        usleep((useconds_t)(delay * 1000));
+        if (delay < 500) delay *= 2;
       }
-      usleep((useconds_t)(delay * 1000));
-      if (delay < 500) delay *= 2;
+      g_upsess++;
+      say("upstream session %u: connect() returned in %.1f ms, queued, unconfirmed: server.c serves one client at a time "
+          "(server.c:274) and another process may be ahead of icudad", g_upsess, ms_since(t0));
     }
-    g_upsess++;
-    say("upstream session %u: connect() returned in %.1f ms, queued, unconfirmed: server.c serves one client at a time "
-        "(server.c:274) and another process may be ahead of icudad; confirmed at the server's first reply", g_upsess, ms_since(t0));
+    confirm_session("after a recycle");
   } else if (st != TG_CONN_OK) {
     say("upstream was latched %s (%s); drained, cleared and read back in step, no DMA mapped: re-wrapping the same connection",
         tg_conn_state_name(st), why);
@@ -1199,6 +1339,7 @@ static void wedged_wait(uint64_t ms) {
     if (g_term && !told) {
       told = 1;
       if (g_readonly) finish_term();
+      if (unserved_probe_only()) finish_unserved();
       say("WEDGED: %s received, not exiting: exiting would close the upstream with bus mastering possibly on (the dext bug). "
           "Retrying now, then every %d ms, each drain and clear call capped (%d / %d ms); icudad exits by itself once a retry "
           "reads bit 2 back clear. SIGKILL leaves the card to the one-shot clear", signame(g_term), TERM_RETRY_MS, TERM_DRAIN_MS, TERM_CLEAR_MS);
@@ -1236,13 +1377,27 @@ static void wedged(const char *why, int retry) {
     say("WEDGED: attempt %u in %llu ms", attempt, (unsigned long long)delay);
     wedged_wait(delay);
     char w[512];
-    if (settle(w, sizeof(w), &retry) == 0) {
+    // A stop during this attempt ends its wait at once (phase 1; the roadmap's low note: it used to run to its own
+    // deadline, up to drain + 3 x clear = 45 s). tg_conn_set_cut on the wake pipe: every engine wait also polls it and
+    // ends as at its deadline, which latches only what a timeout latches (LATE, or DESYNC mid-message: still
+    // drainable), so the next attempt, capped, starts from where this one stopped. Armed only while no stop has come:
+    // the capped attempts after it are not cut (a second signal must not cut every retry short).
+    int cut = 0;
+    if (!g_term) {
+      wake_clear();   // nothing stale may cut it; a signal from here on writes the pipe after setting g_term
+      if (!g_term) { tg_conn_set_cut(&g_up, g_wake[0]); cut = 1; }
+    }
+    uint64_t ta = tg_now_ns();
+    int ok = settle(w, sizeof(w), &retry) == 0;
+    tg_conn_set_cut(&g_up, -1);
+    if (ok) {
       say("WEDGED -> recovered on attempt %u after %.1f s: bus mastering read back off", attempt, ms_since(t0) / 1000.0);
       g_wedged = 0;
       after_clear();
       return;
     }
     say("WEDGED: attempt %u failed: %s", attempt, w);
+    if (cut && g_term) say("WEDGED: %s cut attempt %u short after %.1f ms; the next attempt starts now, capped", signame(g_term), attempt, ms_since(ta));
     delay = g_term ? TERM_RETRY_MS : delay * 2 > g_retry_max_ms ? g_retry_max_ms : delay * 2;
   }
 }
@@ -1272,10 +1427,11 @@ static uint64_t env_ms(const char *name, uint64_t def) {
   return (uint64_t)x;
 }
 static void usage(void) {
-  fprintf(stderr, "usage: icudad [--readonly | --card] --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n"
+  fprintf(stderr, "usage: icudad [--readonly | --card [--confirm-start]] --listen PATH --upstream PATH   (or ICUDAD_LISTEN / ICUDAD_UPSTREAM)\n"
                   "  the real server's socket as upstream: --readonly with " TG_REAL_READONLY_ENV "=1, or --card with " TG_REAL_CARD_ENV "=1\n"
                   "  deadlines (ms, from the environment): ICUDAD_UP_TIMEOUT_MS ICUDAD_DRAIN_MS ICUDAD_CLEAR_MS ICUDAD_CLIENT_MS\n"
-                  "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS\n"
+                  "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS ICUDAD_CONFIRM_MS; ICUDAD_RECYCLE_DEFER_MAX (a count)\n"
+                  "  --confirm-start: the first session is confirmed by a clear before any client (as after a recycle)\n"
                   "  ICUDAD_STATS=1: a statistics line per client (requests by command, reply times); ICUDAD_STATS_MS=N: also per N ms\n");
   exit(2);
 }
@@ -1287,10 +1443,12 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--upstream") && i + 1 < argc) upath = argv[++i];
     else if (!strcmp(argv[i], "--readonly")) g_readonly = 1;
     else if (!strcmp(argv[i], "--card")) g_card = 1;
+    else if (!strcmp(argv[i], "--confirm-start")) g_confirm_start = 1;
     else usage();
   }
   if (!lpath || !*lpath || !upath || !*upath) usage();
   if (g_readonly && g_card) { say("refusing: --readonly and --card together (one mode, one opt-in)"); return 2; }
+  if (g_readonly && g_confirm_start) { say("refusing: --confirm-start writes (it is a clear); --readonly never does"); return 2; }
   g_up_ms = env_ms("ICUDAD_UP_TIMEOUT_MS", g_up_ms);
   g_drain_ms = env_ms("ICUDAD_DRAIN_MS", g_drain_ms);
   g_clear_ms = env_ms("ICUDAD_CLEAR_MS", g_clear_ms);
@@ -1301,6 +1459,8 @@ int main(int argc, char **argv) {
   const char *st = getenv("ICUDAD_STATS");
   g_stats = st && !strcmp(st, "1");
   if (g_stats && getenv("ICUDAD_STATS_MS")) g_stats_ms = env_ms("ICUDAD_STATS_MS", 1000);
+  g_confirm_ms = env_ms("ICUDAD_CONFIRM_MS", g_confirm_ms);
+  g_defer_max = (unsigned long)env_ms("ICUDAD_RECYCLE_DEFER_MAX", g_defer_max);   // a count; the same 1..86400000 check
   if (g_retry_max_ms < g_retry_ms) g_retry_max_ms = g_retry_ms;
   // checked here, before anything touches either path; tg_connect and tg_listen check again. The upstream alone may
   // be the real socket, and only with --readonly AND ICUDAD_REAL_READONLY_OK=1, or --card AND ICUDAD_REAL_CARD_OK=1
@@ -1345,6 +1505,7 @@ int main(int argc, char **argv) {
   say("listening on %s, upstream %s%s; deadlines: call %llu ms, drain %llu ms, clear %llu ms, client %llu ms", lpath, upath,
       g_readonly ? " (readonly: CFG_READ, MAP_BAR, MMIO_READ only)" : "", (unsigned long long)g_up_ms, (unsigned long long)g_drain_ms,
       (unsigned long long)g_clear_ms, (unsigned long long)g_client_ms);
+  if (g_confirm_start) confirm_session("at start, --confirm-start");
 
   for (;;) {
     if (g_term) {
