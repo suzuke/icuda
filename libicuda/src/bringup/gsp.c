@@ -184,6 +184,14 @@ static int rpcq_attach(tinynv_gpu_t *g, tinynv_rpcq_t *q, uint64_t base, const c
   do {
     entry_off = nv_rd32(&gsp->queues.view, base + offsetof(tinynv_msgq_tx_header_t, entryOff));
     if (entry_off != PAGE && nv_dead(g->dev.pci)) return tinynv_fail_xport(g->dev.pci, ICD_ELOST, "waiting for a gsp queue");   // port
+    // Zero is "not written yet" (the queue memory starts zeroed) and is waited for. Any other value is a header GSP-RM
+    // has written and that will not become right: it was waited on for 60 s and then refused without latching (the
+    // verifier's gspq_exact; test_gspq bad_entry_off). Refused at once, and latched like any corrupt queue.
+    if (entry_off != PAGE && entry_off != 0) {
+      char why[96];
+      snprintf(why, sizeof why, "its entry offset reads %#x, not %#llx", entry_off, (unsigned long long)PAGE);
+      return gspq_corrupt(g, what, why);
+    }
   } while (entry_off != PAGE && tinynv_now_s() < deadline);
   if (entry_off != PAGE) return tinynv_fail("the %s queue never initialised: its entry offset read %#x, not %#llx",
                                             what, entry_off, (unsigned long long)PAGE);
@@ -1539,6 +1547,11 @@ static int init_rm_args(tinynv_gpu_t *g) {
   uint64_t pt_size = round_up(pte_cnt * 8, PAGE);
   if (tinynv_alloc_boot_mem(&g->mm, pt_size + queue_size * 2, NULL, 1, &gsp->queues)) return -1;
   gsp->cmd_q_off = pt_size;
+  // Both queues start ZEROED, here, in host memory (no device operation): rpcq_attach reads an entry offset of 0 as
+  // "GSP-RM has not written its header yet" and anything other than 0 or 0x1000 as a corrupt header, which latches the
+  // session. The transport does not promise that DMA memory arrives zeroed, so this does not rely on it.
+  if (gsp->queues.in_sysmem && gsp->queues.dma.va && gsp->queues.dma.size >= pt_size + queue_size * 2)
+    memset((uint8_t *)gsp->queues.dma.va + pt_size, 0, queue_size * 2);
 
   for (size_t i = 0; i < gsp->queues.naddrs; i++) nv_wr_block(&gsp->queues.view, i * 8, &gsp->queues.addrs[i], 8);
 

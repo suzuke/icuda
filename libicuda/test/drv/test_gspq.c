@@ -348,6 +348,19 @@ static void bad_header_size(void) {
   put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
   corrupt_case("bad_header_size", "status queue");
 }
+// 8b. an entry offset that GSP-RM has written and is not 0x1000 (the verifier's gspq_exact v_entry_unaligned). Zero
+// means "not written yet" and is waited for; anything else is a header that will never become right. It was waited on
+// for 60 s and then refused without latching. Refused at once now, and the session latched like any corrupt queue.
+static void bad_entry_off(void) {
+  if (setup()) return;
+  header(STAT, 1);
+  put32(STAT + offsetof(tinynv_msgq_tx_header_t, entryOff), 0x1004);
+  put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
+  double t0 = tinynv_now_s();
+  corrupt_case("bad_entry_off", "entry offset");
+  double took = tinynv_now_s() - t0;
+  CHECK(took < 1.0, "bad_entry_off: refused at once, not after the start-up wait (%.1f s)", took);
+}
 // 9. its read-header offset, which the driver used as an offset into the allocation, points past it
 static void bad_rxhdr(void) {
   if (setup()) return;
@@ -510,6 +523,7 @@ int main(int argc, char **argv) {
   bad_seq();
   bad_header_count();
   bad_header_size();
+  bad_entry_off();
   bad_rxhdr();
   bad_wp();
   double_fetch();
