@@ -329,9 +329,11 @@ static int device_boot(tinynv_device_t d) {
   }
   if (icd_crash_install() != ICD_OK)
     return tinynv_fail("the crash handler could not be installed, so the card is not opened: %s", icd_last_error());
-  // AUDIT C-H2 (tinynv.c:327-329): left for module work (a failed open returns with the card half set up, before
-  // `booted` hands it to the teardown)
-  if (tinynv_gpu_open(&d->gpu, d->pci)) return -1;
+  // audit C-H2: a failed open returns before `booted` hands the card to the teardown, so it is ended here: every step
+  // of tinynv_gpu_open that runs after bus mastering went on already calls tinynv_dev_open_failed, and this call is
+  // the backstop for one added later. It is idempotent: it latches only a live session with bus mastering on, and
+  // closing a window twice is closing it once.
+  if (tinynv_gpu_open(&d->gpu, d->pci)) { tinynv_dev_open_failed(&d->gpu.dev); return -1; }
   d->booted = 1; // from here the card is live and must be put down even if a later stage fails
 // Said out loud as well as recorded: tinynv_fail STORES its message and returns -1 without printing, so a failure
 // inside a boot stage used to leave this function with nothing on the terminal at all - and the first symptom was a

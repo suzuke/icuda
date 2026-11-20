@@ -22,7 +22,10 @@ int tinynv_gpu_open(tinynv_gpu_t *g, icd_dev_t *pci) {
   icd_lost_init(&g->lost, pci, &g->dev.mmio);   // port: the latch is libicuda's; BAR0 is the window it asks
   if (tinynv_dev_early_init(&g->dev, pci)) return -1;
   if (tinynv_dev_mmu_init(&g->dev)) return -1;
-  if (tinynv_mm_init(&g->mm, &g->dev)) return -1;
+  // audit C-H2: the two steps above end a failed open themselves (dev.c, tinynv_dev_open_failed); this one is after
+  // bus mastering went on as well, so it ends the open the same way: the session is latched lost, naming bus mastering,
+  // and its owner clears it on the disconnect. The driver never clears bus mastering itself.
+  if (tinynv_mm_init(&g->mm, &g->dev)) { tinynv_dev_open_failed(&g->dev); return -1; }
   g->flcn.gpu = g;
   g->gsp.gpu = g;
   return 0;

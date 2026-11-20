@@ -188,34 +188,34 @@ Every module C item above is done; the per-finding record, with each red-to-gree
 C work" section of docs/audit/C-bringup.md. In short: the refused-read items (wait_reg, wait_gfw_ampere, reset_cold's
 WPR2, C-M7/L18) use `tinynv_rd32_chk`; the config statuses at dev.c:138, the capability walk and gsp.c's start-up wait
 fail on a refused read (`tinynv_dev_link` stays report-only); pt.c:352 and gsp.c:1850 have tests (test_mm_bounds
-invalidate_refused, test_gspq restore_fails). Every `AUDIT C-` marker in module C's files is gone; the one left is in
-tinynv.c (module D's file, C-H2) and needs the call below.
+invalidate_refused, test_gspq restore_fails). Every `AUDIT C-` marker is gone, the last (tinynv.c, C-H2) with the
+call wired after module D merged (below).
 
 For module D (outside module C's files, listed rather than edited):
-- `gpu.c` open: when `tinynv_mm_init` (or anything after `tinynv_dev_early_init`) fails, call
-  `tinynv_dev_open_failed(&g->dev)` and free what `mm_init` took; `tinynv.c`'s failed open (the C-H2 marker) likewise.
-  The rule (C-H2): the driver never clears bus mastering; a failed open after it was asked for ends the session, and the
-  owner (icudad) clears it on the disconnect.
+- DONE after the merge (module C, with module D's agreement): `gpu.c`'s open calls `tinynv_dev_open_failed(&g->dev)`
+  when `tinynv_mm_init` fails, and `tinynv_mm_init` gives back its allocators on failure; `tinynv.c`'s failed open
+  calls it too, as a backstop (idempotent). The rule (C-H2): the driver never clears bus mastering; a failed open after
+  it was asked for ends the session, and the owner (icudad) clears it on the disconnect. test_bringup_checks
+  open_fails_in_mm_init (4 checks red before).
 - `exec.c:804` prints `err_len`, which is now the payload length a consumer may read (gsp.h), not the record length.
 - `tinynv.c:737` passes `n + slack` unchecked; the allocators now refuse anything past 2^44 (C-M1), so a wrapped sum is
   refused there, but the sum itself should be checked where it is made.
 - L10: the boot retry in `gpu.c` should return boot images' video memory once no falcon holds it.
-- NOT DONE YET, blocked on feat/module-d merging (it defines `tinynv_cubin_bytes` and `TINYNV_CUBIN_IMAGE_MAX`): image.c
-  consuming the reader's interface (libicuda/docs/cubin.md). After the rebase onto main: read section bytes through
-  `tinynv_cubin_bytes()` at image.c's raw `c->img + off` reads (`strtab_name`, the two `place()` memcpys, the
-  relocation entry and symbol reads in `tinynv_cubin_image`, the symbol read in `tinynv_cubin_global`), and bound the
-  layout by `TINYNV_CUBIN_IMAGE_MAX` (256 MiB) in place of image.c's own 1 GB `IMAGE_MAX`. `in_file()` and every other
-  bound in image.c stay: D's accessor only refuses NOBITS and trusts the parse for bounds, and test_image_bounds hands
-  image.c section tables no parser checked.
-- `test/drv/fuzz_cubin.c` (feat/module-d): once both branches are merged, delete `image_would_leak()` and its
-  `span = UINT64_MAX` line. image.c frees everything on every refusal (C-L13, test_image_bounds refused_load_leak);
-  on a merge of the two branches made outside the repo, fuzz_cubin with the skip removed ran D's 100k-mutant gate
-  and 5 minutes of libFuzzer at a 2 GB RSS limit with no failure (12.9M inputs, 1.5M images relocated, peak RSS
-  338 MB, on 43edf97's image.c, before its last two refusals; with the leak D's run reached 7 GB after 167k). D's `make test` on that merge: 51 runs, 0 failed. The 32 MiB image-stage bound is about legitimate
-  NOBITS layouts under ASan, not the leak, and can stay. The two branches conflict only in the Makefile.
+- DONE after the merge: image.c reads every section's bytes through the reader's `tinynv_cubin_bytes()` (one helper,
+  `sec_bytes`, that also requires image.c's own `in_file()` bound and the same size; no raw `c->img + off` read is left)
+  and lays out against `TINYNV_CUBIN_IMAGE_MAX` (256 MiB) in place of its own 1 GB bound. Every other bound in image.c
+  stays: the accessor refuses only NOBITS and trusts the parse, and test_image_bounds and fuzz_image hand image.c section
+  tables no parser checked. The 265-cubin corpus still loads every kernel (258 files, 10,498 kernels, 0 refused).
+- DONE after the merge: `test/drv/fuzz_cubin.c`'s `image_would_leak()` skip and its `span = UINT64_MAX` line are gone
+  (image.c frees on every refusal, C-L13; the empty-PROGBITS NULL + 0 at the old image.c:108 is fixed, test_image_bounds
+  empty_first_progbits, clean under UBSan on the merged tree). fuzz_cubin's image stage now also checks image.c against
+  the reader: the kernel's laid-out code is the descriptor's `.text` byte for byte, bank 0's size is the descriptor's
+  `const0_size`, every bank, the text and every relocation lie inside the image, and the layout-only request agrees
+  (a 16-byte text offset error is caught on the first seed). D's deterministic gate: 100k mutants, 23,726 images
+  relocated. The 32 MiB image-stage bound is about legitimate NOBITS layouts under ASan and stays.
 
 Test counts added by module C: test_gspq 77 checks (+ seq 16), test_image_bounds 24 cases (71 checks), test_parsers
-12 checks, test_mm_bounds 20 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 9 libFuzzer targets
+12 checks, test_mm_bounds 20 cases, test_bringup_checks 14 cases; `make fuzz-c` runs 9 libFuzzer targets
 (libicuda/test/fuzz), fuzz_image among them: image.c against a reference model of its refusal rules. After the second
 fresh verifier (docs/audit/C-bringup.md, status rows "second verifier, 698cda9"), image.c refuses a duplicated kernel
 text section, a doubly bound or malformed constant bank, partial and overlapping relocation records, and applies REL's

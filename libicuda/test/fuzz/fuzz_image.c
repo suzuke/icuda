@@ -14,6 +14,7 @@
 #include "fuzz.h"
 
 #define FL 0x10000
+#define BOUND TINYNV_CUBIN_IMAGE_MAX   // the block bound image.c lays out against (the reader's, cubin.h)
 #define MAXS 16
 static uint8_t file[FL];
 static tinynv_section_t sec[MAXS];
@@ -61,7 +62,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
     if (s->type != 1 && s->type != 8) continue;
     if (!pow2ok(s->align)) return;
     if (s->type == 1 && (s->off > FL || s->size > FL - s->off)) return;
-    if (s->addr > (1ull << 30) || s->size > (1ull << 30) - s->addr) return;
+    if (s->addr > BOUND || s->size > BOUND - s->addr) return;
     if (s->type == 1 && s->addr && s->addr + s->size > len) len = s->addr + s->size;
   }
   for (int pass = 0; pass < 2; pass++)
@@ -71,7 +72,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
       if (s->addr) { if (pass == 1 && s->addr + s->size > len) len = s->addr + s->size; continue; }
       uint64_t al = s->align > 128 ? s->align : 128;
       len = (len + al - 1) / al * al;
-      if (len + s->size > (1ull << 30)) return;
+      if (len + s->size > BOUND) return;
       A[i] = len;
       len += s->size;
     }
@@ -216,8 +217,8 @@ static void gen(void) {
     if (P(200)) s->align = 3;
     if (P(300)) s->align = 1ull << 21;
     s->addr = P(12) ? ((R() % 0x40) * 0x40) : 0;
-    // at the 1 GB bound, always across it: an accepted image there is a gigabyte, here and in the model, per input
-    if (P(300)) { s->addr = (1ull << 30) - (R() % 0x100); s->size = 0x100 + R() % 0x100; }
+    // at the block bound, always across it: an accepted image there is 256 MiB, here and in the model, per input
+    if (P(300)) { s->addr = BOUND - (R() % 0x100); s->size = 0x100 + R() % 0x100; }
     ns++;
   }
   int st = ns++, sst = ns++;

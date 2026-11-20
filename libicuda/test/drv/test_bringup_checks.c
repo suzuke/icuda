@@ -56,10 +56,13 @@ static int s_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
   memcpy(cfg + off, &v, size);
   return ICD_OK;
 }
+// H2, the memory manager's start fails: a video memory window smaller than one page, so the page-table root cannot be
+// zeroed through it (mmu.c zero_vram refuses, without a transport latch: no write is made)
+static int tiny_bar1;
 static int s_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   (void)d;
   if (base) *base = 0;
-  if (size) *size = bar == 0 ? BAR0 : bar == 1 ? BAR1 : 0;
+  if (size) *size = bar == 0 ? BAR0 : bar == 1 ? (tiny_bar1 ? 0x800 : BAR1) : 0;
   return ICD_OK;
 }
 static void *vram;
@@ -114,6 +117,29 @@ static void open_fails_after_master(void) {
   CHECK(rc, "the open of a chip reading zero succeeded");
   CHECK(strstr(tinynv_last_error(), "reads zero") != NULL, "the cause was lost: %s", tinynv_last_error());
   CHECK(lost(why, sizeof why), "the session is not latched after the open failed with bus mastering on");
+  CHECK(strstr(why, "bus mastering") != NULL, "the latch does not name bus mastering: %s", why);
+  uint32_t cmd = 0;
+  memcpy(&cmd, cfg + 4, 2);
+  CHECK(cmd & 0x4, "bus mastering was not on (%#x): the case did not reach the point it tests", cmd);
+  CHECK(!cmd_clears_master, "the driver wrote the command register to clear bus mastering itself");
+  int before = cfg_writes;
+  CHECK(tinynv_gpu_open(&g, &pci), "a second open on the ended session succeeded");
+  CHECK(cfg_writes == before, "a second open on the ended session wrote config space (%d writes)", cfg_writes - before);
+}
+// The third step of the open, the memory manager, fails after bus mastering went on (its first allocation, the page
+// table root, cannot be zeroed through a 2 KB window). Module D's gpu.c returned without ending the session
+// (audit C-H2, wired after the merge): the card was left mastering with nobody to put it down.
+static void open_fails_in_mm_init(void) {
+  tiny_bar1 = 1;
+  tinynv_gpu_t g;
+  int rc = tinynv_gpu_open(&g, &pci);
+  char why[512] = "";
+  CHECK(rc, "the open succeeded with a 2 KB video memory window");
+  CHECK(g.dev.vram_size != 0, "the open failed before the memory manager (%s): the case did not reach the point it tests",
+        tinynv_last_error());
+  CHECK(!g.mm.boot.alloc && !g.mm.pa.alloc && !g.mm.va, "the failed memory manager kept its allocators");
+  CHECK(lost(why, sizeof why), "the session is not latched after the memory manager failed with bus mastering on (%s)",
+        tinynv_last_error());
   CHECK(strstr(why, "bus mastering") != NULL, "the latch does not name bus mastering: %s", why);
   uint32_t cmd = 0;
   memcpy(&cmd, cfg + 4, 2);
@@ -200,7 +226,7 @@ static void reset_cold_cmd_ffff(void) {
 
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     {"open_control", open_control}, {"open_fails_after_master", open_fails_after_master},
-    {"open_fails_before_master", open_fails_before_master},
+    {"open_fails_before_master", open_fails_before_master}, {"open_fails_in_mm_init", open_fails_in_mm_init},
     {"vram_ok", vram_ok}, {"vram_all_ones", vram_all_ones}, {"vram_small", vram_small}, {"vram_refused", vram_refused},
     {"wait_reg_refused", wait_reg_refused}, {"reset_cold_control", reset_cold_control},
     {"reset_cold_scratch_refused", reset_cold_scratch_refused}, {"reset_cold_wpr2_all_ones", reset_cold_wpr2_all_ones},

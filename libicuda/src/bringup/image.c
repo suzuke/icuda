@@ -32,11 +32,13 @@
 #define SHT_NOBITS 8
 #define CUDA_SECTION_ALIGN 128 // what the oracle loads cubins with, and a section may ask for more
 // Bounds on what a section table may ask for (audit C-H3). Every address, offset, size, alignment and relocation offset
-// below comes from the file, so each is checked before it is added or used: a block of at most 1 GB (a bound on what
-// one module may ask the host to allocate, far above any image this driver has loaded), an alignment that is zero or a
-// power of two of at most 1 MB, a section's bytes inside the file, a relocation's 8 bytes inside the block.
-// cubin.c (module D) parses the headers; this file does not rely on what it checks.
-#define IMAGE_MAX (1ull << 30)
+// below comes from the file, so each is checked before it is added or used: a block of at most the reader's
+// TINYNV_CUBIN_IMAGE_MAX (256 MiB; it was this file's own 1 GB before module D's reader defined one bound for both), an
+// alignment that is zero or a power of two of at most 1 MB, a section's bytes inside the file, a relocation's 8 bytes
+// inside the block. cubin.c (module D) parses the headers and promises most of this (cubin.h, the reader's contract);
+// this file reads section bytes only through the reader's accessor and still does not rely on what it checks:
+// test_image_bounds and fuzz_image hand it section tables no parser has seen.
+#define IMAGE_MAX TINYNV_CUBIN_IMAGE_MAX
 #define ALIGN_MAX (1ull << 20)
 
 // the CUDA relocation types that appear in a cubin, and what each one writes
@@ -54,14 +56,25 @@ static int in_file(const tinynv_cubin_t *c, const tinynv_section_t *s) {
   return c->img && s->off <= c->len && s->size <= c->len - s->off;
 }
 
+// A section's bytes, through the reader's accessor (module D, tinynv_cubin_bytes) and only when this file's own bound
+// holds as well: the accessor refuses a NOBITS section and an index out of range, and trusts the parse for the rest.
+// NULL when either refuses, or when they disagree about the size. `s` is one of c->sections.
+static const uint8_t *sec_bytes(const tinynv_cubin_t *c, const tinynv_section_t *s) {
+  if (!in_file(c, s)) return NULL;
+  uint64_t n = 0;
+  const uint8_t *p = tinynv_cubin_bytes(c, (int)(s - c->sections), &n);
+  return p && n == s->size ? p : NULL;
+}
+
 // The name of the symbol a relocation names, from the string table its symbol table points at.
 static const char *strtab_name(const tinynv_cubin_t *c, const tinynv_section_t *symtab, const uint8_t *sym) {
   if (c->nsections <= 0 || symtab->link >= (uint32_t)c->nsections) return NULL;
   const tinynv_section_t *str = &c->sections[symtab->link];
-  if (!in_file(c, str)) return NULL;
+  const uint8_t *tab = sec_bytes(c, str);
+  if (!tab) return NULL;
   uint32_t at = rd32(sym);
   if (at >= str->size) return NULL;
-  const char *n = (const char *)c->img + str->off + at;
+  const char *n = (const char *)tab + at;
   return memchr(n, 0, (size_t)(str->size - at)) ? n : NULL;   // must be terminated inside the table
 }
 
@@ -149,7 +162,11 @@ static int place(const tinynv_cubin_t *c, uint64_t *addr, int with_bytes, uint8_
     const tinynv_section_t *s = &c->sections[i];
     if (s->type != SHT_PROGBITS) continue;
     if (addr[i]) {   // inside the block: addr + size <= len, checked above
-      if (with_bytes && s->size) memcpy(bytes + addr[i], c->img + s->off, s->size);
+      if (with_bytes && s->size) {
+        const uint8_t *src = sec_bytes(c, s);
+        if (!src) { free(bytes); return tinynv_fail("cubin: section %s's bytes are not readable", s->sname); }
+        memcpy(bytes + addr[i], src, s->size);
+      }
       continue;
     }
     uint64_t align = s->align > CUDA_SECTION_ALIGN ? s->align : CUDA_SECTION_ALIGN;
@@ -161,7 +178,11 @@ static int place(const tinynv_cubin_t *c, uint64_t *addr, int with_bytes, uint8_
     }
     if (with_bytes && grow(&bytes, &len, &cap, len + pad + s->size)) { free(bytes); return -1; }
     len += pad;
-    if (with_bytes && s->size) memcpy(bytes + len, c->img + s->off, s->size);
+    if (with_bytes && s->size) {
+      const uint8_t *src = sec_bytes(c, s);
+      if (!src) { free(bytes); return tinynv_fail("cubin: section %s's bytes are not readable", s->sname); }
+      memcpy(bytes + len, src, s->size);
+    }
     addr[i] = len;      // and this is what the relocations and the descriptor will refer to
     len += s->size;
   }
@@ -350,18 +371,19 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
                 eh ? "the oracle skips .eh_frame (unwinding data)" : "its target is not part of the loaded image");
       continue;
     }
-    if (!in_file(c, s) || !in_file(c, symtab)) {
+    const uint8_t *rel_bytes = sec_bytes(c, s), *sym_bytes = sec_bytes(c, symtab);
+    if (!rel_bytes || !sym_bytes) {
       tinynv_fail("cubin: %s or its symbol table is not inside the %zu byte file", s->sname, c->len);
       goto fail;
     }
 
     for (uint64_t off = 0; off + ent <= s->size; off += ent) {
-      const uint8_t *r = c->img + s->off + off;
+      const uint8_t *r = rel_bytes + off;
       uint64_t r_offset = rd64(r), r_info = rd64(r + 8);
       int64_t addend = s->type == SHT_RELA ? (int64_t)rd64(r + 16) : 0;
       uint32_t sym = (uint32_t)(r_info >> 32), type = (uint32_t)r_info;
       if ((uint64_t)sym * 24 + 24 > symtab->size) { tinynv_fail("cubin: relocation names symbol %u, past the table", sym); goto fail; }
-      const uint8_t *sy = c->img + symtab->off + (uint64_t)sym * 24;
+      const uint8_t *sy = sym_bytes + (uint64_t)sym * 24;
       uint16_t shndx = (uint16_t)(sy[6] | (sy[7] << 8));
       uint64_t target = 0;
       int undefined = 0;
@@ -529,9 +551,10 @@ int tinynv_cubin_global(const tinynv_cubin_t *c, const char *name, uint64_t *ima
   for (int i = 0; i < c->nsections; i++) {
     const tinynv_section_t *symtab = &c->sections[i];
     if (symtab->type != SHT_SYMTAB) continue;
-    if (!in_file(c, symtab)) return tinynv_fail("cubin: symbol table %s is not inside the %zu byte file", symtab->sname, c->len);
+    const uint8_t *sym_bytes = sec_bytes(c, symtab);
+    if (!sym_bytes) return tinynv_fail("cubin: symbol table %s is not inside the %zu byte file", symtab->sname, c->len);
     for (uint64_t off = 0; off + 24 <= symtab->size; off += 24) {
-      const uint8_t *sy = c->img + symtab->off + off;
+      const uint8_t *sy = sym_bytes + off;
       const char *n = strtab_name(c, symtab, sy);
       if (!n || strcmp(n, name)) continue;
       unsigned type = sy[4] & 0xf;

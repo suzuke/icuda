@@ -217,7 +217,21 @@ uint64_t tinynv_mm_alloc_va(tinynv_mm_t *mm, uint64_t size, uint64_t align) {
   return va;
 }
 
+// audit H2 (with module D's open, gpu.c): a failed manager start gives back what it took, so the open that called it can
+// end without leaking the allocators, and says why. The video memory it touched is the card's, ended with the session.
+static int mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev);
 int tinynv_mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev) {
+  if (!mm_init(mm, dev)) return 0;
+  tinynv_tlsf_free_all(mm->boot.alloc);
+  tinynv_tlsf_free_all(mm->ptable.alloc);
+  tinynv_tlsf_free_all(mm->pa.alloc);
+  tinynv_tlsf_free_all(mm->va);
+  mm->boot.alloc = mm->ptable.alloc = mm->pa.alloc = NULL;
+  mm->va = NULL;
+  return -1;
+}
+
+static int mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev) {
   memset(mm, 0, sizeof(*mm));
   mm->dev = dev;
 
