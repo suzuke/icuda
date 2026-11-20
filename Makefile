@@ -44,7 +44,7 @@ DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost tes
              test_global test_thread_limit test_mm test_open_null test_xport_fail test_cubin_malformed \
              test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field
 # ---- module C: bring-up (docs/audit/C-bringup.md) ----
-DRV_TESTS += test_gspq test_image_bounds
+DRV_TESTS += test_gspq test_image_bounds test_parsers
 # ---- end module C ----
 drv-tests: $(addprefix $(B)/drv/,$(DRV_TESTS))
 # the check floors some tests compare against, grepped from the test itself at build time (as macuda's Makefile did)

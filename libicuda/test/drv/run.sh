@@ -98,6 +98,7 @@ run test_fwsec_signature pass
 run test_open_null pass
 run test_gspq pass
 run test_gspq pass -- seq
+run test_parsers xfail C-M5/M8/L2
 run test_image_bounds pass
 # the hash vectors always; the firmware half only with NVIDIA's images (ICUDA_FW_DIR), which are not in this tree
 if [ -n "${ICUDA_FW_DIR:-}" ] && [ -d "$ICUDA_FW_DIR" ]; then TINYNV_FW_DIR=$ICUDA_FW_DIR run test_fw pass
