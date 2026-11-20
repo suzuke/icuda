@@ -1,0 +1,263 @@
+// Written for module C (docs/audit/C-bringup.md H3, L13): the loadable-image layout and relocations, against a cubin
+// whose section headers lie.
+//
+// tinynv_cubin_image, tinynv_image_relocate and tinynv_cubin_global take every section's address, offset, size and
+// alignment, and every relocation's offset, from the file. Each case below is a section table that a parser could hand
+// over (cubin.c is module D's and is being rewritten; image.c must not depend on what it checks) and that the old code
+// turned into a write outside the image, a read outside the file, or a loop that never ends:
+//   - place: a declared address near 2^64, so address + size wraps and the copy lands before the block (audit probe);
+//   - grow: a declared address past 2^63, so the capacity doubling wraps to 0 and never ends (audit probe, a hang);
+//   - reloc: a relocation at 2^64 - 4, so at + 8 wraps and the bound check passes (audit probe);
+//   - a section whose bytes are not in the file, a relocation table and a string table likewise;
+//   - a relocation whose offset is past the image, refused when the image is built rather than when it is used;
+//   - a global whose value + size wraps; an alignment that is not a power of two.
+// Each case has its own alarm, so a hang is a failure of that case and not of the run. One control: a well-formed
+// two-section image with one relocation is built and relocated, and the relocated word is checked.
+#include "cubin.h"
+#include "tinynv_internal.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int fails, checks;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
+
+static const char *current;
+static void on_alarm(int sig) {
+  (void)sig;
+  char line[160];
+  int n = snprintf(line, sizeof line, "  FAIL: %s: still running after 5 s (a hang)\n", current);
+  if (n > 0) (void)!write(1, line, (size_t)n);
+  _exit(1);
+}
+static void begin(const char *name) { current = name; alarm(5); }
+static void end(void) { alarm(0); }
+
+#define PROGBITS 1
+#define SYMTAB 2
+#define STRTAB 3
+#define RELA 4
+#define NOBITS 8
+
+static uint8_t file[0x4000];
+
+static int image(tinynv_section_t *s, int n, const char *kernel, tinynv_image_t *im) {
+  tinynv_cubin_t c = {.img = file, .len = sizeof file, .nsections = n, .sections = s};
+  return tinynv_cubin_image(&c, kernel, 1, im);
+}
+
+// 0. control: .text.k at 0 (0x100 bytes), .nv.global.init appended, one R_CUDA_64 in .text.k pointing at the global
+static void control(void) {
+  begin("control");
+  memset(file, 0, sizeof file);
+  // symtab at 0x1000: symbol 0 null, symbol 1 an object in section 2 at value 8
+  uint8_t *sy = file + 0x1000 + 24;
+  sy[4] = 1; sy[6] = 2; sy[8] = 8;
+  // rela at 0x2000: r_offset 0x10, info (sym 1, type 2), addend 4
+  uint64_t rel[3] = {0x10, (1ull << 32) | 2, 4};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  tinynv_section_t s[5] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".nv.global.init", .type = PROGBITS, .off = 0x200, .size = 0x40},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48, .link = 0},
+    {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24, .link = 3},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 5, "k", &im);
+  CHECK(rc == 0, "control: built: %s", rc ? tinynv_last_error() : "");
+  if (!rc) {
+    CHECK(im.len == 0x140 && im.text_off == 0, "control: .text.k at 0 and the global appended at 0x100 (length %zu)", im.len);
+    CHECK(im.nrelocs == 1, "control: one relocation (%d)", im.nrelocs);
+    rc = tinynv_image_relocate(&im, 0x100000);
+    uint64_t v = 0;
+    if (!rc) memcpy(&v, im.bytes + im.text_off + 0x10, 8);
+    CHECK(rc == 0 && im.nrelocs == 1 && v == 0x100000 + im.relocs[0].target + 4, "control: relocated word %#llx: %s",
+          (unsigned long long)v, rc ? tinynv_last_error() : "");
+    tinynv_image_free(&im);
+  }
+  end();
+}
+
+// 1. the audit's probe: a declared address near 2^64
+static void place_wrap(void) {
+  begin("place_wrap");
+  tinynv_section_t s[2] = {{.sname = ".text.k", .type = PROGBITS, .addr = 0, .off = 0, .size = 0x100},
+                           {.sname = ".nv.global.init", .type = PROGBITS, .addr = 0xfffffffffffff000ull, .off = 0, .size = 0x2000}};
+  tinynv_image_t im;
+  int rc = image(s, 2, "k", &im);
+  CHECK(rc != 0, "place_wrap: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 2. the audit's probe: a declared address past 2^63 (the capacity doubling wrapped to 0 and spun)
+static void grow_hang(void) {
+  begin("grow_hang");
+  tinynv_section_t s[1] = {{.sname = ".text.k", .type = PROGBITS, .addr = 0x8000000000000000ull, .off = 0, .size = 0x10}};
+  tinynv_image_t im;
+  int rc = image(s, 1, "k", &im);
+  CHECK(rc != 0, "grow_hang: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 3. the audit's probe: a relocation at 2^64 - 4
+static void reloc_wrap(void) {
+  begin("reloc_wrap");
+  tinynv_image_t im;
+  memset(&im, 0, sizeof im);
+  im.bytes = calloc(1, 64);
+  im.len = 64;
+  tinynv_reloc_t r = {.at = 0xfffffffffffffffcull, .target = 0, .type = 2, .addend = 0};
+  im.relocs = &r;
+  im.nrelocs = 1;
+  int rc = tinynv_image_relocate(&im, 0x1000);
+  CHECK(rc != 0, "reloc_wrap: refused");
+  free(im.bytes);
+  end();
+}
+
+// 4. a code section whose bytes are past the end of the file
+static void section_outside_file(void) {
+  begin("section_outside_file");
+  tinynv_section_t s[1] = {{.sname = ".text.k", .type = PROGBITS, .off = sizeof file - 0x10, .size = 0x1000}};
+  tinynv_image_t im;
+  int rc = image(s, 1, "k", &im);
+  CHECK(rc != 0, "section_outside_file: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 5. a relocation table whose offset is past the file (the old loop trusted s->off + s->size)
+static void rela_outside_file(void) {
+  begin("rela_outside_file");
+  memset(file, 0, sizeof file);
+  tinynv_section_t s[4] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+    {.sname = ".rela.text.k", .type = RELA, .off = 0x100000, .size = 24, .link = 2},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 4, "k", &im);
+  CHECK(rc != 0, "rela_outside_file: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 6. a symbol table past the file
+static void symtab_outside_file(void) {
+  begin("symtab_outside_file");
+  memset(file, 0, sizeof file);
+  uint64_t rel[3] = {0x10, (1ull << 32) | 2, 0};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  tinynv_section_t s[4] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x100000, .size = 48},
+    {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24, .link = 2},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 4, "k", &im);
+  CHECK(rc != 0, "symtab_outside_file: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 7. a relocation whose offset is past the image: refused when the image is built, not later
+static void reloc_past_image(void) {
+  begin("reloc_past_image");
+  memset(file, 0, sizeof file);
+  uint8_t *sy = file + 0x1000 + 24;
+  sy[4] = 1; sy[6] = 1;
+  uint64_t rel[3] = {0xfffffffffffffff0ull, (1ull << 32) | 2, 0};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  tinynv_section_t s[4] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+    {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24, .link = 2},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 4, "k", &im);
+  CHECK(rc != 0, "reloc_past_image: refused at build");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 8. a string table past the file, reached through an undefined symbol's name
+static void strtab_outside_file(void) {
+  begin("strtab_outside_file");
+  memset(file, 0, sizeof file);
+  uint8_t *sy = file + 0x1000 + 24;   // symbol 1: undefined (shndx 0), name at 1
+  sy[0] = 1;
+  uint64_t rel[3] = {0x10, (1ull << 32) | 2, 0};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  tinynv_section_t s[5] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48, .link = 4},
+    {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24, .link = 2},
+    {.sname = ".strtab", .type = STRTAB, .off = 0x7ffffffffff00000ull, .size = 0x100000},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 5, "k", &im);
+  CHECK(rc != 0, "strtab_outside_file: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 9. a global whose value + size wraps past its section's size check
+static void global_wrap(void) {
+  begin("global_wrap");
+  memset(file, 0, sizeof file);
+  memcpy(file + 0x3000, "\0g\0", 3);
+  uint8_t *sy = file + 0x1000 + 24;
+  sy[0] = 1; sy[4] = 1; sy[6] = 1;
+  uint64_t value = 0x10, size = 0xfffffffffffffff8ull;
+  memcpy(sy + 8, &value, 8);
+  memcpy(sy + 16, &size, 8);
+  tinynv_section_t s[4] = {
+    {.sname = "", .type = 0},
+    {.sname = ".nv.global.init", .type = PROGBITS, .off = 0x100, .size = 0x40},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48, .link = 3},
+    {.sname = ".strtab", .type = STRTAB, .off = 0x3000, .size = 3},
+  };
+  tinynv_cubin_t c = {.img = file, .len = sizeof file, .nsections = 4, .sections = s};
+  uint64_t off = 0, sz = 0;
+  int rc = tinynv_cubin_global(&c, "g", &off, &sz);
+  CHECK(rc != 0, "global_wrap: refused (got offset %#llx size %#llx)", (unsigned long long)off, (unsigned long long)sz);
+  end();
+}
+
+// 10. an alignment that is not a power of two, and one so large the padding wraps
+static void bad_align(void) {
+  begin("bad_align");
+  tinynv_section_t s[2] = {{.sname = ".text.k", .type = PROGBITS, .off = 0, .size = 0x10},
+                           {.sname = ".nv.constant0.k", .type = PROGBITS, .off = 0, .size = 0x10, .align = 0x8000000000000001ull}};
+  tinynv_image_t im;
+  int rc = image(s, 2, "k", &im);
+  CHECK(rc != 0, "bad_align: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+int main(void) {
+  signal(SIGALRM, on_alarm);
+  control();
+  place_wrap();
+  grow_hang();
+  reloc_wrap();
+  section_outside_file();
+  rela_outside_file();
+  symtab_outside_file();
+  reloc_past_image();
+  strtab_outside_file();
+  global_wrap();
+  bad_align();
+  printf(fails ? "image bounds: %d of %d checks failed\n" : "image bounds: all %d checks passed\n", fails ? fails : checks, checks);
+  return fails ? 1 : 0;
+}
