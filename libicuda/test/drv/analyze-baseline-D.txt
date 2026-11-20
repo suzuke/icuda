@@ -1,7 +1,6 @@
 # Module D (execution): clang --analyze findings in macuda 4dfe821's own files, carried by the port unchanged and not
 # yet triaged (no audit ran the analyzer). ID|file|function|checker|message. Delete a line in the commit that fixes it.
-# macuda lines: cubin.c:171; exec.c:493, 2589, 2728, 3231; tlsf.c:34 (D-M1 names this shift).
-D-SA1|libicuda/src/exec/cubin.c|tinynv_cubin_parse|unix.cstring.NullArg|Null pointer passed as 1st argument to string comparison function
+# macuda lines: exec.c:493, 2589, 2728, 3231; tlsf.c:34 (D-M1 names this shift).
 D-SA2|libicuda/src/exec/exec.c|postmortem_desc|core.UndefinedBinaryOperatorResult|The left operand of '==' is a garbage value
 D-SA3|libicuda/src/exec/exec.c|rec_launch|core.CallAndMessage|3rd function call argument is an uninitialized value
 D-SA3|libicuda/src/exec/exec.c|tinynv_exec_run_inner|core.CallAndMessage|3rd function call argument is an uninitialized value

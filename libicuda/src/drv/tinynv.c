@@ -534,9 +534,13 @@ tinynv_status_t tinynv_device_props(tinynv_device_t d, tinynv_device_props_t *p)
 
 tinynv_status_t tinynv_module_load(tinynv_device_t d, const void *cubin, size_t len, tinynv_module_t *out) {
   if (!cubin || !len) return TINYNV_ERR_INVALID;
+  // module D: the cubin is the application's; the reader bounds everything in it (libicuda/docs/cubin.md), and it
+  // reads this private copy, so the application cannot change the bytes under it after the check
   tinynv_module_t m = calloc(1, sizeof(*m));
+  if (!m) return tinynv_fail("out of memory for a module"), TINYNV_ERR_INVALID;
   m->dev = d;
   m->image = malloc(len);
+  if (!m->image) { free(m); return tinynv_fail("out of memory for a %zu-byte module", len), TINYNV_ERR_INVALID; }
   memcpy(m->image, cubin, m->len = len);
   if (tinynv_cubin_parse(m->image, m->len, &m->cubin)) {
     free(m->image);
@@ -601,7 +605,7 @@ tinynv_status_t tinynv_get_global(tinynv_module_t m, const char *name, tinynv_de
     }
     uint64_t base = m->loaded.mem.va, len = m->loaded.layout.len;
     pthread_mutex_unlock(&g_lock);
-    if (off + sz > len)
+    if (off > len || sz > len - off)   // D-M7: never off + sz, which wraps
       return tinynv_fail("global '%s' at %llu+%llu falls outside the %llu byte image", name, (unsigned long long)off,
                          (unsigned long long)sz, (unsigned long long)len), TINYNV_ERR_DRIVER;
     *addr = base + off;
@@ -615,7 +619,7 @@ tinynv_status_t tinynv_get_global(tinynv_module_t m, const char *name, tinynv_de
     im.bytes = NULL;
     tinynv_image_free(&im);
   }
-  if (off + sz > m->host_len)
+  if (off > m->host_len || sz > m->host_len - off)   // D-M7
     return tinynv_fail("global '%s' at %llu+%llu falls outside the %zu byte image", name, (unsigned long long)off,
                        (unsigned long long)sz, m->host_len), TINYNV_ERR_DRIVER;
   *addr = (tinynv_devptr_t)(uintptr_t)(m->host_image + off);
@@ -628,6 +632,7 @@ tinynv_status_t tinynv_get_kernel(tinynv_module_t m, const char *name, tinynv_ke
   const tinynv_kernel_desc_t *d = tinynv_cubin_kernel(&m->cubin, name);
   if (!d) return TINYNV_ERR_INVALID;
   tinynv_kernel_t k = calloc(1, sizeof(*k));
+  if (!k) return tinynv_fail("out of memory for a kernel handle"), TINYNV_ERR_INVALID;
   k->mod = m;
   k->desc = d;
   *out = k;

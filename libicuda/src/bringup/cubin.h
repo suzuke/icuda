@@ -94,8 +94,28 @@ int tinynv_image_relocate(tinynv_image_t *im, uint64_t image_va);
 int tinynv_cubin_global(const tinynv_cubin_t *c, const char *name, uint64_t *image_off, uint64_t *size);
 void tinynv_image_free(tinynv_image_t *im);
 
+// THE READER'S CONTRACT (module D, libicuda/docs/cubin.md). The bytes are the application's and nothing in them is
+// trusted; what tinynv_cubin_parse returns 0 for satisfies all of the following, so a consumer that relies on them
+// needs no overflow check of its own on these fields (it still checks what it derives from them):
+//   - len <= TINYNV_CUBIN_IMAGE_MAX, and 1 <= nsections < 0xff00 (no extended numbering; no index is also a SHN_*)
+//   - every section that is not NOBITS lies inside the file: off <= len && size <= len - off. NOBITS bytes are never
+//     in the file, and nothing may read img + off for one (tinynv_cubin_bytes returns NULL for it)
+//   - for every section, addr + size, size + max(align, 128) and their totals do not wrap, and
+//     max(addr + size) + sum(size + max(align, 128)) <= TINYNV_CUBIN_IMAGE_MAX: any layout that places each section at
+//     its declared address or appends it at an alignment of at most max(align, 128) fits in that many bytes
+//   - sname is never NULL and is NUL-terminated inside the section-name table ("" when the name is not)
+//   - a SYMTAB's link names an in-file section; an STT_OBJECT symbol defined in section i (0 < i < nsections) has
+//     value <= size(i) && sz <= size(i) - value
+//   - a REL/RELA section's entries have r_offset <= size(t) - 8, for t its sh_info target (when 0 < info < nsections)
+//     and for t the first section named after its ".rel"/".rela" prefix; a symbol index is inside the linked SYMTAB
+//   - kernels: unique names, text PROGBITS; .nv.constant0.<k> PROGBITS; every parameter offset + size <= param_size;
+//     param_base + param_size <= const0_size (no parameters at all without a constant bank 0)
+// `img` is borrowed, not copied: it must outlive the cubin (and every image laid out from it).
+#define TINYNV_CUBIN_IMAGE_MAX (256ull << 20)
 int tinynv_cubin_parse(const void *data, size_t len, tinynv_cubin_t *out);
 void tinynv_cubin_free(tinynv_cubin_t *c);
+// Section i's bytes in the file and their length, or NULL for an index out of range or a NOBITS section. (module D)
+const uint8_t *tinynv_cubin_bytes(const tinynv_cubin_t *c, int i, uint64_t *size);
 const tinynv_kernel_desc_t *tinynv_cubin_kernel(const tinynv_cubin_t *c, const char *name);
 // The most threads one block of this kernel can have: its __launch_bounds__ if it declares one, capped by what its
 // registers allow (NVIDIA's own rule, cubin.c). 0 means no block size fits at all.
