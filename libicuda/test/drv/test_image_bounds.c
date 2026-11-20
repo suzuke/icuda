@@ -291,6 +291,84 @@ static void reloc_target_not_loaded(void) {
   end();
 }
 
+// 13. A RELOCATION SECTION CALLED JUST ".rela" (module D's verifier, on vecadd.sm90.cubin: `.rela.debug_frame` renamed,
+// r_offset 2^64 - 8, R_CUDA_64). Its target name is "", which is the null section's name, so the target was section 0.
+// The base image.c then wrote 8 bytes before the block. A target is never section 0, whatever its header says (here
+// it claims to be PROGBITS, so it is placed), and a relocation writes only inside the section it names.
+static void reloc_null_target(void) {
+  begin("reloc_null_target");
+  memset(file, 0, sizeof file);
+  for (int i = 0; i < 0x100; i++) file[0x100 + i] = (uint8_t)i;
+  uint8_t *sy = file + 0x1000 + 24;
+  sy[4] = 1; sy[6] = 1;
+  uint64_t rel[6] = {0x20, (1ull << 32) | 2, 0, 0xfffffffffffffff8ull, (1ull << 32) | 2, 0};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  for (int kind = 0; kind < 2; kind++) {   // kind 0: inside the block, past section 0; kind 1: D's r_offset
+    tinynv_section_t s[4] = {
+      {.sname = "", .type = PROGBITS, .off = 0x400, .size = 0x10},
+      {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+      {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+      {.sname = ".rela", .type = RELA, .off = 0x2000 + 24 * kind, .size = 24, .link = 2},
+    };
+    tinynv_image_t im;
+    int rc = image(s, 4, "k", &im);
+    if (rc) { CHECK(1, "refused"); continue; }   // refusing is also safe
+    CHECK(im.nrelocs == 0, "reloc_null_target %d: no relocation kept against section 0 (%d, at %#llx)", kind,
+          im.nrelocs, im.nrelocs ? (unsigned long long)im.relocs[0].at : 0ull);
+    size_t t = im.text_off;
+    rc = tinynv_image_relocate(&im, 0x100000);
+    CHECK(!rc && t + 0x100 <= im.len && !memcmp(im.bytes + t, file + 0x100, 0x100),
+          "reloc_null_target %d: .text.k unchanged", kind);
+    tinynv_image_free(&im);
+  }
+  end();
+}
+
+// 14. A RELOCATION WRITES INSIDE ITS OWN SECTION, not merely inside the block: one at the end of .text.k (r_offset
+// 0x100 of a 0x100 byte section) landed on the first bytes of the next section, .nv.global.init.
+static void reloc_past_its_section(void) {
+  begin("reloc_past_its_section");
+  memset(file, 0, sizeof file);
+  uint8_t *sy = file + 0x1000 + 24;
+  sy[4] = 1; sy[6] = 2;
+  uint64_t rel[3] = {0x100, (1ull << 32) | 2, 0};
+  memcpy(file + 0x2000, rel, sizeof rel);
+  tinynv_section_t s[5] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".nv.global.init", .type = PROGBITS, .off = 0x200, .size = 0x40},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+    {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24, .link = 3},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 5, "k", &im);
+  CHECK(rc != 0, "reloc_past_its_section: refused (at %#llx in a %zu byte image)",
+        rc ? 0ull : (unsigned long long)(im.nrelocs ? im.relocs[0].at : 0), rc ? (size_t)0 : im.len);
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 15. AN EMPTY FIRST PROGBITS SECTION (module D's verifier): the block is still NULL when it is placed, and the base
+// image.c formed NULL + 0 for its copy, which UBSan reports (pointer-overflow). Seen only in the sanitizer build.
+static void empty_first_progbits(void) {
+  begin("empty_first_progbits");
+  memset(file, 0, sizeof file);
+  tinynv_section_t s[3] = {
+    {.sname = "", .type = 0},
+    {.sname = ".nv.constant0.k", .type = PROGBITS, .off = 0x100, .size = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x80},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 3, "k", &im);
+  CHECK(rc == 0 && im.len == 0x80, "empty_first_progbits: built (%s)", rc ? tinynv_last_error() : "");
+  if (!rc) tinynv_image_free(&im);
+  tinynv_section_t only[2] = {{.sname = "", .type = 0}, {.sname = ".text.k", .type = PROGBITS, .off = 0x100}};
+  rc = image(only, 2, "k", &im);
+  CHECK(rc == 0 && im.len == 0, "empty_first_progbits: an empty kernel alone (%s)", rc ? tinynv_last_error() : "");
+  if (!rc) { CHECK(tinynv_image_relocate(&im, 0x100000) == 0, "empty_first_progbits: relocated"); tinynv_image_free(&im); }
+  end();
+}
+
 // 11. REPEATED REFUSED LOADS DO NOT GROW THE HEAP (audit L13; module D's fuzz_cubin found it as a leak of up to the
 // 256 MiB layout bound per cuModuleLoadData). Every refusal in the relocation loop used to return with the laid-out
 // block, the section addresses and the relocations collected so far still allocated, and neither caller can free the
@@ -356,6 +434,8 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
   {"symtab_outside_file", symtab_outside_file}, {"reloc_past_image", reloc_past_image},
   {"strtab_outside_file", strtab_outside_file}, {"global_wrap", global_wrap}, {"bad_align", bad_align},
   {"refused_load_leak", refused_load_leak}, {"reloc_target_not_loaded", reloc_target_not_loaded},
+  {"reloc_null_target", reloc_null_target}, {"reloc_past_its_section", reloc_past_its_section},
+  {"empty_first_progbits", empty_first_progbits},
 };
 
 // with an argument, that case alone (so a case that crashes the unfixed code does not hide the ones after it)

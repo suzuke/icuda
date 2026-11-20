@@ -221,9 +221,12 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     if (s->type != SHT_RELA && s->type != SHT_REL) continue;
     uint64_t ent = s->type == SHT_RELA ? 24 : 16;
     const char *target = after_prefix(s->sname, s->type == SHT_RELA ? ".rela" : ".rel");
-    if (!target || !strcmp(target, ".eh_frame")) continue; // the oracle skips these: they relocate debug data, not code
+    if (!target || !*target || !strcmp(target, ".eh_frame")) continue; // the oracle skips these: debug data, not code
+    // NEVER SECTION 0. A relocation section called just ".rela" names "", which is the null section's name; the base
+    // image.c took section 0 as the target and wrote 8 bytes before the block (module D's verifier, vecadd.sm90.cubin;
+    // test_image_bounds reloc_null_target). The search starts at 1, and an empty name is skipped above.
     int t = -1;
-    for (int j = 0; j < c->nsections; j++) if (!strcmp(c->sections[j].sname, target)) { t = j; break; }
+    for (int j = 1; j < c->nsections; j++) if (!strcmp(c->sections[j].sname, target)) { t = j; break; }
     if (t < 0) continue;
     // Only PROGBITS and NOBITS sections are placed in the block. Any other keeps its declared address, 0 in a cubin, so
     // relocating it patched the first bytes of the image - another section's. Nothing of it is uploaded: skip it, as the
@@ -288,12 +291,16 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
         undefined = 1;
       }
 
-      // where it writes: eight bytes inside the block (both kinds write within the record's eight), checked here so a
-      // relocation that would land outside is refused with the image rather than when it is applied
-      uint64_t at = addr[t] + r_offset;
-      if (r_offset > IMAGE_MAX || addr[t] > IMAGE_MAX || at > len || len - at < 8) {
-        tinynv_fail("cubin: a relocation in %s writes at %#llx + %#llx, outside the %zu byte image", s->sname,
-                    (unsigned long long)addr[t], (unsigned long long)r_offset, len);
+      // where it writes: eight bytes (both kinds write within the record's eight) inside THE TARGET SECTION as placed,
+      // not merely inside the block, so a relocation cannot patch a neighbouring section (test_image_bounds
+      // reloc_past_its_section). Module D's reader promises the same (r_offset <= size(t) - 8); this does not rely on it.
+      // Checked here so a bad one is refused with the image rather than when it is applied; and the block bound again.
+      uint64_t tsize = c->sections[t].size, at = addr[t] + r_offset;
+      if (r_offset > tsize || tsize - r_offset < 8 || addr[t] > len || tsize > len - addr[t] || at > len ||
+          len - at < 8) {
+        tinynv_fail("cubin: a relocation in %s writes at %#llx + %#llx, outside its %llu byte section in the %zu byte "
+                    "image", s->sname, (unsigned long long)addr[t], (unsigned long long)r_offset,
+                    (unsigned long long)tsize, len);
         goto fail;
       }
       if (out->nrelocs == cap_rel) {
