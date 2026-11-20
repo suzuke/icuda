@@ -41,3 +41,23 @@ First model on iCuda, **prepared offline on feat/first-model, not yet run on the
 **llama-bench vs macuda, 2026-11-20** (docs/bench-results.md): round 1, quiet machine, tg128: macuda direct 298.7 ± 0.8 t/s, iCuda through icudad 198.2 ± 32.6, macuda's binary through icudad 170.5 ± 35.1; pp256 16291 / 10991 / 9473. The driver is on par; the gap first read as icudad's cost is, on analysis, most likely load (see the correction in docs/bench-results.md); **settled 2026-11-21 on a quiet machine: iCuda through icudad tg128 301.2 t/s vs macuda direct 302.9 (-0.6%), pp256 -1.0%** (docs/bench-results.md). Round 2 is void (load 3 → 36). Performance work moves up: count sync round trips per token, then the event loop and host-memory fence reads.
 
 **A 7B model on the card, 2026-11-21, owner present** (icuda-rmalloc worktree, logs/card-fault-20261121-130703-model; build `icuda c06fba84c8c0`): Qwen2.5-7B-Instruct Q4_K_M (4.7 GB; in place of Llama 8B, which is not on this machine) through icudad, `--run-model` with KC_MODEL. PASS: 29/29 layers offloaded, 4168 MiB of weights in VRAM, model load 1.99 s, 32 tokens decoded, text identical to the CPU reference; eval 15.21 ms per token (65.7 t/s); client exit 0; icudad's clear verified, independent read 0x0003, DART fault lines 0, server pid unchanged. Not yet: a speed comparison with macuda on this model.
+
+Phase 1, ownership, first part (branch feat/ownership, 2026-11-20): done on mocks, not yet run on the card.
+- **icuda-bmclear** (icudad/bmclear.c) is the one-shot clear on common/tg_conn. It reads PCI_COMMAND, writes it without bit 2 unconditionally, and reads it back. Every step has a deadline. It never starts TinyGPU.app or signals anything, and refuses the real socket without ICUDA_BMCLEAR_REAL_OK=1. Distinct exit codes: 0 off; 3 no connection; 4 queued and never served; 7 still on; others in its header. Busy server: it retries a refused connect until its deadline. Once connected it stays queued and does not reconnect. A connection that is never served exits 4, and its slot stays held until the server reaches it.
+- **icuda-supervise** (icudad/supervise.c) is the job launchd keeps. It starts icudad and adds --upstream itself. It runs the clear the moment icudad is gone by anything but exit 0, and once before icudad starts. It passes stops on. After a 100 s stop grace it SIGKILLs a WEDGED icudad and clears.
+- **launchd/**: a per-user LaunchAgent template (Aqua session: the server's socket is in the user's DARWIN_USER_TEMP_DIR) and an installer. The installer refuses without its long flag and never runs launchctl. ExitTimeOut 150 > grace 100 + the clear's 34.5 s bound; test-install checks that on the written plist.
+- **icudad**:
+  - a stop cuts a WEDGED attempt short (tg_conn_set_cut, additive);
+  - each wake pipe has one reader (the lost wake-up note: real but about a microsecond wide, so it was not reproduced; fixed by construction, and the reply side's wait now ends on the request side's end, test reply_side_end);
+  - the recycle connects the next session before closing the old one. It postpones when the queue slot is taken and forces past ICUDAD_RECYCLE_DEFER_MAX. Every new session is confirmed by a clear before any client (--confirm-start for the first). Clients of an unserved session are refused at once. A stop there exits 3.
+- **Tests**:
+  - test-bmclear (33 checks);
+  - test-install (26);
+  - test-own-crash (42: SIGKILL, SIGSEGV and SIGABRT of icudad with bus mastering on; the clear runs within 0 ms and the mock ends 0x0002);
+  - owntest's 8 new cases, RED on c9bf8b1 (make test-red-own);
+  - test-card-mock stage 3 rehearsal (cases 21-25).
+- **Still open within the current protocol** (needs an unmap in the protocol, or a server or dext that serves icudad only):
+  - a forced recycle while another process is queued;
+  - any process served while icudad is not running (between a crash and the clear, or at a server restart);
+  - a dead connection holding the slot.
+- **Card**: stage 3 (`--kill-icudad`, docs/card-fault-test.zh-TW.md) is the owner's decision. It triggers the dext bug on purpose, so DART faults are expected between icudad's death and the clear. Not run yet. Also not done: spawning and supervising the TinyGPU server itself (row 1's other half).

@@ -134,3 +134,56 @@ exit 0 代表 bus master 已關閉。接著跑 preflight，再看 `icudad.log` �
 卡會停在「韌體還在跑、bus master 關閉」的狀態。照 macuda 平常的流程讓卡回到冷狀態：`sh tools/nv_quiesce.sh`
 （需要 `env.sh` 的 tinygrad-stable），或者等下一次 macuda 開卡時它自己 reset。接著跑 `sh tools/nv_shim_step.sh A opverify`，
 確認卡還能正常工作。這些是另外的步驟，由 main session 和 owner 決定。
+
+## 第三階段：殺掉 icudad 本身（phase 1，`feat/ownership`）
+
+**前提：第二階段已經 PASS，而且由 owner 決定要跑。** 這一階段會故意觸發 dext 的 bug。icudad 被 SIGKILL 時，它和伺服器的
+session 會在 bus master 還開著的情況下結束，dext 的 `Stop_Impl` 會在卡還在 DMA 時拆掉映射。macuda 量過的狀況是
+52 ms 內開始出現 DART 錯誤，約 32 秒內 panic。這一階段要驗證的是：icudad 的上層 `icuda-supervise` 會在 icudad
+一死就跑一次性清除（`icuda-bmclear`），趕在 panic 之前把 bus master 關掉並讀回確認。
+
+**和前兩階段不同的地方：**
+
+- icudad 由 `icuda-supervise` 啟動，參數和 `launchd/icudad.plist.in` 裡的一樣：`--card --confirm-start`，
+  `--upstream` 由 supervisor 自己加上。supervisor 啟動 icudad 之前會先清一次（clear first），這次清除必須讀回 bus master 關閉，否則腳本停下。
+- 用戶端和第二階段一樣，macuda 的三道保險只對用戶端關閉。送 kill 前的檢查也一樣，另外確認 supervisor 還活著、
+  icudad 是它的子程序。**SIGKILL 送給 icudad，不是送給用戶端。**
+- kill 之後不送 SIGTERM，因為 icudad 已經不在。用戶端失去伺服器後會自己結束；15 秒後還沒結束的話，腳本會 SIGKILL 它。
+  它唯一的 socket 接的是 icudad，所以這樣做是安全的。
+- 多一個環境變數 `ICUDA_BMCLEAR_REAL_OK=1`：同意 supervisor 的一次性清除連到真伺服器。只交給 supervisor，
+  用戶端、preflight 和 robench 都拿不到。
+
+```sh
+make
+test/card/kill-client.sh --dry-run --kill-icudad      # 第三階段的計畫，什麼都不會執行
+ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ICUDA_BMCLEAR_REAL_OK=1 test/card/kill-client.sh --owner-present --kill-icudad
+```
+
+啟動方式、run.pid、DONE、watch 指令都和前兩階段相同。資料夾名稱是 `logs/card-fault-<時間>-killicudad/`。
+**如果機器上裝了 icudad 的 LaunchAgent，先不要跑**：preflight 那一步看到 `icuda-supervise` 或 `icuda-bmclear` 在執行就會拒絕。
+
+**過程中看什麼：** icudad 死掉到清除完成之間，kernel 出現 DART 錯誤行是**預期的**。mock 排練中，清除在 icudad 死後
+0 ms 就開始，整個清除不到 10 ms。真卡上要等伺服器先結束 icudad 的 session，才會開始服務清除，這段時間還沒量過，
+就是這次要量的數字。畫面凍結的處理方式和前面一樣。
+
+**怎麼讀結果：**
+
+- **PASS（exit 0）**：icudad 死於 SIGKILL；supervisor 以 1 退出，log 有 `one-shot clear exited 0 ... bus master read back OFF`；
+  清除第一次讀到的 PCI_COMMAND 有 bit 2（`bus master on at the clear's first read: yes`）；直接讀卡 bit 2 已清；preflight OK；
+  TinyGPU 的 pid 沒變；**清除完成 1 秒之後**沒有任何 DART 錯誤行。腳本在清除後 1 秒記下 `kern-stream.log` 的行數，
+  並從同一時間點另外跑一次 `log show`（`kern-show-after.log`）。這個時間點之前的錯誤行只會列出數字，不算失敗。
+  結果區塊的 `the supervisor's clear: started N ms after the death` 和清除本身花的時間，就是這次要帶回來的數字。
+- **INCONCLUSIVE（exit 2）：重跑。** 用戶端在 kill 前自己結束（腳本會對 supervisor 送 SIGTERM 正常收掉）、icudad 不是死於
+  SIGKILL，或清除讀到的 bus master 是關的（沒有測到正在 DMA 的卡）。
+- **FAIL（exit 1）**：括號裡寫原因。如果看到 `!!!!! the supervisor's clear did NOT verify bus master off`，**立刻**跑它印出的那一行：
+
+```sh
+ICUDA_BMCLEAR_REAL_OK=1 <iCuda>/build/icuda-bmclear --sock <TMPDIR>tinygpu.sock
+```
+
+`icuda-bmclear` 的 exit 0 代表 bus master 已關閉並讀回確認；7 代表讀回時 bit 2 還在；3 是連不上；4 是連上了但伺服器沒有服務它
+（伺服器一次只服務一個用戶端）。其餘代碼寫在 `icudad/bmclear.c` 開頭。之後跑 preflight，再依「出事時」那一節處理。
+
+**OPERATOR STEPS 出現在 kill 之前**（某項檢查沒過）：icudad 和 supervisor 都還在跑。**不要只殺 supervisor**，
+殺了之後就沒有人會清除。要收掉的話用 `kill -TERM <supervisor pid>`：supervisor 會把訊號轉給 icudad，icudad 清除後以 0 退出。
+如果 icudad 卡在 WEDGED，supervisor 會在 100 秒後 SIGKILL icudad，然後自己跑清除。

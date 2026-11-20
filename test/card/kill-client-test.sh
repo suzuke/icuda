@@ -19,6 +19,9 @@ cleanup() {
   # this run's own processes only: its mocks and decoys, and an icudad left WEDGED on purpose (case 3), by its socket
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
   pkill -KILL -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/" 2>/dev/null
+  # stage 3's pair, if a case left it (patterns anchored to this run's directory: nothing else can match)
+  pkill -KILL -f "icuda-supervise --bmclear .* --sock $D/" 2>/dev/null
+  pkill -KILL -f "icudad --card --confirm-start --listen /tmp/icuda-card\..* --upstream $D/" 2>/dev/null
   # the private icudad socket directories this run's scripts named (a stopped run leaves its own in place)
   sleep 0.2
   cat "$D"/*.out "$D"/*/logs/*/run.log 2>/dev/null | sed -n 's|.*icudad socket \(/tmp/icuda-card\.[A-Za-z0-9]\{6\}\)/icudad.sock.*|\1|p' | sort -u |
@@ -26,7 +29,7 @@ cleanup() {
 }
 trap cleanup EXIT
 echo "test-card-mock: working in $D"
-for x in mock_tg icudad robench card_fakeclient; do [ -x "$B/$x" ] || { echo "test-card-mock: $B/$x missing"; exit 1; }; done
+for x in mock_tg icudad robench card_fakeclient icuda-supervise icuda-bmclear; do [ -x "$B/$x" ] || { echo "test-card-mock: $B/$x missing"; exit 1; }; done
 
 # a preflight stand-in: records the TINYNV_/ICUDAD_ environment it was given, and says OK or ABORT per call
 # (PLAN: "ok", "abort", or "ok-then-abort")
@@ -674,6 +677,63 @@ check '[ $rc = 2 ] && has "$D/rbx.out" "separate runs; pick one" && [ "$(conns r
 env TMPDIR="$D/rbd/" bash "$SCRIPT" --dry-run --record-boot > "$D/rbd.out" 2>&1
 check 'has "$D/rbd.out" "client          $HERE/build/bootrec" && grep -q "ICUDA_RECORD=.*/card-fault-[0-9-]*-record/boot" "$D/rbd.out" && has "$D/rbd.out" "bootrec --check" && has "$D/rbd.out" "drv/test_dev"' \
   "--dry-run --record-boot: bootrec, ICUDA_RECORD in the run directory, the check and the replay"
+
+# ---- stage 3 (--kill-icudad): icudad under icuda-supervise, icudad itself SIGKILLed mid-writes
+sups() { pgrep -f "icuda-supervise --bmclear .* --sock $D/$1/tinygpu.sock" | wc -l | tr -d ' '; }
+icudads3() { pgrep -f "icudad --card --confirm-start --listen /tmp/icuda-card\..* --upstream $D/$1/tinygpu.sock" | wc -l | tr -d ' '; }
+line_of() { grep -n -- "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
+
+echo "21: stage 3: icudad SIGKILLed mid-writes with bus mastering on and DMA mapped: the supervisor's clear, PASS"
+start_mock s3
+run_script s3 ICUDA_BMCLEAR_REAL_OK=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad
+rc=$?
+L=$(logdir s3)
+check '[ $rc = 0 ] && has "$D/s3.out" "VERDICT: PASS (icudad died of SIGKILL mid-decode with bus mastering on; the supervisor.s one-shot clear read it back off"' "exit 0 and PASS (got $rc; $D/s3.out)"
+check 'case "$L" in *-killicudad) true ;; *) false ;; esac' "the run directory says stage 3 ($L)"
+check 'has "$D/s3.out" "SIGKILL sent to icudad (pid [0-9]*): kill exit 0" && has "$D/s3.out" "gates before the kill: all met"' "the gates held and the kill went to icudad, not the client"
+check 'has "$L/icudad.log" "icuda-supervise.*: one-shot clear exited 0 after .* ms: bus master read back OFF" && [ "$(line_of "$L/icudad.log" "one-shot clear exited 0")" -lt "$(line_of "$L/icudad.log" "icudad started, pid")" ]'   "the supervisor's clear first ran and verified before icudad started"
+check 'has "$L/icudad.log" "card: upstream .* allowed by --card and ICUDAD_REAL_CARD_OK=1" && has "$L/icudad.log" "upstream session 1 confirmed in"' "icudad --card --confirm-start under the supervisor"
+check 'has "$D/s3.out" "bus master on at the clear.s first read: yes (0x0006)" && has "$D/s3.out" "the supervisor:                          exit 1, verified: yes"'   "bus mastering was on when the supervisor's clear read it, and the supervisor exited 1 after verifying"
+check 'has "$L/icudad.log" "died of SIGKILL (signal 9)" && has "$L/icudad.log" "icuda-bmclear\[[0-9]*\]: exit 0: PCI_COMMAND read 0x0006"' "the supervisor saw the SIGKILL and its clear read 0x0006, wrote, read back"
+E=$(line_of "$D/s3.mock.log" "BUS MASTER ON"); W=$(awk -v n="${E:-0}" 'NR > n && /PCI_COMMAND=0x0002 after CFG_WRITE/ { print NR; exit }' "$D/s3.mock.log")
+check '[ -n "$E" ] && [ -n "$W" ] && [ "$(sed -n "s/.*mock: PCI_COMMAND=\(0x[0-9a-f]*\).*/\1/p" "$D/s3.mock.log" | tail -1)" = 0x0002 ]'   "on the mock: icudad's session ended with bus master on (the window stage 3 measures), then the clear's session cleared it; ends 0x0002"
+check 'has "$L/after-read.txt" "pci_command_before=0x0002" && has "$D/s3.out" "bit 2 clear: yes"' "the independent read shows bit 2 clear"
+check '[ "$(sups s3)" = 0 ] && [ "$(icudads3 s3)" = 0 ] && has "$L/DONE" "exit=0"' "no supervisor, no icudad left; DONE exit 0"
+check '! has "$L/icudad.log" "SIGTERM" && has "$D/s3.out" "client exit status"' "no SIGTERM anywhere; the client's end recorded"
+
+echo "22: stage 3 refusals: no ICUDA_BMCLEAR_REAL_OK, or --no-kill with --kill-icudad: nothing connects"
+start_mock s3ref
+run_script s3ref ICUDA_BMCLEAR_REAL_OK= -- --owner-present --kill-icudad; r1=$?
+check '[ $r1 = 1 ] && has "$D/s3ref.out" "refusing: stage 3 needs ICUDA_BMCLEAR_REAL_OK=1"' "no clear opt-in: refused (rc $r1)"
+run_script s3ref ICUDA_BMCLEAR_REAL_OK=1 -- --owner-present --kill-icudad --no-kill; r2=$?
+check '[ $r2 = 2 ] && has "$D/s3ref.out" "two different stages"' "--no-kill with --kill-icudad: usage (rc $r2)"
+check '[ "$(conns s3ref)" = 0 ]' "nothing connected to the server"
+
+echo "23: stage 3 on a card that keeps mastering after icudad's death (bmstuck): the supervisor's clear fails: FAIL"
+start_mock s3stuck MOCK_TG_FAULT=bmstuck
+run_script s3stuck ICUDA_BMCLEAR_REAL_OK=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad
+rc=$?
+L=$(logdir s3stuck)
+check '[ $rc = 1 ] && has "$D/s3stuck.out" "VERDICT: FAIL (the supervisor.s one-shot clear did not verify bus master off (supervisor exit 3)"' "exit 1, FAIL (got $rc)"
+check 'has "$D/s3stuck.out" "!!!!! the supervisor.s clear did NOT verify bus master off: run the one-shot clear now: ICUDA_BMCLEAR_REAL_OK=1 .*icuda-bmclear --sock"' "it says so, with the one-shot clear to run"
+check 'has "$L/icudad.log" "one-shot clear exited 7"' "the clear said bit 2 is still set"
+check '[ "$(sups s3stuck)" = 0 ] && [ "$(icudads3 s3stuck)" = 0 ]' "nothing left running"
+
+echo "24: stage 3 --dry-run, and the GPU-process pattern covers the supervisor and the clear"
+start_mock s3dry
+run_script s3dry -- --dry-run --kill-icudad; rc=$?
+check '[ $rc = 0 ] && has "$D/s3dry.out" "stage 3 (phase 1; only after stage 2 PASSed" && has "$D/s3dry.out" "icuda-supervise --bmclear .* --sock $D/s3dry/tinygpu.sock --grace-s 100 --clear-deadline-ms 20000 -- .*icudad --card --confirm-start --listen"'   "the plan shows stage 3's supervisor command (rc $rc)"
+check '[ "$(conns s3dry)" = 0 ] && [ "$(sups s3dry)" = 0 ]' "nothing ran"
+check 'grep "^GPU_PAT=" "$SCRIPT" | grep -q "icuda-supervise|icuda-bmclear"' "an installed supervisor or a running clear makes preflight refuse (GPU_PAT)"
+
+echo "25: stage 3 with the kernel log reader on (the stream split at the clear's mark, log show from it): PASS, 0 lines after"
+start_mock s3k
+run_script s3k ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+L=$(logdir s3k)
+check '[ $rc = 0 ] && has "$D/s3k.out" "VERDICT: PASS"' "PASS (got $rc)"
+check 'has "$D/s3k.out" "kernel DART fault lines: 0 before the mark .*, after it 0 in the stream, 0 in log show since 20" && [ -f "$L/kern-show-after.log" ]' "the split and the second reading ran: 0 and 0"
+check 'has "$D/s3k.out" "kernel DART fault lines:                 before the clear.s mark 0 (expected), after it 0"' "the result shows both counts"
+check 'has "$D/s3k.out" "icuda-bmclear\[[0-9]*\]: served: PCI_COMMAND read 0x0006"' "the supervisor's clear lines after icudad's start are shown"
 
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]

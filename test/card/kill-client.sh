@@ -18,7 +18,15 @@
 #   record boot  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --record-boot
 #            stage 1's run with iCuda's boot client (build/bootrec: a cold boot and the exit teardown, no model) as the
 #            client, recorded by libicuda (ICUDA_RECORD=<run dir>/boot) for the offline replay (docs/boot-trace.zh-TW.md)
-#   test/card/kill-client.sh --dry-run [--no-kill|--run-model|--run-bench [--macuda-client]|--record-boot]   the plan
+
+#   stage 3  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ICUDA_BMCLEAR_REAL_OK=1 test/card/kill-client.sh --owner-present --kill-icudad
+#            phase 1: icudad runs under icuda-supervise (as launchd/icudad.plist.in runs it) and icudad ITSELF is
+#            SIGKILLed mid-decode, the client's safety nets off as in stage 2. The supervisor's one-shot clear must run at
+#            once and read bus mastering back off. DART faults between icudad's death and that clear are EXPECTED (the
+#            dext bug this phase works around); the gate is that none comes after it, no panic, the server unchanged.
+#            Only after stage 2 PASSed, and only by the owner's decision (it triggers the dext bug on purpose).
+
+#   test/card/kill-client.sh --dry-run [--no-kill|--kill-icudad|--run-model|--run-bench [--macuda-client]|--record-boot]
 #
 # THE LAUNCH DETACHES. By default the script checks what it can, creates the run directory, starts itself again fully
 # detached (double fork, setsid, SIGHUP ignored, stdin /dev/null, all output appended to <run dir>/run.log), prints the
@@ -72,6 +80,15 @@
 #     and its replay (test_dev, offline) exiting 0 with 'all checks passed' and 0 divergences; a replay that diverges,
 #     fails a check or is cut by its alarm is a FAIL (the trace is kept: the fix is offline, and the same trace is
 #     replayed again with ICUDA_TRACE). Exit 0 PASS, 1 FAIL or stopped, 2 INCONCLUSIVE.
+#   STAGE 3 differs from step 2 on: 2 the supervisor (its clear first must exit 0, then icudad --card --confirm-start,
+#     whose pid it logs). 4 the gates of stage 2 plus: the supervisor alive and icudad its child; then SIGKILL to icudad,
+#     not the client. 5 the supervisor's clear: it must exit 1 ("read bus master back off"), its clear's first read is
+#     the bus master state at the kill. The client lost its server: it exits by itself, or is SIGKILLed after 15 s (its
+#     only socket was icudad's). The kernel stream's line count is taken 1 s after the clear. 6 no SIGTERM (nothing of
+#     icudad's is left); the direct read, preflight, the kernel's lines. 7 PASS needs: the supervisor's verified clear,
+#     no DART fault line in the stream after the clear's mark nor in log show from it, the read, preflight, the server's
+#     pid, no tinynv-bmclear; INCONCLUSIVE when the kill did not reach icudad or bus mastering was off at the clear.
+#     Fault lines before the mark are reported, not gated on.
 #
 # NEVER BLIND: on anything unexpected (icudad WEDGED, a step past its deadline, icudad still up after SIGTERM, a gate
 # before the kill not met, an interrupt) nothing is killed or closed: the operator steps are printed with the pids and
@@ -91,8 +108,8 @@
 set -u
 
 ARGS=("$@")
-usage() { sed -n '5,24p' "$0" | sed 's/^# *//' >&2; exit "${1:-2}"; }
-DRY=0 OWNER=0 FG=0 NOKILL=0 RUNMODEL=0 RUNBENCH=0 MCCLIENT=0 RECBOOT=0
+usage() { sed -n '5,32p' "$0" | sed 's/^# *//' >&2; exit "${1:-2}"; }
+DRY=0 OWNER=0 FG=0 NOKILL=0 RUNMODEL=0 RUNBENCH=0 MCCLIENT=0 RECBOOT=0 KICUDAD=0
 for a in "$@"; do
   case $a in
   --dry-run) DRY=1 ;;
@@ -103,6 +120,7 @@ for a in "$@"; do
   --run-bench) RUNBENCH=1 NOKILL=1 ;;
   --record-boot) RECBOOT=1 NOKILL=1 ;;
   --macuda-client) MCCLIENT=1 ;;
+  --kill-icudad) KICUDAD=1 ;;
   -h|--help) usage 0 ;;
   *) echo "kill-client: unknown argument $a" >&2; usage 2 ;;
   esac
@@ -116,6 +134,7 @@ CARDCHK=0; { [ "$RUNMODEL" = 1 ] || [ "$RUNBENCH" = 1 ] || [ "$RECBOOT" = 1 ]; }
 # carries no CUDA code, so only its build id is checked)
 ICLIENT=0; { [ "$RUNMODEL" = 1 ] || [ "$RECBOOT" = 1 ] || { [ "$RUNBENCH" = 1 ] && [ "$MCCLIENT" = 0 ]; }; } && ICLIENT=1
 
+[ "$NOKILL$KICUDAD" != 11 ] || { echo "kill-client: --no-kill and --kill-icudad are two different stages" >&2; usage 2; }
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SELF=$HERE/test/card/kill-client.sh
 DEF_B=$HERE/build
@@ -166,7 +185,7 @@ fi
 
 PREFLIGHT=${KC_PREFLIGHT:-$MACUDA/tools/preflight.sh}
 SERVER_PAT=${KC_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server $SOCK\$}
-GPU_PAT=${KC_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
+GPU_PAT=${KC_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|icuda-supervise|icuda-bmclear|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
 BMCLEAR_PAT='(^|/)tinynv-bmclear( |$)'
 TRIGGER_BYTES=${KC_TRIGGER_BYTES:-400}
 KILL_MIN=${KC_KILL_MIN_MS:-1000}
@@ -242,19 +261,21 @@ HELPER=
 for h in "$MACUDA"/cuda-shim/build/shim*/nv/tinynv-bmclear; do [ -x "$h" ] && { HELPER=$h; break; }; done
 HELPER=${HELPER:-$MACUDA/cuda-shim/build/shim-<arch>/nv/tinynv-bmclear}
 ONESHOT="$HELPER --sock $SOCK --no-start --timeout 8"
+# stage 3: the one-shot clear is phase 1's own (icudad/bmclear.c), the one the supervisor runs
+[ "$KICUDAD" = 1 ] && ONESHOT="ICUDA_BMCLEAR_REAL_OK=1 $B/icuda-bmclear --sock $SOCK"
 if [ "$RUNBENCH" = 1 ] && [ "$MCCLIENT" = 1 ]; then STAGE="bench, MACUDA'S BINARY through icudad (--run-bench --macuda-client: macuda's llama-bench-null, its safety nets on; measures the proxy's cost, NOT iCuda's build)"
 elif [ "$RUNBENCH" = 1 ]; then STAGE="bench (--run-bench: iCuda's own llama-bench through icudad; no in-process safety net, icudad alone clears)"
 elif [ "$RECBOOT" = 1 ]; then STAGE="record boot (--record-boot: iCuda's bootrec through icudad, a cold boot recorded by libicuda for the offline replay; no in-process safety net, icudad alone clears)"
 elif [ "$RUNMODEL" = 1 ]; then STAGE="first model (--run-model: iCuda's own llama-simple through icudad; no in-process safety net, icudad alone clears)"
 elif [ "$NOKILL" = 1 ]; then STAGE="stage 1 (--no-kill: a clean boot and decode through icudad, macuda's safety nets on)"
+elif [ "$KICUDAD" = 1 ]; then STAGE="stage 3 (--kill-icudad: icudad under icuda-supervise, icudad SIGKILLed mid-decode, the supervisor's one-shot clear)"
 else STAGE="stage 2 (the kill: SIGKILL mid-decode, macuda's safety nets off for the client)"; fi
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 if [ "$DETACHED" = 1 ] && [ -n "${KC_RUN_DIR:-}" ]; then D=$KC_RUN_DIR
 else D=$LOGROOT/card-fault-$STAMP$(if [ "$RUNBENCH" = 1 ]; then [ "$MCCLIENT" = 1 ] && echo -bench-macuda || echo -bench
-  elif [ "$RUNMODEL" = 1 ]; then echo -model; elif [ "$RECBOOT" = 1 ]; then echo -record; elif [ "$NOKILL" = 1 ]; then echo -nokill; fi); fi
-# --record-boot: where the trace goes, decided here and nowhere else (a caller's ICUDA_RECORD is scrubbed like every
-# ICUDA_* variable): inside the run directory, under logs/ (git-ignored; *.trace and *.blob are ignored everywhere)
+  elif [ "$RUNMODEL" = 1 ]; then echo -model; elif [ "$RECBOOT" = 1 ]; then echo -record; elif [ "$NOKILL" = 1 ]; then echo -nokill; elif [ "$KICUDAD" = 1 ]; then echo -killicudad; fi); fi
+# --record-boot: the private run directory contains the trace.
 REC_PREFIX=$D/boot
 LDIR=/tmp/icuda-card.XXXXXX
 LISTEN=$LDIR/icudad.sock
@@ -270,12 +291,16 @@ DETACH=(perl -MPOSIX -e '$SIG{HUP} = "IGNORE"; my $p = fork; defined $p or die "
   POSIX::setsid() >= 0 or die "setsid: $!\n"; $p = fork; defined $p or die "fork: $!\n"; exit 0 if $p;
   exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"')
 build_cmds() {
-  PREFLIGHT_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK sh "$PREFLIGHT")
-  ICUDAD_CMD=(env -u ICUDAD_REAL_READONLY_OK "${SETSID[@]}" "$B/icudad" --card --listen "$LISTEN" --upstream "$SOCK")
-  PROBE_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK "$B/robench" "$LISTEN" 1 1)
-  CLIENT_KILL=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK TINYNV_SOCKET="$LISTEN" TINYGPU_APP="$NOAPP" TINYNV_EMERGENCY_BM=0 TINYNV_WATCHDOG=0
+  PREFLIGHT_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u ICUDA_BMCLEAR_REAL_OK sh "$PREFLIGHT")
+  ICUDAD_CMD=(env -u ICUDAD_REAL_READONLY_OK -u ICUDA_BMCLEAR_REAL_OK "${SETSID[@]}" "$B/icudad" --card --listen "$LISTEN" --upstream "$SOCK")
+  # stage 3: the supervisor with the plist's icudad arguments; it adds --upstream itself. It gets the clear's opt-in
+  # (ICUDA_BMCLEAR_REAL_OK, which its clear checks again) and icudad's (ICUDAD_REAL_CARD_OK), not the read-only one.
+  SUP_CMD=(env -u ICUDAD_REAL_READONLY_OK "${SETSID[@]}" "$B/icuda-supervise" --bmclear "$B/icuda-bmclear" --sock "$SOCK" --grace-s 100
+           --clear-deadline-ms 20000 -- "$B/icudad" --card --confirm-start --listen "$LISTEN")
+  PROBE_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u ICUDA_BMCLEAR_REAL_OK "$B/robench" "$LISTEN" 1 1)
+  CLIENT_KILL=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u ICUDA_BMCLEAR_REAL_OK TINYNV_SOCKET="$LISTEN" TINYGPU_APP="$NOAPP" TINYNV_EMERGENCY_BM=0 TINYNV_WATCHDOG=0
                TINYNV_BMCLEAR_HELPER="$NOHELPER" "${SETSID[@]}" "$CLIENT_BIN" "${ARGS_KILL[@]}")
-  CLIENT_NOKILL=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u TINYNV_EMERGENCY_BM -u TINYNV_WATCHDOG -u TINYNV_BMCLEAR_HELPER
+  CLIENT_NOKILL=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u ICUDA_BMCLEAR_REAL_OK -u TINYNV_EMERGENCY_BM -u TINYNV_WATCHDOG -u TINYNV_BMCLEAR_HELPER
                  TINYNV_SOCKET="$LISTEN" TINYGPU_APP="$NOAPP" "${SETSID[@]}" "$CLIENT_BIN" ${ARGS_NOKILL[@]+"${ARGS_NOKILL[@]}"})
   # --run-model: iCuda's binary, never in null mode, with the firmware named; and the CPU reference: the same binary
   # and arguments with no TINYNV_SOCKET at all (libicuda opens its null device, the shim reports no CUDA device, and
@@ -305,9 +330,10 @@ build_cmds() {
   RCHECK_CMD=(env ${SCRUB[@]+"${SCRUB[@]}"} "$B/bootrec" --check "$REC_PREFIX")
   REPLAY_CMD=(env ${SCRUB[@]+"${SCRUB[@]}"} TINYNV_SOCKET= TINYNV_FW_DIR="$FWDIR" "${KC_FAKE_REPLAY:-$B/drv/test_dev}" "$REC_PREFIX")
   if [ "$NOKILL" = 1 ]; then CLIENT_CMD=("${CLIENT_NOKILL[@]}"); else CLIENT_CMD=("${CLIENT_KILL[@]}"); fi
-  READ_CMD=(env -u ICUDAD_REAL_CARD_OK "${NOSIG[@]}" "$B/robench" "$SOCK" 1 1)
+  READ_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDA_BMCLEAR_REAL_OK "${NOSIG[@]}" "$B/robench" "$SOCK" 1 1)
   KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
   KSHOW_CMD=(/usr/bin/log show --style syslog --start "${KSTART:-<run start>}" --predicate "$KPRED")
+  KSHOW3_CMD=(/usr/bin/log show --style syslog --start "${KMARK:-<the clear + 1 s>}" --predicate "$KPRED")
 }
 build_cmds
 # Counted on the KERNEL's lines only: `log` logs its own invocation, predicate and all, which matches both the
@@ -340,6 +366,8 @@ THE TWO STAGES, in order (stage 2 only after stage 1 PASSed), each launched DETA
             ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 $SELF --owner-present --run-bench
   and, optionally, macuda's binary through icudad (the proxy's cost; NOT iCuda's build):
             ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 $SELF --owner-present --run-bench --macuda-client
+  stage 3 (phase 1; only after stage 2 PASSed, by the owner's decision: it triggers the dext bug on purpose):
+            ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ICUDA_BMCLEAR_REAL_OK=1 $SELF --owner-present --kill-icudad
   the launch: checks, mkdir <run dir>, then
   + KC_DETACHED=1 KC_RUN_DIR=<run dir> $(q "${DETACH[@]}") bash $SELF <args> --foreground < /dev/null >> <run dir>/run.log 2>&1
     (double fork, setsid, SIGHUP ignored); prints the run directory, <run dir>/run.pid and the watch command:
@@ -411,6 +439,17 @@ $([ "$RECBOOT" = 1 ] && echo "6b --record-boot, offline (the card is no longer u
   '0 divergences' (else FAIL; the trace is kept and replayed again offline once fixed). A boot that needed a second
   attempt ('boot attempt N did not finish') is INCONCLUSIVE: the replay runs one attempt, so record again.
   The client's environment: every TINYNV_*, ICUDA_*, ICUDAD_*, TINYCUDART_*, TINYCUBLAS_*, MACUDA_* unset.
+STAGE 3 (--kill-icudad) differs:
+  2 + $(q "${SUP_CMD[@]}") 2> \$D/icudad.log < /dev/null &
+      its clear first must exit 0; then "icudad started, pid N" (icudad --card --confirm-start, upstream added by the supervisor)
+  4 the stage 2 gates, plus the supervisor alive and icudad its child; then kill -KILL <icudad pid> (not the client)
+  5 the supervisor's clear: it must exit 1 with "one-shot clear exited 0 ... bus master read back OFF"; the clear's
+    first read is the bus master state after the kill; the client exits by itself or is SIGKILLed after 15 s
+$([ "$KERNLOG" = 1 ] && echo "    the kernel stream's line count is marked 1 s after the clear; then
+  + $(q "${KSHOW3_CMD[@]}") > \$D/kern-show-after.log")
+  6 no SIGTERM; the direct read, preflight, the kernel's lines as above
+  7 PASS: the supervisor's verified clear, no DART fault line after the mark (lines before it are expected: reported),
+    read, preflight, server pid; INCONCLUSIVE: the kill did not reach icudad, or bus master was off at the clear
 EOF
   exit 0
 fi
@@ -420,6 +459,10 @@ fi
 [ "${ICUDAD_REAL_CARD_OK:-}" = 1 ] || die0 "refusing: ICUDAD_REAL_CARD_OK=1 is the human's opt-in for icudad --card on the real server; not set"
 [ "${ICUDAD_REAL_READONLY_OK:-}" = 1 ] || die0 "refusing: ICUDAD_REAL_READONLY_OK=1 (for the read-only direct read with robench) is not set"
 for x in icudad robench; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first)"; done
+if [ "$KICUDAD" = 1 ]; then
+  [ "${ICUDA_BMCLEAR_REAL_OK:-}" = 1 ] || die0 "refusing: stage 3 needs ICUDA_BMCLEAR_REAL_OK=1, the human's opt-in for the supervisor's one-shot clear on the real server; not set"
+  for x in icuda-supervise icuda-bmclear; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first)"; done
+fi
 [ -x "$CLIENT_BIN" ] || die0 "no client binary at $CLIENT_BIN"
 [ -n "${KC_FAKE_CLIENT:-}" ] || [ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at $MODEL"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
@@ -495,7 +538,7 @@ say() {
   [ "$DETACHED" = 1 ] || printf '%s\n' "$l" >> "$D/run.log"
 }
 block() { if [ "$DETACHED" = 1 ]; then cat; else tee -a "$D/run.log"; fi; }
-IPID= CPID= KPID= PID0= RECORDED= LEAVE_KERNLOG= KILLED=0 KRC= EARLY=0
+IPID= CPID= KPID= PID0= RECORDED= LEAVE_KERNLOG= KILLED=0 KRC= EARLY=0 SPID=
 
 server_pids() { pgrep -f "$SERVER_PAT" | sort -n | tr '\n' ' ' | sed 's/ $//'; }
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
@@ -511,6 +554,15 @@ operator_steps() {
     echo "==== OPERATOR STEPS ($*) ===="
     echo "state: icudad pid ${IPID:-none} ($(alive "$IPID" && echo running || echo 'NOT running')), client pid ${CPID:-none} ($(alive "$CPID" && echo running || echo 'not running')), logs $D"
     alive "$KPID" && echo "the kernel log reader (pid $KPID) is left running into $D/kern-stream.log; kill $KPID when done"
+    if [ -n "$SPID" ]; then
+      if alive "$SPID"; then
+        echo "stage 3: icudad runs under icuda-supervise (pid $SPID), which clears by itself the moment icudad is gone. Do not kill"
+        echo "the supervisor alone (nobody would clear then). To stop both: kill -TERM $SPID (passed on to icudad; icudad clears and"
+        echo "exits 0; if it is WEDGED the supervisor SIGKILLs it after 100 s and runs the clear). Its log is $D/icudad.log."
+      else
+        echo "stage 3: the supervisor (pid $SPID) is gone; its last lines in $D/icudad.log say whether its clear read bus master back off."
+      fi
+    fi
     if icudad_gone; then
       cat <<EOF
 icudad (pid $IPID) is GONE. It no longer holds the server session, so nothing stands between a card that may still be
@@ -685,10 +737,30 @@ if [ "$KERNLOG" = 1 ]; then
   alive "$KPID" || { cat "$D/kern-stream.log" | block; KPID=; die0 "the kernel log reader did not start (log stream); nothing else started"; }
   say "kernel log reader pid $KPID -> kern-stream.log"
 fi
+if [ "$KICUDAD" = 1 ]; then
+  say "2 the supervisor and icudad: $(q "${SUP_CMD[@]}")"
+  "${SUP_CMD[@]}" 2> "$D/icudad.log" < /dev/null > /dev/null &
+  SPID=$!
+  say "supervisor pid $SPID"
+  wait_log "$D/icudad.log" "icuda-supervise\[[0-9]+\]: icudad started, pid [0-9]+" 60 "$SPID"
+  case $? in
+  0) ;;
+  2) cat "$D/icudad.log" | block; SPID=; die0 "the supervisor exited before it started icudad" ;;
+  *) halt "the supervisor did not start icudad within 60 s (its clear first is bounded at about 35 s)" ;;
+  esac
+  grep -E "one-shot clear|icuda-bmclear\[" "$D/icudad.log" | sed 's/^/  /' | cut -c1-220 | block
+  grep -q "one-shot clear exited 0 after .* ms: bus master read back OFF" "$D/icudad.log" || halt "the supervisor's clear first did not read bus master back off"
+  IPID=$(sed -n 's/.*icuda-supervise\[[0-9]*\]: icudad started, pid \([0-9]*\).*/\1/p' "$D/icudad.log" | head -1)
+  say "icudad pid $IPID (the supervisor's child: $([ "$(ps -o ppid= -p "$IPID" 2>/dev/null | tr -d ' ')" = "$SPID" ] && echo yes || echo NO))"
+  wait_log "$D/icudad.log" "upstream session 1 confirmed in|icudad: WEDGED" 30 "$IPID"
+  case $? in 0) ;; 2) halt "icudad (pid $IPID) exited before confirming its session" ;; *) halt "icudad did not confirm its session in 30 s" ;; esac
+  grep -q "icudad: WEDGED" "$D/icudad.log" && halt "icudad is WEDGED at start (its --confirm-start)"
+else
 say "2 icudad: $(q "${ICUDAD_CMD[@]}")"
 "${ICUDAD_CMD[@]}" 2> "$D/icudad.log" < /dev/null > /dev/null &
 IPID=$!
 say "icudad pid $IPID"
+fi
 wait_log "$D/icudad.log" "icudad: listening on " 10 "$IPID"
 case $? in
 0) ;;
@@ -798,15 +870,22 @@ else
     bm=$(pgrep -fl "$BMCLEAR_PAT" 2>/dev/null)
     [ -z "$bm" ] || why="${why:+$why; }a tinynv-bmclear runs: $bm"
     grep -q "icudad: client 2 gone" "$D/icudad.log" && why="${why:+$why; }icudad already dropped the client"
+    if [ "$KICUDAD" = 1 ]; then
+      alive "$SPID" || why="${why:+$why; }the supervisor (pid $SPID) is gone"
+      [ "$(ps -o ppid= -p "$IPID" 2>/dev/null | tr -d ' ')" = "$SPID" ] || why="${why:+$why; }icudad (pid $IPID) is not the supervisor's child"
+      case "$(ps -ww -o command= -p "$IPID" 2>/dev/null)" in "$B/icudad --card --confirm-start --listen $LISTEN --upstream $SOCK") ;;
+        *) why="${why:+$why; }pid $IPID is not this run's icudad" ;; esac
+    fi
     pair_check
     [ -z "$PAIR_WHY" ] || why="${why:+$why; }$PAIR_WHY"
     [ -z "$why" ] || halt "a gate before the kill is not met: $why. No kill sent"
     say "gates before the kill: all met (pairing (a) (b) (c) hold)"
-    kill -KILL "$CPID"
+    if [ "$KICUDAD" = 1 ]; then KTARGET=$IPID KWHO=icudad; else KTARGET=$CPID KWHO="the client"; fi
+    kill -KILL "$KTARGET"
     KRC=$?
     KT=$(now_ms)
     KILLED=1
-    say "4 SIGKILL sent to the client (pid $CPID): kill exit $KRC, at +$(( KT - T0 )) ms, $(wc -c < "$D/client.out" | tr -d ' ') bytes of output"
+    say "4 SIGKILL sent to $KWHO (pid $KTARGET): kill exit $KRC, at +$(( KT - T0 )) ms, $(wc -c < "$D/client.out" | tr -d ' ') bytes of output"
   fi
   if [ "$EARLY" = 1 ]; then
     KT=$(now_ms)
@@ -815,6 +894,126 @@ else
   fi
 fi
 sync
+
+# ---- stage 3: 5 to 7 (the supervisor's clear after icudad's death)
+if [ "$KICUDAD" = 1 ]; then
+  if [ "$KILLED" = 0 ]; then
+    # the client ended by itself: nothing was killed. Stop the pair the way launchd would, and say INCONCLUSIVE.
+    wait_log "$D/icudad.log" "teardown of client 2 done|icudad: WEDGED" "$TEARDOWN_TIMEOUT" "$IPID"
+    grep -q "icudad: WEDGED" "$D/icudad.log" && halt "icudad is WEDGED after the client's end"
+    say "SIGTERM to the supervisor (pid $SPID), passed on to icudad"
+    kill -TERM "$SPID"
+    i=0; while alive "$SPID" && [ $i -lt $(( STOP_TIMEOUT * 20 )) ]; do sleep 0.05; i=$((i + 1)); done
+    alive "$SPID" && halt "the supervisor still runs $STOP_TIMEOUT s after SIGTERM"
+    wait "$SPID" 2>/dev/null; src=$?
+    SPID=
+    wait "$CPID" 2>/dev/null
+    after_record
+    VERDICT_LINE="VERDICT: INCONCLUSIVE (stage 3: the client ended by itself before the kill; nothing was killed; the supervisor exited $src): rerun"
+    say "$VERDICT_LINE"
+    rmdir "$LDIR" 2>/dev/null
+    exit 2
+  fi
+  # 5 the supervisor's clear: bounded by its own hard bound (20 s deadline + 2 x 5 s + 3 s + 1.5 s); 60 s here
+  i=0; while alive "$SPID" && [ $i -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
+  if alive "$SPID"; then
+    grep -E "icuda-supervise|icuda-bmclear" "$D/icudad.log" | tail -6 | sed 's/^/  /' | block
+    halt "the supervisor still runs 60 s after icudad's SIGKILL: its clear did not end"
+  fi
+  wait "$SPID" 2>/dev/null
+  SRC=$?
+  TC=$(now_ms)
+  STOPPED_SPID=$SPID
+  SPID=
+  KMARK=$(date -r $(( (TC + 1000) / 1000 )) '+%Y-%m-%d %H:%M:%S')
+  build_cmds
+  sleep 1
+  KCUT=0; [ "$KERNLOG" = 1 ] && KCUT=$(wc -l < "$D/kern-stream.log" | tr -d ' ')
+  grep -E "icuda-supervise\[[0-9]+\]: (one-shot clear|icudad \(pid|icudad started, pid)|icuda-bmclear\[" "$D/icudad.log" | sed '1,/icudad started, pid/d' | sed 's/^/  /' | cut -c1-240 | block
+  SUPLINE=$(grep -E "icuda-supervise\[[0-9]+\]: one-shot clear started \(pid [0-9]+\) [0-9]+ ms after icudad \(pid $IPID\)" "$D/icudad.log" | head -1)
+  DIED=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*after icudad (pid [0-9]*) \(died of [A-Z]*\).*/\1/p')
+  START_MS=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*one-shot clear started (pid [0-9]*) \([0-9]*\) ms after.*/\1/p')
+  CPIDX=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*one-shot clear started (pid \([0-9]*\)).*/\1/p')
+  SERVED=$(grep -E "icuda-bmclear\[${CPIDX:-x}\]: served: PCI_COMMAND read 0x[0-9a-f]+" "$D/icudad.log" | head -1)
+  AT_KILL=$(printf '%s\n' "$SERVED" | sed -n 's/.*served: PCI_COMMAND read \(0x[0-9a-f]*\).*/\1/p')
+  CLEARED=$(grep -E "icuda-bmclear\[${CPIDX:-x}\]: exit 0: " "$D/icudad.log" | head -1)
+  BM_AT_KILL=no; [ -n "$AT_KILL" ] && [ $(( AT_KILL & 4 )) != 0 ] && BM_AT_KILL=yes
+  SUP_OK=no
+  [ "$SRC" = 1 ] && grep -q "icudad (pid $IPID) died of SIGKILL.*; the one-shot clear read bus master back off: exiting 1" "$D/icudad.log" && [ -n "$CLEARED" ] && SUP_OK=yes
+  say "5 the supervisor (pid $STOPPED_SPID) exited $SRC; icudad $DIED; the clear started ${START_MS:-?} ms after, read ${AT_KILL:-?}; verified: $SUP_OK"
+  [ "$SUP_OK" = yes ] || say "!!!!! the supervisor's clear did NOT verify bus master off: run the one-shot clear now: $ONESHOT !!!!!"
+  # the client lost its server: let it end, else SIGKILL it (its only socket was icudad's)
+  i=0; while alive "$CPID" && [ $i -lt 300 ]; do sleep 0.05; i=$((i + 1)); done
+  CKILLED=no
+  if alive "$CPID"; then kill -KILL "$CPID" 2>/dev/null; CKILLED=yes; fi
+  wait "$CPID" 2>/dev/null
+  crc=$?
+  say "client exit status $crc$([ "$CKILLED" = yes ] && echo ' (SIGKILLed by this script 15 s after icudad: it did not exit by itself)')"
+  IPID=
+  # 6 the independent checks (nothing of icudad's is left to stop)
+  say "independent read: $(q "${READ_CMD[@]}")"
+  "${READ_CMD[@]}" > "$D/after-read.txt" 2> "$D/after-read.err"
+  rrc=$?
+  AFTER=$(sed -n 's/^pci_command_before=//p' "$D/after-read.txt")
+  READ_OK=no
+  [ "$rrc" = 0 ] && [ -n "$AFTER" ] && [ $(( AFTER & 4 )) = 0 ] && READ_OK=yes
+  say "independent read: robench exit $rrc, PCI_COMMAND ${AFTER:-unread}: bit 2 clear: $READ_OK"
+  [ "$rrc" = 3 ] && say "!!!!! BUS MASTER IS ON: run the one-shot clear now: $ONESHOT !!!!!"
+  say "preflight after: $(q "${PREFLIGHT_CMD[@]}")"
+  "${PREFLIGHT_CMD[@]}" > "$D/preflight-after.txt" 2>&1
+  grep -E 'DART|VERDICT' "$D/preflight-after.txt" | sed 's/^ */  preflight: /' | block
+  PRE_OK=no; tail -1 "$D/preflight-after.txt" | grep -q "VERDICT: OK" && PRE_OK=yes
+  KBEFORE=not-run KAFTER=not-run
+  if [ "$KERNLOG" = 1 ]; then
+    sleep 2
+    if alive "$KPID"; then
+      stop_kernlog
+      "${KSHOW3_CMD[@]}" > "$D/kern-show-after.log" 2>&1
+      src3=$?
+      KBEFORE=$(head -n "$KCUT" "$D/kern-stream.log" | grep -E 'kernel\[0\]' | grep -cE -- "$FAULT_RE")
+      ka=$(tail -n +"$(( KCUT + 1 ))" "$D/kern-stream.log" | grep -E 'kernel\[0\]' | grep -cE -- "$FAULT_RE")
+      kv=$(faults "$D/kern-show-after.log" | wc -l | tr -d ' ')
+      say "kernel DART fault lines: $KBEFORE before the mark (icudad's death to the clear + 1 s: expected), after it $ka in the stream, $kv in log show since $KMARK (exit $src3)"
+      if [ "$src3" != 0 ]; then KAFTER="unknown (log show failed)"; elif [ "$ka" -ge "$kv" ]; then KAFTER=$ka; else KAFTER=$kv; fi
+      { tail -n +"$(( KCUT + 1 ))" "$D/kern-stream.log" | grep -E 'kernel\[0\]' | grep -E -- "$FAULT_RE"; faults "$D/kern-show-after.log"; } | head -5 | sed 's/^/  kernel after the clear: /' | cut -c1-200 | block
+    else
+      KAFTER="unknown (the kernel log reader died)"
+    fi
+  fi
+  THIRD=no; grep -q "icudad: client 3 connected" "$D/icudad.log" && THIRD=yes
+  BMSEEN=$(pgrep -fl "$BMCLEAR_PAT" 2>/dev/null)
+  after_record; PID_OK=$([ $? = 0 ] && echo yes || echo no)
+  # 7 the verdict
+  fails=
+  [ "$SUP_OK" = yes ] || fails="$fails; the supervisor's one-shot clear did not verify bus master off (supervisor exit $SRC)"
+  [ "$READ_OK" = yes ] || fails="$fails; the independent read does not show bit 2 clear"
+  [ "$PRE_OK" = yes ] || fails="$fails; preflight afterwards did not say VERDICT: OK"
+  [ "$KAFTER" = 0 ] || [ "$KAFTER" = not-run ] || fails="$fails; the kernel logged $KAFTER DART fault line(s) after the clear"
+  [ "$PID_OK" = yes ] || fails="$fails; the TinyGPU server's pid changed"
+  [ -z "$BMSEEN" ] || fails="$fails; a tinynv-bmclear runs: $BMSEEN"
+  [ "$THIRD" = no ] || fails="$fails; a third client connected to icudad"
+  {
+    echo "==== result: $STAGE ===="
+    echo "  kill reached icudad:                     $([ "$KILLED" = 1 ] && echo "yes (kill exit $KRC); icudad ${DIED:-?}" || echo no)"
+    echo "  the supervisor's clear:                  started ${START_MS:-?} ms after the death; ${CLEARED:+$(printf '%s\n' "$CLEARED" | sed 's/.*exit 0: //')}"
+    echo "  the supervisor:                          exit $SRC, verified: $SUP_OK"
+    echo "  bus master on at the clear's first read: $BM_AT_KILL (${AT_KILL:-?})"
+    echo "  independent read (robench, direct):      exit $rrc, PCI_COMMAND ${AFTER:-unread}, bit 2 clear: $READ_OK"
+    echo "  preflight afterwards:                    VERDICT OK: $PRE_OK"
+    echo "  kernel DART fault lines:                 before the clear's mark $KBEFORE (expected), after it $KAFTER"
+    echo "  TinyGPU server pid:                      before $PID0, unchanged: $PID_OK"
+    echo "  client exit status:                      $crc (SIGKILLed by this script: $CKILLED)"
+  } | block
+  if [ -n "$fails" ]; then VERDICT_LINE="VERDICT: FAIL (${fails#; })"; rc=1
+  elif [ "$KRC" != 0 ] || [ "$DIED" != "died of SIGKILL" ]; then VERDICT_LINE="VERDICT: INCONCLUSIVE (icudad did not die of the SIGKILL: kill exit $KRC, ${DIED:-unknown}): rerun"; rc=2
+  elif [ "$BM_AT_KILL" != yes ]; then VERDICT_LINE="VERDICT: INCONCLUSIVE (bus master was OFF when the supervisor's clear read it (${AT_KILL:-?}): not tested against a mastering card): rerun"; rc=2
+  else VERDICT_LINE="VERDICT: PASS (icudad died of SIGKILL mid-decode with bus mastering on; the supervisor's one-shot clear read it back off; no DART fault after the clear)"; rc=0
+  fi
+  say "$VERDICT_LINE"
+  rmdir "$LDIR" 2>/dev/null
+  say "logs in $D"
+  exit $rc
+fi
 
 # ---- 5 icudad's teardown
 wait_log "$D/icudad.log" "teardown of client 2 done|icudad: WEDGED" "$TEARDOWN_TIMEOUT" "$IPID"
