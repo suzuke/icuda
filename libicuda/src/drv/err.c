@@ -29,22 +29,18 @@ static _Thread_local char g_err[512];
 //
 // The cause also belongs to ONE session (verifier, 2026-11-20): a closed session's cause was appended to a later,
 // healthy session's messages, and a new session at a reused address kept the old cause in place of its own. So it is
-// stamped with the session's serial (tinynv_session_begin, called when the driver opens a session, bumps it for every
-// thread) and appended only while that session is current. A session's latched reason never changes, so the slot
+// stamped with the session serial (icd_session_serial, bumped by every session's open in icd_dev_init) and appended
+// only while no session has been opened since. A session's latched reason never changes, so the slot
 // simply takes whatever reason it is told: a different one is a different session even at the same address.
 static _Thread_local char g_cause[256];
 static _Thread_local pid_t g_err_pid, g_cause_pid;
 static _Thread_local unsigned long g_cause_serial;
-static _Atomic unsigned long g_session_serial = 1;
-
-void tinynv_session_begin(void) { atomic_fetch_add(&g_session_serial, 1); }
-
 void tinynv_note_cause(const void *dev, const char *why) {
   (void)dev;
   if (!why || !*why) return;
   snprintf(g_cause, sizeof g_cause, "%s", why);
   g_cause_pid = getpid();
-  g_cause_serial = atomic_load(&g_session_serial);
+  g_cause_serial = atomic_load(&icd_session_serial);
 }
 
 int tinynv_fail(const char *fmt, ...) {
@@ -56,7 +52,7 @@ int tinynv_fail(const char *fmt, ...) {
   vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   pid_t me = getpid();
-  if (g_cause[0] && g_cause_pid == me && g_cause_serial == atomic_load(&g_session_serial) && !strstr(tmp, g_cause)) {
+  if (g_cause[0] && g_cause_pid == me && g_cause_serial == atomic_load(&icd_session_serial) && !strstr(tmp, g_cause)) {
     size_t l = strlen(tmp);
     if (l < sizeof tmp - 1) snprintf(tmp + l, sizeof tmp - l, " [the session's first failure: %s]", g_cause);
   }

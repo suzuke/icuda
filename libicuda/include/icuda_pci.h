@@ -142,6 +142,9 @@ struct icd_dev {
 };
 
 extern _Atomic unsigned icd_proc_gen;   // bumped in every forked child (pthread_atfork), before it returns from fork
+// bumped by every session's open (icd_dev_init): the driver's error slot keeps a session's cause only until the next
+// session is born, so a closed one's cause is never reported as a later one's (module D, libicuda/src/drv/err.c)
+extern _Atomic unsigned long icd_session_serial;
 extern _Atomic int icd_crashed;         // set by the crash handler (crash_handler.c), never cleared
 
 // the gate every op passes first: ICD_OK, or why nothing may be done

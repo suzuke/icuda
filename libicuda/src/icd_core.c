@@ -15,6 +15,7 @@
 
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "the crash flag and the latch must be lock-free (async-signal-safe)");
 _Atomic unsigned icd_proc_gen;
+_Atomic unsigned long icd_session_serial = 1;
 
 static _Thread_local char t_err[256];
 const char *icd_last_error(void) { return t_err; }
@@ -121,6 +122,7 @@ void icd_dev_init(icd_dev_t *d, const struct icd_dev_ops *ops, void *ctx, const 
   d->timeout_ms = env_timeout();
   d->gen = atomic_load(&icd_proc_gen);
   d->owner = getpid();
+  atomic_fetch_add(&icd_session_serial, 1);
   atomic_init(&d->state, ICD_ST_OK);
   atomic_init(&d->claimed, 0);
 }

@@ -12,8 +12,8 @@
 //   race      (verifier, 2026-11-20) 8 threads' reads refused at once, 200 sessions: one latches, and each thread's
 //             follow-on must carry the session's cause - a thread that lost the latch's claim read the state as OK
 //             before the winner published it, and said nothing of the cause (470 of 1600)
-//   later     (verifier) the failed session is closed and a new one begun (tinynv_session_begin, as the driver's open
-//             does): an unrelated error on the healthy new session must not carry the closed session's cause
+//   later     (verifier) the failed session is closed and a new one opened: an unrelated error on the healthy new
+//             session must not carry the closed session's cause
 //   reuse     (verifier) the new session then fails itself: its follow-on carries ITS cause, also when the device sits
 //             at the old one's address (the slot was keyed by address and kept the first)
 //
@@ -74,7 +74,6 @@ static void arm_race(void) {
   for (int r = 0; r < rounds; r++) {
     icd_dev_t *rd;
     if (icd_open_null(ICD_NULL_RPC, &rd) != ICD_OK || icd_bar_open(rd, 0, 0, 0, &race_bar) != ICD_OK) { printf("null: %s\n", icd_last_error()); exit(2); }
-    tinynv_session_begin();
     null_win = race_bar.ops;
     race_ops = *null_win; race_ops.rd = race_rd; race_ops.rd_issue = NULL; race_bar.ops = &race_ops;
     pthread_t t[8];
@@ -141,7 +140,6 @@ int main(void) {
     icd_state(d, old_why, sizeof old_why);
     icd_dev_t *old = d;
     icd_close(d);
-    tinynv_session_begin();
     refuse_rd_at = ~0ull;
     open_dev();
     printf("    the new session is at %s address\n", d == old ? "the old one's" : "a different");

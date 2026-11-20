@@ -475,7 +475,7 @@ tinynv_status_t tinynv_init(void) {
   if (sock && !*sock) sock = NULL;
   // port: pci_sysfs.c (Linux, TINYNV_PCI) is not ported (audit A-B: do not import). The socket is libicuda's TinyGPU
   // backend, which refuses the real server's ${TMPDIR}tinygpu.sock: the card's session is icudad's.
-  if (sock && icd_open_tinygpu(sock, &g_dev.pci) == ICD_OK) { g_dev.has_pci = 1; tinynv_session_begin(); }
+  if (sock && icd_open_tinygpu(sock, &g_dev.pci) == ICD_OK) g_dev.has_pci = 1;
   else if (sock) tinynv_fail("%s", icd_last_error());
 
   // Naming a device and not getting one is an error, not a fallback. Without this, a wrong socket path or a server that
