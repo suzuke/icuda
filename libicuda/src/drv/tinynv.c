@@ -26,6 +26,7 @@
 #include "arch_compat.h"
 #include "fw.h"
 #include <pthread.h>
+#include <time.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +43,7 @@ typedef struct { uint64_t va; tinynv_vmap_t map; } tinynv_alloc_t;
 struct tinynv_device {
   icd_dev_t *pci;   // port: the session (icuda_pci.h), opened by tinynv_init
   int has_pci;      // false: the null device, host memory and reported launches
-  int announced;
+  atomic_int announced;
 
   // the gpu itself, brought up the first time something needs it rather than at init: opening the device should not
   // boot a card, and a shim that only asks what device is present should not pay for one
@@ -108,10 +109,13 @@ struct tinynv_event { tinynv_device_t dev; uint64_t value, ce, q[2]; uint32_t ep
 static struct tinynv_device g_dev;
 static int g_inited;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+// D-M6: what the exec calls to give g_lock up while a top-level wait polls (exec.h: unlock, relock)
+static void g_unlock(void *arg) { pthread_mutex_unlock((pthread_mutex_t *)arg); }
+static void g_relock(void *arg) { pthread_mutex_lock((pthread_mutex_t *)arg); }
 
 static void announce(tinynv_device_t d) {
-  if (d->has_pci || d->announced) return;
-  d->announced = 1;
+  // D-M6: once, from whichever thread gets here first (test_null_threads caught two threads racing on a plain flag)
+  if (d->has_pci || atomic_exchange(&d->announced, 1)) return;
   fprintf(stderr, "tinynv: no gpu opened, running as a null device: memory is host memory and launches are reported, not executed\n");
 }
 
@@ -156,8 +160,27 @@ static int put_down_lost(void) {
 // (audit A-B H5), with SIGPIPE blocked (A-B M2). macuda also ran it from a signal handler (quiesce_and_continue); that
 // path is gone (A-B C1, H3): a signal now ends the process through icd_crash_install's handler, which touches nothing,
 // and icudad clears bus mastering when the session ends.
+static void put_the_card_down_locked(void);
+// D-M6: the teardown holds g_lock, so no other thread is inside the exec while the card is put down; a wait polling with
+// the lock given up is told (exec.closing) and drained before tinynv_exec_fini frees what it polls. The lock is tried
+// for a bounded time: a thread that holds it and never lets go (a wait inside a copy, up to 30 s) must not turn the
+// process's exit into a hang - then nothing is touched and icudad clears bus mastering as the session ends, the same
+// outcome as TINYNV_SKIP_UNLOAD_ON_DRAIN_FAIL.
 static void put_the_card_down(void *arg) {
   (void)arg;
+  struct timespec ms = {0, 1000000};
+  int got = 0;
+  for (int i = 0; i < 35000 && !(got = !pthread_mutex_trylock(&g_lock)); i++) nanosleep(&ms, NULL);
+  if (!got) {
+    if (g_dev.booted)
+      icd_say("the exit teardown could not take the driver lock in 35 s (another thread holds it); the card is NOT "
+              "put down by this process, and icudad clears bus mastering as the session ends");
+    return;
+  }
+  put_the_card_down_locked();
+  pthread_mutex_unlock(&g_lock);
+}
+static void put_the_card_down_locked(void) {
   if (!g_dev.booted) return;
   // Before anything that can fail: a second entry (an atexit handler of the host's that calls exit again) is a no-op.
   g_dev.booted = 0;
@@ -193,6 +216,19 @@ static void put_the_card_down(void *arg) {
     }
     // AUDIT D-H4 (tinynv.c:167-190): left for module work (exec_fini frees host DMA memory, even after a failed drain,
     // before gpu_close's quiesce)
+    // D-M6: waits polling with g_lock given up are told and let finish before what they poll is freed
+    g_dev.exec.closing = 1;
+    struct timespec ms = {0, 1000000};
+    for (int i = 0; i < 2000 && g_dev.exec.waiters; i++) {
+      pthread_mutex_unlock(&g_lock);
+      nanosleep(&ms, NULL);
+      pthread_mutex_lock(&g_lock);
+    }
+    if (g_dev.exec.waiters) {
+      icd_say("%d waits did not leave the exec in 2 s; it is not torn down, and icudad clears bus mastering as the "
+              "session ends", g_dev.exec.waiters);
+      return;
+    }
     tinynv_exec_fini(&g_dev.exec);
     g_dev.exec_ready = 0;
   }
@@ -333,6 +369,9 @@ static int device_boot(tinynv_device_t d) {
     }
   }
   BOOT_STAGE(tinynv_exec_init(&d->gpu, &d->exec));
+  d->exec.unlock = g_unlock;   // D-M6: the synchronising waits give g_lock up while they poll
+  d->exec.relock = g_relock;
+  d->exec.lock_arg = &g_lock;
   d->exec_ready = 1; // from here, and not before, there is a ring for the teardown to idle
   // port: macuda's tinynv_rpc_stats_boot_done() (pci_tinygpu.c's TINYNV_RPC_STATS) has no counterpart in libicuda
 #undef BOOT_STAGE
@@ -387,8 +426,9 @@ static int device_boot(tinynv_device_t d) {
 }
 
 static int booted(tinynv_device_t d) {
-  // AUDIT D-M6 (tinynv.c:378-383 and every g_lock site): left for module work (g_lock is held across the whole boot and
-  // every wait on the card; the transport serialises its own ops and the driver must not hold a lock while it waits)
+  // D-M6: the boot keeps g_lock. Every other call on the card path asks booted() first and could do nothing useful until
+  // the boot ends, so giving the lock up here would only let them in to wait elsewhere. The synchronising waits give it
+  // up while they poll (tinynv_exec_wait_yield / idle_yield); waits inside a copy or a launch keep it (exec.h).
   pthread_mutex_lock(&g_lock);
   int rc = device_boot(d);
   pthread_mutex_unlock(&g_lock);
@@ -783,13 +823,17 @@ tinynv_status_t tinynv_free(tinynv_device_t d, tinynv_devptr_t p) {
 // timeline and the command buffers with launches and allocations, so two threads would have handed the same command
 // buffer to the engine twice. Nothing nests - the public entry points take this and the internals never do - so a plain
 // mutex is enough.
-#define WITH_LOCK(expr) ({ pthread_mutex_lock(&g_lock); int rc_ = (expr); pthread_mutex_unlock(&g_lock); rc_; })
+static int put_down_fail(void) { tinynv_fail("the gpu has been put down for good; this process cannot use it again"); return -1; }
+// D-M6: a thread that was blocked on the lock while the card was put down is refused, not let into a torn-down exec
+#define WITH_LOCK(expr) ({ pthread_mutex_lock(&g_lock); int rc_ = g_dev.torn_down ? put_down_fail() : (expr); \
+                           pthread_mutex_unlock(&g_lock); rc_; })
 // The same, with the exec told which stream the work is for (TINYNV_CE_ROUTE stage B orders routed copies per stream).
 // NULL for the legacy stream, which exec.c orders after everything; reset before the lock is let go, so no other call
 // is ever attributed to a stream it did not name, and a destroyed stream's record is never reached.
 static tinynv_exec_order_t *ord_of(tinynv_stream_t s) { return s && !s->legacy ? &s->ord : NULL; }
-#define WITH_STREAM(s, expr) ({ pthread_mutex_lock(&g_lock); (s)->dev->exec.ord = ord_of(s); int rc_ = (expr); \
-                                (s)->dev->exec.ord = NULL; pthread_mutex_unlock(&g_lock); rc_; })
+#define WITH_STREAM(s, expr) ({ pthread_mutex_lock(&g_lock); int rc_; if (g_dev.torn_down) rc_ = put_down_fail(); \
+                                else { (s)->dev->exec.ord = ord_of(s); rc_ = (expr); (s)->dev->exec.ord = NULL; } \
+                                pthread_mutex_unlock(&g_lock); rc_; })
 
 tinynv_status_t tinynv_memcpy_htod(tinynv_stream_t s, tinynv_devptr_t dst, const void *src, size_t n) {
   if (ON_GPU(s)) {
@@ -800,6 +844,9 @@ tinynv_status_t tinynv_memcpy_htod(tinynv_stream_t s, tinynv_devptr_t dst, const
   return TINYNV_OK;
 }
 
+static tinynv_status_t launch_locked(tinynv_stream_t s, tinynv_kernel_t k, unsigned gx, unsigned gy, unsigned gz,
+                                     unsigned bx, unsigned by, unsigned bz, unsigned dyn_smem, const void *params,
+                                     size_t params_len, int internal);
 // One chunk at a time through the staging buffer, exactly as the copy-engine path does - same buffer, same size, same
 // wait-then-memcpy - with a kernel launch where the copy-engine batch used to be.
 static tinynv_status_t download_by_kernel(tinynv_stream_t s, void *dst, uint64_t src_va, size_t n) {
@@ -822,18 +869,28 @@ static tinynv_status_t download_by_kernel(tinynv_stream_t s, void *dst, uint64_t
     uint64_t blocks = (chunk + per_block - 1) / per_block;
     if (blocks > 0xffffffffull) return tinynv_fail("a %llu byte download needs %llu blocks", (unsigned long long)chunk,
                                                    (unsigned long long)blocks), TINYNV_ERR_INVALID;
-    // The kernel WRITES into the staging buffer, so anything still reading it has to be done first - an upload's
-    // copy can now outlive the call that issued it.
-    if (WITH_STREAM(s, tinynv_exec_stage_claim(&d->exec))) return TINYNV_ERR_DRIVER;
-    // The driver's own launch, not the caller's: marked so the profile does not stamp it as the token's last kernel.
-    tinynv_exec_set_internal(&d->exec, 1);
-    tinynv_status_t rc = tinynv_launch(s, d->download_kernel, (unsigned)blocks, 1, 1, d->download_block, 1, 1, 0,
-                                       params, (size_t)info.params[2].offset + 8);
-    tinynv_exec_set_internal(&d->exec, 0);
+    // D-H9: one hold of g_lock from the claim to the copy out. The kernel WRITES into the staging buffer, so anything
+    // still reading it has to be done first (an upload's copy can outlive the call that issued it); and between the
+    // claim and the memcpy no other thread may claim it, or this copies out bytes another call put there. The driver's
+    // own launch, marked so the profile does not stamp it as the token's last kernel, is marked under the same hold.
+    pthread_mutex_lock(&g_lock);
+    tinynv_status_t rc = TINYNV_OK;
+    if (d->torn_down) rc = (put_down_fail(), TINYNV_ERR_DRIVER);
+    if (rc == TINYNV_OK) {
+      d->exec.ord = ord_of(s);
+      if (tinynv_exec_stage_claim(&d->exec)) rc = TINYNV_ERR_DRIVER;
+      d->exec.ord = NULL;
+    }
+    if (rc == TINYNV_OK)
+      rc = launch_locked(s, d->download_kernel, (unsigned)blocks, 1, 1, d->download_block, 1, 1, 0, params,
+                         (size_t)info.params[2].offset + 8, 1);
+    if (rc == TINYNV_OK && tinynv_exec_idle(&d->exec)) rc = TINYNV_ERR_DRIVER;
+    if (rc == TINYNV_OK) {
+      tinynv_note_host_write(p + off, (size_t)chunk, "download by kernel: stage -> caller");
+      memcpy(p + off, tinynv_exec_stage_host(&d->exec), (size_t)chunk);
+    }
+    pthread_mutex_unlock(&g_lock);
     if (rc != TINYNV_OK) return rc;
-    if (WITH_LOCK(tinynv_exec_idle(&d->exec))) return TINYNV_ERR_DRIVER;
-    tinynv_note_host_write(p + off, (size_t)chunk, "download by kernel: stage -> caller");
-    memcpy(p + off, tinynv_exec_stage_host(&d->exec), (size_t)chunk);
   }
   return TINYNV_OK;
 }
@@ -882,12 +939,23 @@ static void keepalive_launch(tinynv_stream_t s) {
   tinynv_device_t d = s->dev;
   // Only after a token's worth of the caller's kernels: the small read-backs inside a token synchronise too (the shim
   // syncs the stream after every synchronous host copy), and those must not each start a spin the next wait pays for.
-  if (d->exec.launches_since_ka < TINYNV_KEEPALIVE_MIN_LAUNCHES) return;
+  // D-H9: one hold of g_lock for the whole of it - the count read, the arm, the launch marked internal, the flush and
+  // the value the waits ignore - so another thread's launch is neither marked internal nor taken for the keep-alive.
   tinynv_kernel_info_t info;
+  if (tinynv_kernel_info(d->keepalive_kernel, &info) != TINYNV_OK) {
+    fprintf(stderr, "libtinynv: the keep-alive kernel cannot be described (%s); it is off from here\n", tinynv_last_error());
+    pthread_mutex_lock(&g_lock);
+    d->exec.keepalive = 0;
+    pthread_mutex_unlock(&g_lock);
+    return;
+  }
+  pthread_mutex_lock(&g_lock);
+  if (d->torn_down || d->exec.launches_since_ka < TINYNV_KEEPALIVE_MIN_LAUNCHES) { pthread_mutex_unlock(&g_lock); return; }
   uint64_t flag_va = 0;
-  if (tinynv_kernel_info(d->keepalive_kernel, &info) != TINYNV_OK || WITH_LOCK(tinynv_exec_keepalive_arm(&d->exec, &flag_va))) {
+  if (tinynv_exec_keepalive_arm(&d->exec, &flag_va)) {
     fprintf(stderr, "libtinynv: the keep-alive could not be armed (%s); it is off from here\n", tinynv_last_error());
     d->exec.keepalive = 0;
+    pthread_mutex_unlock(&g_lock);
     return;
   }
   uint8_t params[64];
@@ -895,16 +963,17 @@ static void keepalive_launch(tinynv_stream_t s) {
   uint64_t cycles = (uint64_t)d->exec.keepalive_us * 3000ull;   // ~3 cycles a nanosecond at the boost clock: a ceiling
   memcpy(params + info.params[0].offset, &flag_va, 8);
   memcpy(params + info.params[1].offset, &cycles, 8);
-  tinynv_exec_set_internal(&d->exec, 1);
-  tinynv_status_t rc = tinynv_launch(s, d->keepalive_kernel, 1, 1, 1, 32, 1, 1, 0, params, (size_t)info.params[1].offset + 8);
-  if (rc == TINYNV_OK && WITH_LOCK(tinynv_exec_flush(&d->exec))) rc = TINYNV_ERR_DRIVER;
-  d->exec.ka_value = d->exec.timeline;   // the keep-alive was the last thing submitted; waits up to here ignore it
+  tinynv_status_t rc = launch_locked(s, d->keepalive_kernel, 1, 1, 1, 32, 1, 1, 0, params, (size_t)info.params[1].offset + 8, 1);
+  tinynv_exec_set_internal(&d->exec, 1);   // the flush hands over the keep-alive, the driver's own work
+  if (rc == TINYNV_OK && tinynv_exec_flush(&d->exec)) rc = TINYNV_ERR_DRIVER;
   tinynv_exec_set_internal(&d->exec, 0);
+  d->exec.ka_value = d->exec.timeline;   // the keep-alive was the last thing submitted; waits up to here ignore it
   if (rc != TINYNV_OK) {
     fprintf(stderr, "libtinynv: the keep-alive launch failed (%s); it is off from here\n", tinynv_last_error());
-    WITH_LOCK((tinynv_exec_keepalive_release(&d->exec, 1), 0));
+    tinynv_exec_keepalive_release(&d->exec, 1);
     d->exec.keepalive = 0;
   }
+  pthread_mutex_unlock(&g_lock);
 }
 
 tinynv_status_t tinynv_graph_begin(tinynv_stream_t s) {
@@ -1238,7 +1307,7 @@ tinynv_status_t tinynv_stream_sync(tinynv_stream_t s) {
   publish_sensors(s->dev);
   // exec_idle, not a bare wait on the timeline: launches may be built and not yet handed over, and those carry timeline
   // values nothing has been told to release. Waiting on one without flushing first waits out the whole timeout.
-  if (WITH_LOCK(tinynv_exec_idle(&s->dev->exec))) return TINYNV_ERR_DRIVER;
+  if (WITH_LOCK(tinynv_exec_idle_yield(&s->dev->exec))) return TINYNV_ERR_DRIVER;   // D-M6: g_lock given up while it polls
   // The engine is idle now and the host is about to go away and think. TINYNV_KEEPALIVE: keep it scheduled meanwhile.
   if (s->dev->exec.keepalive && s->dev->keepalive_kernel && !s->dev->torn_down) keepalive_launch(s);
   return TINYNV_OK;
@@ -1278,7 +1347,7 @@ tinynv_status_t tinynv_event_record(tinynv_event_t e, tinynv_stream_t s) {
 }
 tinynv_status_t tinynv_event_sync(tinynv_event_t e) {
   if (!e || !e->dev->has_pci || !e->dev->booted) return TINYNV_OK;
-  return WITH_LOCK(tinynv_exec_wait(&e->dev->exec, e->value, 30.0) ||
+  return WITH_LOCK(tinynv_exec_wait_yield(&e->dev->exec, e->value, 30.0) ||   // D-M6
                    tinynv_exec_wait_ce(&e->dev->exec, e->ce, 30.0)) ? TINYNV_ERR_DRIVER : TINYNV_OK;
 }
 // Whether tinynv_event_sync would return at once, without waiting. The answer is tinynv_exec_reached - the predicate the
@@ -1340,7 +1409,7 @@ tinynv_status_t tinynv_stream_wait_event(tinynv_stream_t s, tinynv_event_t e) {
     pthread_mutex_unlock(&g_lock);
     return TINYNV_OK;
   }
-  return WITH_LOCK(tinynv_exec_wait(&s->dev->exec, e->value, 30.0) ||
+  return WITH_LOCK(tinynv_exec_wait_yield(&s->dev->exec, e->value, 30.0) ||   // D-M6
                    tinynv_exec_wait_ce(&s->dev->exec, e->ce, 30.0)) ? TINYNV_ERR_DRIVER : TINYNV_OK;
 }
 
@@ -1349,6 +1418,39 @@ int tinynv_device_copy_route(tinynv_device_t d, unsigned *engine_type, unsigned 
   if (engine_type) *engine_type = on ? d->gpu.gsp.ce_engine : 0;
   if (runlist) *runlist = on ? d->gpu.gsp.ce_runlist : 0;
   return on;
+}
+
+// The card half of a launch, with g_lock held by the caller (D-H9: the driver's own launches - a download served by a
+// kernel, the keep-alive - run inside the caller's hold, so the staging buffer and the internal mark cannot change hands
+// between the steps). `internal` marks the driver's own work for the profile and the keep-alive's count, and is set
+// and cleared under the same hold.
+static tinynv_status_t launch_locked(tinynv_stream_t s, tinynv_kernel_t k, unsigned gx, unsigned gy, unsigned gz,
+                                     unsigned bx, unsigned by, unsigned bz, unsigned dyn_smem, const void *params,
+                                     size_t params_len, int internal) {
+  const tinynv_kernel_desc_t *d = k->desc;
+  tinynv_device_t dev = s->dev;
+  s->submitted++;
+  // The module's image goes across once, on the first launch out of it rather than at load: a ggml cubin is megabytes
+  // of code and a run touches a fraction of it, so loading a module should not be a transfer.
+  if (!k->mod->is_loaded) {
+    if (module_fits_card(dev, k->mod) || tinynv_exec_load(&dev->exec, &k->mod->cubin, d->name, &k->mod->loaded))
+      return TINYNV_ERR_DRIVER;
+    k->mod->is_loaded = 1;
+  }
+  // and this kernel's own offsets into it, which the first kernel already has from the upload
+  if (!k->has_layout) {
+    if (tinynv_cubin_image(&k->mod->cubin, d->name, 0, &k->layout)) return TINYNV_ERR_DRIVER;
+    k->has_layout = 1;
+  }
+  tinynv_exec_module_t m = k->mod->loaded;
+  m.layout = k->layout;
+  uint32_t grid[3] = {gx, gy, gz}, block[3] = {bx, by, bz};
+  dev->exec.ord = ord_of(s);   // the module upload above ran as the driver's own (legacy) work; the launch is s's
+  tinynv_exec_set_internal(&dev->exec, internal);
+  int rc = tinynv_exec_run(&dev->exec, &m, d, grid, block, dyn_smem, params, params_len);
+  tinynv_exec_set_internal(&dev->exec, 0);
+  dev->exec.ord = NULL;
+  return rc ? TINYNV_ERR_LAUNCH : TINYNV_OK;
 }
 
 tinynv_status_t tinynv_launch(tinynv_stream_t s, tinynv_kernel_t k, unsigned gx, unsigned gy, unsigned gz,
@@ -1381,37 +1483,15 @@ tinynv_status_t tinynv_launch(tinynv_stream_t s, tinynv_kernel_t k, unsigned gx,
     return tinynv_fail("launch refused: %u threads per block, the kernel allows %u - kernel %s", threads, bound, d->name),
            TINYNV_ERR_LAUNCH;
   }
-  s->submitted++;
   if (s->dev->has_pci) {
     if (!s->dev->booted) NEED_GPU(s);   // the boot check takes the lock; once booted, a flag says so
-    tinynv_device_t dev = s->dev;
     pthread_mutex_lock(&g_lock);
-    // The module's image goes across once, on the first launch out of it rather than at load: a ggml cubin is megabytes
-    // of code and a run touches a fraction of it, so loading a module should not be a transfer.
-    if (!k->mod->is_loaded) {
-      if (module_fits_card(dev, k->mod) || tinynv_exec_load(&dev->exec, &k->mod->cubin, d->name, &k->mod->loaded)) {
-        pthread_mutex_unlock(&g_lock);
-        return TINYNV_ERR_DRIVER;
-      }
-      k->mod->is_loaded = 1;
-    }
-    // and this kernel's own offsets into it, which the first kernel already has from the upload
-    if (!k->has_layout) {
-      if (tinynv_cubin_image(&k->mod->cubin, d->name, 0, &k->layout)) {
-        pthread_mutex_unlock(&g_lock);
-        return TINYNV_ERR_DRIVER;
-      }
-      k->has_layout = 1;
-    }
-    tinynv_exec_module_t m = k->mod->loaded;
-    m.layout = k->layout;
-    uint32_t grid[3] = {gx, gy, gz}, block[3] = {bx, by, bz};
-    dev->exec.ord = ord_of(s);   // the module upload above ran as the driver's own (legacy) work; the launch is s's
-    int rc = tinynv_exec_run(&dev->exec, &m, d, grid, block, dyn_smem, params, params_len);
-    dev->exec.ord = NULL;
+    tinynv_status_t rc = g_dev.torn_down ? (put_down_fail(), TINYNV_ERR_DRIVER)
+                                         : launch_locked(s, k, gx, gy, gz, bx, by, bz, dyn_smem, params, params_len, 0);
     pthread_mutex_unlock(&g_lock);
-    return rc ? TINYNV_ERR_LAUNCH : TINYNV_OK;
+    return rc;
   }
+  s->submitted++;
 
   announce(s->dev);
   fprintf(stderr, "tinynv: would launch %s sm_%u grid=(%u,%u,%u) block=(%u,%u,%u) smem=%u regs=%u, %zu bytes of parameters at c[0][%#x]\n",

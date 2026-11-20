@@ -337,6 +337,15 @@ typedef struct {
   int poisoned;
   char poison_why[256];
   int batch_open;
+  // D-M6: a caller's lock, given up while a top-level wait polls (tinynv_exec_wait_yield, tinynv_exec_idle_yield) so
+  // other threads are not stopped for up to 30 s behind it. Only those two waits ever give it up: a wait reached from
+  // inside a batch or a chain being built (an arena lap, a stage claim) holds half-built state and keeps the lock.
+  // `waiters` counts the waits that are polling with the lock given up; `closing` tells them the exec is going away,
+  // and the teardown sets it and drains `waiters` before tinynv_exec_fini. All of these are read and written only with
+  // the lock held.
+  void (*unlock)(void *), (*relock)(void *);
+  void *lock_arg;
+  int yield_next, waiters, closing;
   int hybrid_delivery;
   int delta_delivery;   // TINYNV_DELTA_DELIVERY: diff AR_DESC against last_delivered, patch only what changed (default OFF since 2026-10-15; =1 opts in)
   uint32_t delta_gap;   // TINYNV_DELTA_GAP: unchanged bytes two differing runs may straddle and still go as one patch
@@ -613,6 +622,9 @@ int tinynv_exec_reached(tinynv_exec_t *ex, uint64_t value);
 // Wait for everything submitted so far. The caller needs this before it reads a result, before it takes away memory the
 // engine might still be reading, and nowhere else - which is the whole point of submitting without waiting.
 int tinynv_exec_idle(tinynv_exec_t *ex);   // both timelines: the graphics channels' and, when routing, the CE channel's
+// D-M6: the same two, giving up the caller's lock (ex->unlock/relock) while they poll; for top-level synchronisation only
+int tinynv_exec_wait_yield(tinynv_exec_t *ex, uint64_t value, double seconds);
+int tinynv_exec_idle_yield(tinynv_exec_t *ex);
 // The CE channel's timeline (TINYNV_CE_ROUTE): wait for / ask about one of its values. Both are no-ops (0 / reached)
 // when routing is off or the value is 0.
 // Bring up TINYNV_CE_ROUTE at the end of tinynv_exec_init (exported for test_ce_route): sets ce_route only after the CE

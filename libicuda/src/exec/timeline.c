@@ -2,6 +2,7 @@
 // Audit: docs/audit/D-execution.md. This part: the timeline: semaphores, q_last/reserved/timeline, the waits (tinynv_exec_wait, ce_wait), idle, and the exec's
 // lifetime (init, fini). Everything else asks this file "has value V passed".
 #include "exec_internal.h"
+#include <sched.h>
 #include <stdarg.h>
 
 int exi_poison(tinynv_exec_t *ex, const char *fmt, ...) {
@@ -178,6 +179,9 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
   // whole timeout. This is normally empty; it is not when a flush failed between staging the delivery and submitting
   // the chain that would have announced it, and that is exactly the path where a hang would be hardest to read.
   // A ring that fails leaves staged work unannounced (D-H3): poisoned.
+  // D-M6: taken once, here, so a wait nested below a yielding one (none today) could never give the lock up too
+  int may_yield = ex->yield_next && ex->unlock && ex->relock;
+  ex->yield_next = 0;
   if (tinynv_submit_ring(ex->g)) { char why[200]; snprintf(why, sizeof why, "%s", tinynv_last_error());
                                    return exi_poison(ex, "staged work could not be announced (%s)", why); }
   PROF_START(ex);
@@ -388,6 +392,19 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
     // The health check (lost.c). The semaphore is host memory, so this spin touches nothing else: without it a server
     // that has gone, or a card whose windows were cleared, is found only by the timeout - 30 s later, on 2026-11-18.
     double t = exi_now();
+    // D-M6: past the first 50 us (the decode-sized waits that end sooner keep the lock, and their latency), every turn
+    // of the poll gives the caller's lock up for one scheduler yield. Nothing of the exec is read while it is given up;
+    // on taking it back, a teardown or a poisoning that happened meanwhile ends the wait.
+    if (may_yield && t - t0 > 50e-6) {
+      ex->waiters++;
+      ex->unlock(ex->lock_arg);
+      sched_yield();
+      ex->relock(ex->lock_arg);
+      ex->waiters--;
+      if (ex->closing) return tinynv_fail("the gpu was put down while this wait was in progress");
+      if (ex->poisoned) return exi_refuse(ex);
+      t = exi_now();
+    }
     if (t >= next_probe) {
       next_probe = t + PROBE_EVERY_S;
       if (tinynv_gpu_probe(ex->g, "a wait's health check")) return -1;
@@ -531,7 +548,16 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
 
 // Waiting for everything means everything, including launches that are built and not yet handed over: those have
 // timeline values nothing has been told to release, so waiting without flushing first waits out the whole timeout.
-int tinynv_exec_idle(tinynv_exec_t *ex) {
+static int idle(tinynv_exec_t *ex, int yield);
+int tinynv_exec_idle(tinynv_exec_t *ex) { return idle(ex, 0); }
+int tinynv_exec_idle_yield(tinynv_exec_t *ex) { return idle(ex, 1); }
+int tinynv_exec_wait_yield(tinynv_exec_t *ex, uint64_t value, double seconds) {
+  ex->yield_next = 1;
+  int rc = tinynv_exec_wait(ex, value, seconds);
+  ex->yield_next = 0;   // also when the wait refused before reading it
+  return rc;
+}
+static int idle(tinynv_exec_t *ex, int yield) {
   // A never-initialised exec has no gpu behind it, and every path below reaches through one - tinynv_exec_wait calls
   // tinynv_submit_ring(ex->g) first thing, which dereferences it. This used to be somebody else's problem to avoid,
   // and on 2026-09-15 the teardown did not avoid it: a refused boot called this on a zeroed struct, faulted inside a
@@ -543,7 +569,7 @@ int tinynv_exec_idle(tinynv_exec_t *ex) {
   if (tinynv_exec_flush(ex)) return -1;
   // Both channels are tried even when the first fails: a teardown deciding whether the card is quiet needs both answers,
   // and the copy channel's wait must not be skipped because compute timed out.
-  int bad = tinynv_exec_wait(ex, ex->timeline, 30.0) != 0;
+  int bad = (yield ? tinynv_exec_wait_yield(ex, ex->timeline, 30.0) : tinynv_exec_wait(ex, ex->timeline, 30.0)) != 0;
   // and the dedicated copy channel's, which is a different counter: "everything" means both
   if (ex->ce_route && exi_ce_wait(ex, ex->ce_reserved, 30.0)) bad = 1;
   if (bad) return -1;

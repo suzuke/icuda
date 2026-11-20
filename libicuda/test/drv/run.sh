@@ -53,6 +53,8 @@ run test_submit_fail pass
 run test_exec_life pass
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- $s/vecadd.sm86.cubin
+run test_exec_threads pass
+run test_null_threads pass -- $s/vecadd.sm86.cubin
 for c in vecadd.sm86 vecadd.sm90 vecadd.sm120; do run test_cubin pass -- $s/$c.cubin; done
 run test_cubin pass -- $s/printf_kernel.sm120.cubin -
 run test_api pass -- $s/vecadd.sm86.cubin 0x160
