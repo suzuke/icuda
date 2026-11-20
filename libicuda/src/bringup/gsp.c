@@ -176,10 +176,12 @@ static int gspq_wr(void *ctx, uint64_t off, const void *src, size_t n) {
 }
 static int gsp_qio(tinynv_gsp_t *gsp, tinynv_gspq_io_t *io) {
   uint64_t span = gsp->cmd_q_off + 2 * gsp->queue_size;
-  if (!gsp->queue_size || gsp->queue_size > (1ull << 30) || gsp->cmd_q_off > (1ull << 30) || span > gsp->queues.view.size)
-    return tinynv_fail("the gsp queues (%#llx + 2 x %#llx bytes) are not inside their %#llx byte window",
-                       (unsigned long long)gsp->cmd_q_off, (unsigned long long)gsp->queue_size,
-                       (unsigned long long)gsp->queues.view.size);
+  if (!gsp->queue_size || gsp->queue_size > (1ull << 30) || gsp->cmd_q_off > (1ull << 30) || span > gsp->queues.view.size) {
+    tinynv_fail("the gsp queues (%#llx + 2 x %#llx bytes) are not inside their %#llx byte window",
+                (unsigned long long)gsp->cmd_q_off, (unsigned long long)gsp->queue_size,
+                (unsigned long long)gsp->queues.view.size);
+    return -1;
+  }
   *io = (tinynv_gspq_io_t){.rd = gspq_rd, .wr = gspq_wr, .ctx = &gsp->queues.view, .span = span};
   return 0;
 }

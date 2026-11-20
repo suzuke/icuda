@@ -30,6 +30,13 @@
 #define SHT_REL 9
 #define SHT_NOBITS 8
 #define CUDA_SECTION_ALIGN 128 // what the oracle loads cubins with, and a section may ask for more
+// Bounds on what a section table may ask for (audit C-H3). Every address, offset, size, alignment and relocation offset
+// below comes from the file, so each is checked before it is added or used: a block of at most 1 GB (a bound on what
+// one module may ask the host to allocate, far above any image this driver has loaded), an alignment that is zero or a
+// power of two of at most 1 MB, a section's bytes inside the file, a relocation's 8 bytes inside the block.
+// cubin.c (module D) parses the headers; this file does not rely on what it checks.
+#define IMAGE_MAX (1ull << 30)
+#define ALIGN_MAX (1ull << 20)
 
 // the CUDA relocation types that appear in a cubin, and what each one writes
 #define R_CUDA_64 2         // the whole address, eight bytes
@@ -41,10 +48,16 @@ static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)r
 static void wr32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static void wr64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 
+// a section's bytes are inside the file
+static int in_file(const tinynv_cubin_t *c, const tinynv_section_t *s) {
+  return c->img && s->off <= c->len && s->size <= c->len - s->off;
+}
+
 // The name of the symbol a relocation names, from the string table its symbol table points at.
 static const char *strtab_name(const tinynv_cubin_t *c, const tinynv_section_t *symtab, const uint8_t *sym) {
-  if (symtab->link >= (uint32_t)c->nsections) return NULL;
+  if (c->nsections <= 0 || symtab->link >= (uint32_t)c->nsections) return NULL;
   const tinynv_section_t *str = &c->sections[symtab->link];
+  if (!in_file(c, str)) return NULL;
   uint32_t at = rd32(sym);
   if (at >= str->size) return NULL;
   const char *n = (const char *)c->img + str->off + at;
@@ -61,13 +74,17 @@ static int constbank_of(const char *name, const char **rest) {
   const char *p = after_prefix(name, ".nv.constant");
   if (!p || *p < '0' || *p > '9') return -1;
   int n = 0;
-  while (*p >= '0' && *p <= '9') n = n * 10 + (*p++ - '0');
+  while (*p >= '0' && *p <= '9') {
+    if (n > 100000) return -1;   // no bank number is this long; and n * 10 must not overflow
+    n = n * 10 + (*p++ - '0');
+  }
   *rest = p;
   return n;
 }
 
 static int grow(uint8_t **buf, size_t *len, size_t *cap, size_t want) {
   if (want <= *cap) return 0;
+  if (want > IMAGE_MAX) return tinynv_fail("cubin: a %zu byte image is past the %llu MB bound", want, IMAGE_MAX >> 20);
   size_t cap2 = *cap ? *cap : 4096;
   while (cap2 < want) cap2 *= 2;
   uint8_t *p = realloc(*buf, cap2);
@@ -90,22 +107,38 @@ static int place(const tinynv_cubin_t *c, uint64_t *addr, int with_bytes, uint8_
   size_t len = 0, cap = 0;
   uint8_t *bytes = NULL;
   *bytes_out = NULL;
-  for (int i = 0; i < c->nsections; i++)
-    if (c->sections[i].type == SHT_PROGBITS && addr[i] && addr[i] + c->sections[i].size > len) len = addr[i] + c->sections[i].size;
+  for (int i = 0; i < c->nsections; i++) {
+    const tinynv_section_t *s = &c->sections[i];
+    if (s->type != SHT_PROGBITS && s->type != SHT_NOBITS) continue;
+    if (s->align > ALIGN_MAX || (s->align & (s->align - 1)))
+      return tinynv_fail("cubin: section %s asks for an alignment of %#llx", s->sname, (unsigned long long)s->align);
+    if (s->type == SHT_PROGBITS && !in_file(c, s))
+      return tinynv_fail("cubin: section %s's %llu bytes at %#llx are not in the %zu byte file", s->sname,
+                         (unsigned long long)s->size, (unsigned long long)s->off, c->len);
+    if (addr[i] > IMAGE_MAX || s->size > IMAGE_MAX - addr[i])
+      return tinynv_fail("cubin: section %s at %#llx (%llu bytes) is past the %llu MB image bound", s->sname,
+                         (unsigned long long)addr[i], (unsigned long long)s->size, IMAGE_MAX >> 20);
+    if (s->type == SHT_PROGBITS && addr[i] && addr[i] + s->size > len) len = (size_t)(addr[i] + s->size);
+  }
   if (with_bytes && grow(&bytes, &len, &cap, len)) return -1;
 
   for (int i = 0; i < c->nsections; i++) {
     const tinynv_section_t *s = &c->sections[i];
     if (s->type != SHT_PROGBITS) continue;
-    if (addr[i]) {
-      if (with_bytes) memcpy(bytes + addr[i], c->img + s->off, s->size);
+    if (addr[i]) {   // inside the block: addr + size <= len, checked above
+      if (with_bytes && s->size) memcpy(bytes + addr[i], c->img + s->off, s->size);
       continue;
     }
     uint64_t align = s->align > CUDA_SECTION_ALIGN ? s->align : CUDA_SECTION_ALIGN;
     size_t pad = (size_t)((align - len % align) % align);
+    // len <= IMAGE_MAX, pad < ALIGN_MAX and size <= IMAGE_MAX, so the sum cannot wrap; the bound is checked here
+    if ((uint64_t)len + pad + s->size > IMAGE_MAX) {
+      free(bytes);
+      return tinynv_fail("cubin: section %s does not fit the %llu MB image bound", s->sname, IMAGE_MAX >> 20);
+    }
     if (with_bytes && grow(&bytes, &len, &cap, len + pad + s->size)) { free(bytes); return -1; }
     len += pad;
-    if (with_bytes) memcpy(bytes + len, c->img + s->off, s->size);
+    if (with_bytes && s->size) memcpy(bytes + len, c->img + s->off, s->size);
     addr[i] = len;      // and this is what the relocations and the descriptor will refer to
     len += s->size;
   }
@@ -133,6 +166,10 @@ static int place(const tinynv_cubin_t *c, uint64_t *addr, int with_bytes, uint8_
     }
     uint64_t align = s->align > CUDA_SECTION_ALIGN ? s->align : CUDA_SECTION_ALIGN;
     size_t pad = (size_t)((align - len % align) % align);
+    if ((uint64_t)len + pad + s->size > IMAGE_MAX) {
+      free(bytes);
+      return tinynv_fail("cubin: section %s does not fit the %llu MB image bound", s->sname, IMAGE_MAX >> 20);
+    }
     if (with_bytes && grow(&bytes, &len, &cap, len + pad + s->size)) { free(bytes); return -1; }
     len += pad;
     addr[i] = len;
@@ -146,7 +183,7 @@ static int place(const tinynv_cubin_t *c, uint64_t *addr, int with_bytes, uint8_
 
 int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_bytes, tinynv_image_t *out) {
   memset(out, 0, sizeof(*out));
-  if (!c->sections) return tinynv_fail("cubin: no section table; parse it first");
+  if (!c->sections || !c->img || c->nsections <= 0) return tinynv_fail("cubin: no section table; parse it first");
 
   // A private copy of the addresses: laying out assigns one to every section that had none, and the cubin itself stays
   // as it was read so a second kernel from the same cubin lays out from the same starting point.
@@ -192,18 +229,22 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     // the symbol table this relocation section indexes into
     if (s->link >= (uint32_t)c->nsections || c->sections[s->link].type != SHT_SYMTAB) continue;
     const tinynv_section_t *symtab = &c->sections[s->link];
+    if (!in_file(c, s) || !in_file(c, symtab)) {
+      tinynv_fail("cubin: %s or its symbol table is not inside the %zu byte file", s->sname, c->len);
+      goto fail;
+    }
 
     for (uint64_t off = 0; off + ent <= s->size; off += ent) {
       const uint8_t *r = c->img + s->off + off;
       uint64_t r_offset = rd64(r), r_info = rd64(r + 8);
       int64_t addend = s->type == SHT_RELA ? (int64_t)rd64(r + 16) : 0;
       uint32_t sym = (uint32_t)(r_info >> 32), type = (uint32_t)r_info;
-      if ((uint64_t)sym * 24 + 24 > symtab->size) return tinynv_fail("cubin: relocation names symbol %u, past the table", sym);
+      if ((uint64_t)sym * 24 + 24 > symtab->size) { tinynv_fail("cubin: relocation names symbol %u, past the table", sym); goto fail; }
       const uint8_t *sy = c->img + symtab->off + (uint64_t)sym * 24;
       uint16_t shndx = (uint16_t)(sy[6] | (sy[7] << 8));
       uint64_t target = 0;
       int undefined = 0;
-      if (shndx && shndx < (uint16_t)c->nsections) target = addr[shndx] + rd64(sy + 8);
+      if (shndx && (int)shndx < c->nsections) target = addr[shndx] + rd64(sy + 8);
       else {
         // An undefined symbol: something the cubin references and does not contain. In a cubin there is exactly one
         // kind, and it is worth naming rather than refusing.
@@ -234,20 +275,31 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
         // it is zero, and so could not see it. The relocation is now marked, and tinynv_image_relocate writes an
         // absolute zero (plus the addend) for it.
         const char *name = strtab_name(c, symtab, sy);
-        if (!name || (strcmp(name, "vprintf") && strcmp(name, "__assertfail")))
-          return tinynv_fail("cubin: relocation against '%s', a symbol this driver cannot resolve",
-                             name && *name ? name : "an unnamed undefined symbol");
+        if (!name || (strcmp(name, "vprintf") && strcmp(name, "__assertfail"))) {
+          tinynv_fail("cubin: relocation against '%s', a symbol this driver cannot resolve",
+                      name && *name ? name : "an unnamed undefined symbol");
+          goto fail;
+        }
         out->unresolved++;
         undefined = 1;
       }
 
+      // where it writes: eight bytes inside the block (both kinds write within the record's eight), checked here so a
+      // relocation that would land outside is refused with the image rather than when it is applied
+      uint64_t at = addr[t] + r_offset;
+      if (r_offset > IMAGE_MAX || addr[t] > IMAGE_MAX || at > len || len - at < 8) {
+        tinynv_fail("cubin: a relocation in %s writes at %#llx + %#llx, outside the %zu byte image", s->sname,
+                    (unsigned long long)addr[t], (unsigned long long)r_offset, len);
+        goto fail;
+      }
       if (out->nrelocs == cap_rel) {
+        if (cap_rel > (1 << 24)) { tinynv_fail("cubin: more than %d relocations", 1 << 24); goto fail; }
         cap_rel = cap_rel ? cap_rel * 2 : 16;
         tinynv_reloc_t *p = realloc(out->relocs, (size_t)cap_rel * sizeof(*p));
-        if (!p) { free(addr); free(bytes); tinynv_image_free(out); return tinynv_fail("out of memory for relocations"); }
+        if (!p) { tinynv_fail("out of memory for relocations"); goto fail; }
         out->relocs = p;
       }
-      out->relocs[out->nrelocs++] = (tinynv_reloc_t){.at = addr[t] + r_offset, .target = target,
+      out->relocs[out->nrelocs++] = (tinynv_reloc_t){.at = at, .target = target,
                                                     .type = type, .addend = addend, .undefined = undefined};
     }
   }
@@ -256,6 +308,12 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
   out->bytes = bytes;
   out->len = len;
   return 0;
+
+fail:   // audit L13: every refusal above used to return with the block, the addresses and the relocations still held
+  free(addr);
+  free(bytes);
+  tinynv_image_free(out);
+  return -1;
 }
 
 int tinynv_image_relocate(tinynv_image_t *im, uint64_t image_va) {
@@ -265,13 +323,13 @@ int tinynv_image_relocate(tinynv_image_t *im, uint64_t image_va) {
     uint64_t v = (r->undefined ? 0 : image_va + r->target) + (uint64_t)r->addend;
     switch (r->type) {
       case R_CUDA_64:
-        if (r->at + 8 > im->len) return tinynv_fail("relocation at %#llx is past the image", (unsigned long long)r->at);
+        if (r->at > im->len || im->len - r->at < 8) return tinynv_fail("relocation at %#llx is past the image", (unsigned long long)r->at);
         wr64(im->bytes + r->at, v);
         break;
       // these two write into the word after the one the record names, which is the instruction's immediate field
       case R_CUDA_32_LO:
       case R_CUDA_32_HI:
-        if (r->at + 8 > im->len) return tinynv_fail("relocation at %#llx is past the image", (unsigned long long)r->at);
+        if (r->at > im->len || im->len - r->at < 8) return tinynv_fail("relocation at %#llx is past the image", (unsigned long long)r->at);
         wr32(im->bytes + r->at + 4, (uint32_t)(r->type == R_CUDA_32_HI ? v >> 32 : v));
         break;
       default: return tinynv_fail("relocation type %#x is one this driver does not know", r->type);
@@ -299,10 +357,11 @@ void tinynv_image_free(tinynv_image_t *im) {
 // object in a section that is not part of the loadable block. Zero-initialised `.nv.global` (SHT_NOBITS) IS part of it:
 // place() appends it as zeroes after the PROGBITS sections.
 int tinynv_cubin_global(const tinynv_cubin_t *c, const char *name, uint64_t *image_off, uint64_t *size) {
-  if (!c->sections || !name) return tinynv_fail("cubin: no section table, or no name to look for");
+  if (!c->sections || !c->img || !name) return tinynv_fail("cubin: no section table, or no name to look for");
   for (int i = 0; i < c->nsections; i++) {
     const tinynv_section_t *symtab = &c->sections[i];
     if (symtab->type != SHT_SYMTAB) continue;
+    if (!in_file(c, symtab)) return tinynv_fail("cubin: symbol table %s is not inside the %zu byte file", symtab->sname, c->len);
     for (uint64_t off = 0; off + 24 <= symtab->size; off += 24) {
       const uint8_t *sy = c->img + symtab->off + off;
       const char *n = strtab_name(c, symtab, sy);
@@ -312,13 +371,13 @@ int tinynv_cubin_global(const tinynv_cubin_t *c, const char *name, uint64_t *ima
       uint64_t value = rd64(sy + 8), sz = rd64(sy + 16);
       if (type != 1 /* STT_OBJECT */)
         return tinynv_fail("cubin: '%s' is a symbol of type %u, not a data object, so it has no global to hand out", name, type);
-      if (!shndx || shndx >= (uint16_t)c->nsections)
+      if (!shndx || (int)shndx >= c->nsections)
         return tinynv_fail("cubin: '%s' is not defined in this module (section index %u)", name, shndx);
       const tinynv_section_t *s = &c->sections[shndx];
       if (s->type != SHT_PROGBITS && s->type != SHT_NOBITS)
         return tinynv_fail("cubin: '%s' lives in %s, a section of type %u that is not part of the loadable image", name,
                            s->sname, s->type);
-      if (value + sz > s->size)
+      if (value > s->size || sz > s->size - value)
         return tinynv_fail("cubin: '%s' claims %llu bytes at %llu of %s, which holds %llu", name, (unsigned long long)sz,
                            (unsigned long long)value, s->sname, (unsigned long long)s->size);
       uint64_t *addr = calloc((size_t)c->nsections, sizeof(uint64_t));

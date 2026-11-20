@@ -245,19 +245,19 @@ static void bad_align(void) {
   end();
 }
 
-int main(void) {
+static const struct { const char *name; void (*run)(void); } cases[] = {
+  {"control", control}, {"place_wrap", place_wrap}, {"grow_hang", grow_hang}, {"reloc_wrap", reloc_wrap},
+  {"section_outside_file", section_outside_file}, {"rela_outside_file", rela_outside_file},
+  {"symtab_outside_file", symtab_outside_file}, {"reloc_past_image", reloc_past_image},
+  {"strtab_outside_file", strtab_outside_file}, {"global_wrap", global_wrap}, {"bad_align", bad_align},
+};
+
+// with an argument, that case alone (so a case that crashes the unfixed code does not hide the ones after it)
+int main(int argc, char **argv) {
+  setvbuf(stdout, NULL, _IONBF, 0);   // a hang ends in _exit: nothing may be left in a buffer
   signal(SIGALRM, on_alarm);
-  control();
-  place_wrap();
-  grow_hang();
-  reloc_wrap();
-  section_outside_file();
-  rela_outside_file();
-  symtab_outside_file();
-  reloc_past_image();
-  strtab_outside_file();
-  global_wrap();
-  bad_align();
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+    if (argc < 2 || !strcmp(argv[1], cases[i].name)) cases[i].run();
   printf(fails ? "image bounds: %d of %d checks failed\n" : "image bounds: all %d checks passed\n", fails ? fails : checks, checks);
-  return fails ? 1 : 0;
+  return fails || !checks ? 1 : 0;
 }

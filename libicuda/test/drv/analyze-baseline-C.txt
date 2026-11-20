@@ -1,11 +1,10 @@
 # Module C (bring-up): clang --analyze findings in macuda 4dfe821's own files, carried by the port unchanged and not
 # yet triaged (no audit ran the analyzer). ID|file|function|checker|message. Delete a line in the commit that fixes it.
-# macuda lines: flcn.c:251, :513; gsp.c:1795; image.c:34; pt.c:478; vbios.c:50, 52, 54 (find_expansion_rom) and
+# macuda lines: flcn.c:251, :513; gsp.c:1795; pt.c:478; vbios.c:50, 52, 54 (find_expansion_rom) and
 # :80, 84, 88, 91, 96 (find_fwsec_desc).
 C-SA1|libicuda/src/bringup/flcn.c|flcn_prep_booter|core.CallAndMessage|2nd function call argument is an uninitialized value
 C-SA2|libicuda/src/bringup/flcn.c|tinynv_flcn_unload_prepare|core.UndefinedBinaryOperatorResult|The left operand of '>' is a garbage value
 C-SA3|libicuda/src/bringup/gsp.c|rpc_set_registry_table|deadcode.DeadStores|Value stored to 'at' is never read
-C-SA4|libicuda/src/bringup/image.c|rd32|core.NullDereference|Array access (from variable 'p') results in a null pointer dereference
 C-SA5|libicuda/src/bringup/pt.c|valloc_unwind|core.NullDereference|Dereference of null pointer
 C-SA6|libicuda/src/bringup/vbios.c|find_expansion_rom|core.UndefinedBinaryOperatorResult|The right operand of '+' is a garbage value
 C-SA6|libicuda/src/bringup/vbios.c|find_expansion_rom|core.UndefinedBinaryOperatorResult|The left operand of '*' is a garbage value
