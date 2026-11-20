@@ -21,6 +21,7 @@
 // elf_loader on the same cubins.
 #include "cubin.h"
 #include "tinynv_internal.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -64,6 +65,19 @@ static const char *strtab_name(const tinynv_cubin_t *c, const tinynv_section_t *
   return memchr(n, 0, (size_t)(str->size - at)) ? n : NULL;   // must be terminated inside the table
 }
 
+// A section that has bytes in the loadable block: PROGBITS, or NOBITS with a size (an empty NOBITS section is given no
+// place). Nothing else may be a relocation's target or a symbol's home: it keeps its declared address, which is 0 in a
+// cubin, and so would resolve to the start of the image.
+static int placed(const tinynv_section_t *s) {
+  return s->type == SHT_PROGBITS || (s->type == SHT_NOBITS && s->size);
+}
+
+typedef struct { uint64_t lo, hi; int i; } span_t;
+static int span_cmp(const void *a, const void *b) {
+  const span_t *x = a, *y = b;
+  return x->lo < y->lo ? -1 : x->lo > y->lo;
+}
+
 static const char *after_prefix(const char *s, const char *prefix) {
   size_t n = strlen(prefix);
   return strncmp(s, prefix, n) ? NULL : s + n;
@@ -89,7 +103,12 @@ static int grow(uint8_t **buf, size_t *len, size_t *cap, size_t want) {
   while (cap2 < want) cap2 *= 2;
   uint8_t *p = realloc(*buf, cap2);
   if (!p) return tinynv_fail("out of memory for a %zu byte image", cap2);
-  memset(p + *len, 0, cap2 - *len);
+  // Everything past the old CAPACITY is new and zeroed. It used to start at *len, and the first call is given the whole
+  // declared length as *len, so the gaps below declared addresses and declared NOBITS data went to the device as
+  // whatever the heap held (verifier, img1 E; test_image_bounds gaps_are_zero). Below the old capacity every byte was
+  // either zeroed here before or copied from a section.
+  (void)len;
+  memset(p + *cap, 0, cap2 - *cap);
   *buf = p;
   *cap = cap2;
   return 0;
@@ -175,6 +194,28 @@ static int place(const tinynv_cubin_t *c, uint64_t *addr, int with_bytes, uint8_
     addr[i] = len;
     len += s->size;
   }
+
+  // NO TWO PLACED SECTIONS OVERLAP. A NOBITS section declared at an address inside the code had its zeroes and its
+  // relocations land on .text.k (verifier, img1 F); two declared PROGBITS sections could likewise overwrite each other.
+  // Neither is a layout a compiler produces, and either loads a kernel that is silently wrong: refused.
+  int nspan = 0;
+  span_t *sp = calloc((size_t)c->nsections, sizeof *sp);
+  if (!sp) { free(bytes); return tinynv_fail("out of memory for %d section spans", c->nsections); }
+  for (int i = 0; i < c->nsections; i++)
+    if (placed(&c->sections[i]) && c->sections[i].size)
+      sp[nspan++] = (span_t){addr[i], addr[i] + c->sections[i].size, i};   // bounded by IMAGE_MAX above
+  qsort(sp, (size_t)nspan, sizeof *sp, span_cmp);
+  for (int k = 1; k < nspan; k++)
+    if (sp[k].lo < sp[k - 1].hi) {
+      int a = sp[k - 1].i, b = sp[k].i;
+      free(sp);
+      free(bytes);
+      return tinynv_fail("cubin: sections %s [%#llx, %#llx) and %s [%#llx, %#llx) overlap in the image",
+                         c->sections[a].sname, (unsigned long long)addr[a],
+                         (unsigned long long)(addr[a] + c->sections[a].size), c->sections[b].sname,
+                         (unsigned long long)addr[b], (unsigned long long)(addr[b] + c->sections[b].size));
+    }
+  free(sp);
   *bytes_out = bytes;
   *len_out = len;
   *cap_out = cap;
@@ -214,28 +255,57 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
   // The relocations, resolved to image offsets on both ends: where to write, and what to write there. A layout-only
   // request stops here: they are a property of the image, applied once when it is uploaded, and a caller asking where a
   // second kernel's code sits has no use for another copy of them.
-  int cap_rel = 0;
+  int cap_rel = 0, skipped = 0;
   if (!with_bytes) { free(addr); out->len = len; return 0; }
   for (int i = 0; i < c->nsections; i++) {
     const tinynv_section_t *s = &c->sections[i];
     if (s->type != SHT_RELA && s->type != SHT_REL) continue;
     uint64_t ent = s->type == SHT_RELA ? 24 : 16;
     const char *target = after_prefix(s->sname, s->type == SHT_RELA ? ".rela" : ".rel");
-    if (!target || !*target || !strcmp(target, ".eh_frame")) continue; // the oracle skips these: debug data, not code
-    // NEVER SECTION 0. A relocation section called just ".rela" names "", which is the null section's name; the base
-    // image.c took section 0 as the target and wrote 8 bytes before the block (module D's verifier, vecadd.sm90.cubin;
-    // test_image_bounds reloc_null_target). The search starts at 1, and an empty name is skipped above.
+    if (target && !strcmp(target, ".eh_frame")) continue; // the oracle skips these: debug data, not code
+    // THE TARGET, BY INDEX. A loaded kernel must never come out silently wrong, so a relocation section that is
+    // inconsistent or ambiguous refuses the load, and one is skipped only when its target is unambiguously not loaded.
+    //   - sh_info names the target (every relocation section of the repo's cubins has it, and it always agrees with the
+    //     name). Its name must then be the one the relocation section's own name gives.
+    //   - Without a usable sh_info the name is all there is, and exactly one section may have it: the first of two
+    //     ".nv.constant3"s, an unplaced one, used to win, and the placed bank's relocations were dropped (verifier img2;
+    //     test_image_bounds dup_name_target). A name that matches nothing is refused, not ignored (img1 C).
+    //   - Never section 0: a section called just ".rela" names "", the null section's name; the base image.c took
+    //     section 0 and wrote 8 bytes before the block (module D's verifier; reloc_null_target).
     int t = -1;
-    for (int j = 1; j < c->nsections; j++) if (!strcmp(c->sections[j].sname, target)) { t = j; break; }
-    if (t < 0) continue;
-    // Only PROGBITS and NOBITS sections are placed in the block. Any other keeps its declared address, 0 in a cubin, so
-    // relocating it patched the first bytes of the image - another section's. Nothing of it is uploaded: skip it, as the
-    // oracle skips `.eh_frame` (libicuda/docs/cubin.md, recommendation 2; test_image_bounds reloc_target_not_loaded).
-    if (c->sections[t].type != SHT_PROGBITS && c->sections[t].type != SHT_NOBITS) continue;
-
-    // the symbol table this relocation section indexes into
-    if (s->link >= (uint32_t)c->nsections || c->sections[s->link].type != SHT_SYMTAB) continue;
+    if (s->info > 0 && s->info < (uint32_t)c->nsections) {
+      t = (int)s->info;
+      if (!target || strcmp(c->sections[t].sname, target)) {
+        tinynv_fail("cubin: %s relocates section %u, %s, which its name does not name", s->sname, s->info,
+                    c->sections[t].sname);
+        goto fail;
+      }
+    } else {
+      int n = 0;
+      for (int j = 1; target && *target && j < c->nsections; j++)
+        if (!strcmp(c->sections[j].sname, target)) { if (!n++) t = j; }
+      if (n != 1) {
+        tinynv_fail("cubin: %s names %s as its target, and %d sections have that name", s->sname,
+                    target && *target ? target : "no section", n);
+        goto fail;
+      }
+    }
+    // the symbol table this relocation section indexes into: anything else is refused, not skipped (img1 B)
+    if (s->link == 0 || s->link >= (uint32_t)c->nsections || c->sections[s->link].type != SHT_SYMTAB) {
+      tinynv_fail("cubin: %s's symbol table (section %u) is not a symbol table", s->sname, s->link);
+      goto fail;
+    }
     const tinynv_section_t *symtab = &c->sections[s->link];
+    // A target that is not placed (neither PROGBITS nor NOBITS with a size) has no bytes in the block: it keeps its
+    // declared address, 0, and relocating it patched the first bytes of the image - another section's. Nothing of it is
+    // uploaded, so there is nothing to patch: skipped, as the oracle skips `.eh_frame`, and said once per image
+    // (libicuda/docs/cubin.md, recommendation 2; test_image_bounds reloc_target_not_loaded).
+    if (!placed(&c->sections[t])) {
+      if (!skipped++)
+        fprintf(stderr, "tinynv: cubin: relocations of %s skipped: %s is not part of the loaded image\n", s->sname,
+                c->sections[t].sname);
+      continue;
+    }
     if (!in_file(c, s) || !in_file(c, symtab)) {
       tinynv_fail("cubin: %s or its symbol table is not inside the %zu byte file", s->sname, c->len);
       goto fail;
@@ -251,8 +321,18 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
       uint16_t shndx = (uint16_t)(sy[6] | (sy[7] << 8));
       uint64_t target = 0;
       int undefined = 0;
-      if (shndx && (int)shndx < c->nsections) target = addr[shndx] + rd64(sy + 8);
-      else {
+      if (shndx) {
+        // A DEFINED SYMBOL IS IN THE IMAGE: in a placed section, at most at its end. One in an unplaced section, an empty
+        // NOBITS section, past its section, or with a special index (SHN_ABS, SHN_COMMON, ...) resolved to the start of
+        // the image or beyond its section (verifier img1 A, img2; test_image_bounds sym_not_in_image).
+        uint64_t value = rd64(sy + 8);
+        if ((int)shndx >= c->nsections || !placed(&c->sections[shndx]) || value > c->sections[shndx].size) {
+          tinynv_fail("cubin: a relocation in %s names symbol %u, at %#llx of section %u, which is not in the image",
+                      s->sname, sym, (unsigned long long)value, shndx);
+          goto fail;
+        }
+        target = addr[shndx] + value;   // both bounded by IMAGE_MAX
+      } else {
         // An undefined symbol: something the cubin references and does not contain. In a cubin there is exactly one
         // kind, and it is worth naming rather than refusing.
         //
@@ -385,9 +465,9 @@ int tinynv_cubin_global(const tinynv_cubin_t *c, const char *name, uint64_t *ima
       if (!shndx || (int)shndx >= c->nsections)
         return tinynv_fail("cubin: '%s' is not defined in this module (section index %u)", name, shndx);
       const tinynv_section_t *s = &c->sections[shndx];
-      if (s->type != SHT_PROGBITS && s->type != SHT_NOBITS)
-        return tinynv_fail("cubin: '%s' lives in %s, a section of type %u that is not part of the loadable image", name,
-                           s->sname, s->type);
+      if (!placed(s))
+        return tinynv_fail("cubin: '%s' lives in %s, a section of type %u and %llu bytes that is not part of the "
+                           "loadable image", name, s->sname, s->type, (unsigned long long)s->size);
       if (value > s->size || sz > s->size - value)
         return tinynv_fail("cubin: '%s' claims %llu bytes at %llu of %s, which holds %llu", name, (unsigned long long)sz,
                            (unsigned long long)value, s->sname, (unsigned long long)s->size);

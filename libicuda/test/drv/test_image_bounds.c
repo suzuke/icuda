@@ -369,6 +369,184 @@ static void empty_first_progbits(void) {
   end();
 }
 
+// 16-21: THE RULE (coordinator, after the verifier's probes img1.c and img2.c): a loaded kernel never comes out silently
+// wrong. An inconsistent or ambiguous cubin is refused. A relocation is skipped only when its target section is
+// unambiguously not loaded.
+static void put_sym(int i, uint32_t name, uint8_t info, uint16_t shndx, uint64_t value) {
+  uint8_t *y = file + 0x1000 + 24 * i;
+  memset(y, 0, 24);
+  memcpy(y, &name, 4); y[4] = info; memcpy(y + 6, &shndx, 2); memcpy(y + 8, &value, 8);
+}
+static void put_rela(int i, uint64_t off, uint32_t sym, uint32_t type) {
+  uint64_t r[3] = {off, ((uint64_t)sym << 32) | type, 0};
+  memcpy(file + 0x2000 + 24 * i, r, sizeof r);
+}
+
+// 16. Two sections called .nv.constant3, an unplaced one first: the name matched the unplaced one and the placed bank's
+// relocations were dropped (verifier img2). By index (sh_info) the placed one is relocated; by name, the ambiguity is
+// refused.
+static void dup_name_target(void) {
+  begin("dup_name_target");
+  memset(file, 0, sizeof file);
+  put_sym(1, 0, 1, 1, 0);
+  put_rela(0, 8, 1, 2);
+  tinynv_section_t s[7] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+    {.sname = ".rela.nv.constant3", .type = RELA, .off = 0x2000, .size = 24, .link = 2, .info = 6},
+    {.sname = ".nv.constant3", .type = 0x70000000, .off = 0x200, .size = 0x40},
+    {.sname = ".strtab", .type = STRTAB, .off = 0x3000, .size = 0x10},
+    {.sname = ".nv.constant3", .type = PROGBITS, .off = 0x300, .size = 0x40},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 7, "k", &im);
+  CHECK(rc == 0 && im.nrelocs == 1 && im.constbuf[3].used && im.relocs[0].at == im.constbuf[3].off + 8,
+        "dup_name_target: by sh_info, the placed bank is relocated (rc %d, %d relocations)", rc, rc ? 0 : im.nrelocs);
+  if (!rc) tinynv_image_free(&im);
+  s[3].info = 0;
+  rc = image(s, 7, "k", &im);
+  CHECK(rc != 0, "dup_name_target: by name, two sections called .nv.constant3 are refused");
+  if (!rc) tinynv_image_free(&im);
+  s[3].info = 1;   // an sh_info that names another section than the relocation section's own name does
+  rc = image(s, 7, "k", &im);
+  CHECK(rc != 0, "dup_name_target: sh_info and the name disagree: refused");
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
+// 17. A symbol that is not in the image: in a section that is not placed, in an empty NOBITS section, past its own
+// section's end, or with a special section index (SHN_ABS). Each resolved to the start of the image (verifier img1 A,
+// img2), so a relocation pointed code at whatever sits there.
+static void sym_not_in_image(void) {
+  begin("sym_not_in_image");
+  static const char *what[] = {"in an unplaced section", "in an empty NOBITS section", "past its section's end",
+                               "SHN_ABS named vprintf"};
+  for (int kind = 0; kind < 4; kind++) {
+    memset(file, 0, sizeof file);
+    memcpy(file + 0x3000, "\0g\0vprintf", 11);
+    put_sym(1, kind == 3 ? 3 : 1, 1, kind == 0 ? 4 : kind == 1 ? 6 : kind == 2 ? 1 : 0xfff1, kind == 2 ? 0x101 : 0);
+    put_rela(0, 0, 1, 2);
+    tinynv_section_t s[7] = {
+      {.sname = "", .type = 0},
+      {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+      {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48, .link = 5},
+      {.sname = ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24, .link = 2, .info = 1},
+      {.sname = ".nv.info", .type = 0x70000000, .off = 0x200, .size = 0x100},
+      {.sname = ".strtab", .type = STRTAB, .off = 0x3000, .size = 0x10},
+      {.sname = ".nv.global", .type = NOBITS, .size = 0},
+    };
+    tinynv_image_t im;
+    int rc = image(s, 7, "k", &im);
+    CHECK(rc != 0, "sym_not_in_image: a symbol %s is refused (accepted with %d relocations)", what[kind],
+          rc ? 0 : im.nrelocs);
+    if (!rc) tinynv_image_free(&im);
+  }
+  end();
+}
+
+// 18. A relocation section whose sh_link is not a symbol table, or names no section: every relocation in it was dropped
+// and the kernel loaded unrelocated (verifier img1 B). A relocation section whose target exists nowhere, likewise (C).
+static void reloc_section_broken(void) {
+  begin("reloc_section_broken");
+  memset(file, 0, sizeof file);
+  put_sym(1, 0, 1, 1, 0);
+  put_rela(0, 0, 1, 2);
+  static const char *what[] = {"sh_link to a string table", "sh_link past the table", "a target that does not exist"};
+  for (int kind = 0; kind < 3; kind++) {
+    tinynv_section_t s[5] = {
+      {.sname = "", .type = 0},
+      {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+      {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48, .link = 4},
+      {.sname = kind == 2 ? ".rela.text.kk" : ".rela.text.k", .type = RELA, .off = 0x2000, .size = 24,
+       .link = kind == 0 ? 4u : kind == 1 ? 99u : 2u},
+      {.sname = ".strtab", .type = STRTAB, .off = 0x3000, .size = 0x10},
+    };
+    tinynv_image_t im;
+    int rc = image(s, 5, "k", &im);
+    CHECK(rc != 0, "reloc_section_broken: %s is refused (accepted with %d relocations)", what[kind], rc ? 0 : im.nrelocs);
+    if (!rc) tinynv_image_free(&im);
+  }
+  end();
+}
+
+// 19. A NOBITS section declared at an address inside the code: its zeroes and its relocations land on .text.k
+// (verifier img1 F). Placed sections may not overlap; two declared PROGBITS sections likewise.
+static void sections_overlap(void) {
+  begin("sections_overlap");
+  memset(file, 0, sizeof file);
+  put_sym(1, 0, 1, 1, 0);
+  put_rela(0, 0, 1, 2);
+  tinynv_section_t s[5] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48},
+    {.sname = ".rela.nv.global", .type = RELA, .off = 0x2000, .size = 24, .link = 2, .info = 4},
+    {.sname = ".nv.global", .type = NOBITS, .size = 0x40, .addr = 0x10},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 5, "k", &im);
+  CHECK(rc != 0, "sections_overlap: NOBITS at 0x10 over .text.k is refused (relocation at %#llx)",
+        rc || !im.nrelocs ? 0ull : (unsigned long long)im.relocs[0].at);
+  if (!rc) tinynv_image_free(&im);
+  tinynv_section_t d[3] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100, .addr = 0x1000},
+    {.sname = ".nv.constant2", .type = PROGBITS, .off = 0x200, .size = 0x100, .addr = 0x1080},
+  };
+  rc = image(d, 3, "k", &im);
+  CHECK(rc != 0, "sections_overlap: two declared PROGBITS sections overlapping are refused");
+  if (!rc) tinynv_image_free(&im);
+  // the same overlap through a global lookup: "x", an 8-byte object at the start of the overlapping .nv.global
+  memcpy(file + 0x3000, "\0x", 3);
+  put_sym(1, 1, 1, 3, 0);
+  memcpy(file + 0x1000 + 24 + 16, &(uint64_t){8}, 8);
+  tinynv_section_t g[5] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x100},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x1000, .size = 48, .link = 4},
+    {.sname = ".nv.global", .type = NOBITS, .size = 0x40, .addr = 0x10},
+    {.sname = ".strtab", .type = STRTAB, .off = 0x3000, .size = 0x10},
+  };
+  uint64_t goff = 0, gsz = 0;
+  tinynv_cubin_t gc = {.img = file, .len = sizeof file, .nsections = 5, .sections = g};
+  rc = tinynv_cubin_global(&gc, "x", &goff, &gsz);
+  CHECK(rc != 0, "sections_overlap: a global lookup in that layout is refused too (x at %#llx)", (unsigned long long)goff);
+  g[3].addr = 0;   // the control: appended after the code, the same global is found
+  rc = tinynv_cubin_global(&gc, "x", &goff, &gsz);
+  CHECK(rc == 0 && goff == 0x100 && gsz == 8, "sections_overlap: control: x at %#llx (%s)", (unsigned long long)goff,
+        rc ? tinynv_last_error() : "");
+  end();
+}
+
+// 20. EVERY BYTE OF THE IMAGE THAT NO SECTION FILLS IS ZERO: the gap below a declared address and declared NOBITS data
+// went to the device as whatever the heap held (grow() zeroed only past the length it was given, and the first call is
+// given the whole declared length; verifier img1 E). The heap is dirtied first, so stale bytes would show.
+static void gaps_are_zero(void) {
+  begin("gaps_are_zero");
+  for (int round = 0; round < 8; round++) {   // reuse a freed, dirty block of the size the image will ask for
+    uint8_t *junk = malloc(4096);
+    if (junk) { memset(junk, 0xa5, 4096); free(junk); }
+  }
+  memset(file, 0, sizeof file);
+  memset(file + 0x100, 0x11, 0x10);
+  tinynv_section_t s[3] = {
+    {.sname = "", .type = 0},
+    {.sname = ".text.k", .type = PROGBITS, .off = 0x100, .size = 0x10, .addr = 0x800},
+    {.sname = ".nv.global", .type = NOBITS, .size = 0x100, .addr = 0x200},
+  };
+  tinynv_image_t im;
+  int rc = image(s, 3, "k", &im);
+  size_t stale = 0, first = 0;
+  if (!rc)
+    for (size_t i = 0; i < im.len; i++)
+      if ((i < 0x800 || i >= 0x810) && im.bytes[i] && !stale++) first = i;
+  CHECK(rc == 0 && im.len == 0x810 && !stale, "gaps_are_zero: %zu non-zero bytes outside .text.k (first at %#zx)",
+        stale, first);
+  if (!rc) tinynv_image_free(&im);
+  end();
+}
+
 // 11. REPEATED REFUSED LOADS DO NOT GROW THE HEAP (audit L13; module D's fuzz_cubin found it as a leak of up to the
 // 256 MiB layout bound per cuModuleLoadData). Every refusal in the relocation loop used to return with the laid-out
 // block, the section addresses and the relocations collected so far still allocated, and neither caller can free the
@@ -436,6 +614,9 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
   {"refused_load_leak", refused_load_leak}, {"reloc_target_not_loaded", reloc_target_not_loaded},
   {"reloc_null_target", reloc_null_target}, {"reloc_past_its_section", reloc_past_its_section},
   {"empty_first_progbits", empty_first_progbits},
+  {"dup_name_target", dup_name_target}, {"sym_not_in_image", sym_not_in_image},
+  {"reloc_section_broken", reloc_section_broken}, {"sections_overlap", sections_overlap},
+  {"gaps_are_zero", gaps_are_zero},
 };
 
 // with an argument, that case alone (so a case that crashes the unfixed code does not hide the ones after it)
