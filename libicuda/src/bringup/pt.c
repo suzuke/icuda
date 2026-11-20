@@ -553,9 +553,9 @@ static uint64_t round_up_u(uint64_t v, uint64_t a) { return (v + a - 1) / a * a;
 
 int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_access, int uncached, int force_devmem,
                            int zero, tinynv_vmap_t *out) {
-  // AUDIT C-M4 (pt.c:546, "zero not honoured"): left for module work. -Wunused-parameter found it in the port (macuda
-  // built with -Wno-unused-parameter): `zero` is never read, so a caller's request for zeroed memory is not honoured
-  (void)zero;
+  // audit M4 (pt.c:546): `zero` was never read (-Wunused-parameter found it in the port), so a request for zeroed
+  // memory was not honoured. Host memory is zeroed below; video memory zeroed by the processor is only what the window
+  // reaches, and no caller asks for it, so a request for it is refused rather than half kept.
   memset(out, 0, sizeof(*out));
   // audit M1: refused before any rounding, so a size near 2^64 cannot round to 0 and come back mapped to nothing
   if (tinynv_mm_size_ok(size, 0, "buffer")) return -1;
@@ -573,6 +573,8 @@ int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_acc
 
   // Host memory the GPU reads across the bus. Everything the processor must fill and the GPU must read goes here on a
   // small bar card, because the window onto video memory is too small to be the meeting point.
+  if (zero && !host)
+    return tinynv_fail("zeroed video memory is not provided by alloc_buffer (only host memory is zeroed here)");
   if (host) {
     size = round_up_u(size, PAGE);
     // The backend decides the real size, and it is not always the one asked for: the dext allocates in the host's page
@@ -581,17 +583,23 @@ int tinynv_mm_alloc_buffer(tinynv_mm_t *mm, uint64_t size, int host, int cpu_acc
     // arithmetic in map_range, which is where this was found. Every host allocation in the recorded boot is megabytes
     // and a whole number of granules, so nothing before now could have noticed.
     int rc = icd_dma_alloc(mm->dev->pci, size, &out->dma);
-    // AUDIT C-L11 / D-L16 (pt.c:569-582): left for module work (the DMA buffer leaks when the VA allocation fails)
     if (rc != ICD_OK) return tinynv_fail_xport(mm->dev->pci, rc, "allocating host memory for a buffer");
+    if (zero && out->dma.va) memset(out->dma.va, 0, out->dma.size);   // host memory: no device operation
     if (out->dma.npages * PAGE > size) size = out->dma.npages * PAGE;
+    // audit L11 (pt.c:569-582): the DMA buffer is given back when the address range or the range list is refused
     uint64_t va = tinynv_mm_alloc_va(mm, size, PAGE);
-    if (va == TINYNV_BAD_ADDR) return -1;
+    if (va == TINYNV_BAD_ADDR) { icd_dma_free(mm->dev->pci, &out->dma); memset(out, 0, sizeof(*out)); return -1; }
     out->in_sysmem = 1;
     out->va = va;
     out->size = size;
     out->nranges = (int)out->dma.npages;
-    if (!(out->ranges = calloc(out->dma.npages ? out->dma.npages : 1, sizeof(*out->ranges))))
+    if (!(out->ranges = calloc(out->dma.npages ? out->dma.npages : 1, sizeof(*out->ranges)))) {
+      tinynv_va_ledger_free(va, size);
+      tinynv_tlsf_release(mm->va, va);
+      icd_dma_free(mm->dev->pci, &out->dma);
+      memset(out, 0, sizeof(*out));
       return tinynv_fail("out of memory for an allocation's ranges");
+    }
     // described a page at a time, which is what the oracle passes and what the page tables then have to write out
     for (size_t i = 0; i < out->dma.npages; i++)
       out->ranges[i] = (tinynv_paddr_range_t){.paddr = out->dma.pages[i], .size = PAGE};

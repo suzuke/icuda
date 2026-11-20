@@ -1,9 +1,11 @@
-// Module C (docs/audit/C-bringup.md M1): the memory manager's size arithmetic, on a fake card (the stub test_mm uses).
+// Module C (docs/audit/C-bringup.md M1, M4): the memory manager's size arithmetic and its zeroing contract, on a fake
+// card (the stub test_mm uses, plus host memory the stub fills with 0xaa so "zeroed" is observable).
 // Each case runs in a child with a 5 s alarm, so the hang M1 describes is a failure of that case and not of the run.
 //   usage: test_mm_bounds [CASE...]
 #include "mmu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
+#include "tlsf.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +27,22 @@ static int bar_info(icd_dev_t *p, int bar, uint64_t *base, uint64_t *size) {
   if (size) *size = WINDOW;
   return ICD_OK;
 }
-static const struct icd_dev_ops stub_ops = {.bar_info = bar_info};
+static int dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
+  (void)d;
+  size_t np = (size + 4095) / 4096;
+  out->va = malloc(np * 4096);
+  out->pages = calloc(np, sizeof(uint64_t));
+  if (!out->va || !out->pages) return ICD_EFULL;
+  memset(out->va, 0xaa, np * 4096);   // what a reused host buffer may hold
+  for (size_t i = 0; i < np; i++) out->pages[i] = 0x80000000ull + i * 4096;
+  out->size = np * 4096;
+  out->npages = np;
+  out->view = (icd_bar_t){.ptr = out->va, .size = out->size};
+  return ICD_OK;
+}
+static int dma_frees;
+static void dma_free(icd_dev_t *d, icd_dma_t *dma) { (void)d; free(dma->va); free(dma->pages); dma_frees++; }
+static const struct icd_dev_ops stub_ops = {.bar_info = bar_info, .dma_alloc = dma_alloc, .dma_free = dma_free};
 static icd_dev_t stub_pci = {.ops = &stub_ops, .name = "test"};
 static uint32_t *regs;
 static int reg_rd(const icd_bar_t *m, uint64_t off, void *dst, size_t n) {
@@ -106,14 +123,70 @@ static void palloc_wrap(void) {
         "that rounds to 0 was granted");
 }
 
+// ---- M4 ----
+// physical memory past the window: take what lies below it first
+static void fill_window(void) {
+  uint64_t top = mm.pa.base;
+  while (top < WINDOW) {
+    uint64_t p = tinynv_mm_palloc(&mm, 16u << 20, 4096, 0, TINYNV_REGION_VRAM);
+    if (p == TINYNV_BAD_ADDR) break;
+    top = p + (16u << 20);
+  }
+}
+static void palloc_zero_past_window(void) {
+  fill_window();
+  uint64_t used = tinynv_tlsf_used(mm.pa.alloc);
+  uint64_t p = tinynv_mm_palloc(&mm, 1u << 20, 4096, 1, TINYNV_REGION_VRAM);
+  CHECK(p == TINYNV_BAD_ADDR, "a zeroed allocation at %#llx, past the %#x byte window, was granted unzeroed",
+        (unsigned long long)p, WINDOW);
+  CHECK(tinynv_tlsf_used(mm.pa.alloc) == used, "the refused allocation was not given back (%#llx -> %#llx used)",
+        (unsigned long long)used, (unsigned long long)tinynv_tlsf_used(mm.pa.alloc));
+}
+static void boot_mem_past_window(void) {
+  fill_window();
+  uint64_t used = tinynv_tlsf_used(mm.pa.alloc);
+  tinynv_bootmem_t b;
+  static const uint8_t image[64] = {1, 2, 3};
+  CHECK(tinynv_alloc_boot_mem(&mm, sizeof image, image, 0, &b), "a boot image past the window was accepted");
+  CHECK(tinynv_tlsf_used(mm.pa.alloc) == used, "the refused boot image's video memory was not given back");
+}
+static void boot_mem_control(void) {
+  tinynv_bootmem_t b;
+  static const uint8_t image[64] = {1, 2, 3};
+  CHECK(!tinynv_alloc_boot_mem(&mm, sizeof image, image, 0, &b), "a boot image inside the window was refused: %s",
+        tinynv_last_error());
+  CHECK(b.paddr + 4096 <= WINDOW && !memcmp((uint8_t *)dev.vram.ptr + b.paddr, image, sizeof image), "the image is not there");
+}
+static void buffer_zero_host(void) {
+  tinynv_vmap_t m;
+  CHECK(!tinynv_mm_alloc_buffer(&mm, 3 * 4096, 1, 1, 0, 0, 1, &m), "a zeroed host buffer was refused: %s", tinynv_last_error());
+  int dirty = 0;
+  for (size_t i = 0; i < m.dma.size; i++) dirty += ((uint8_t *)m.dma.va)[i] != 0;
+  CHECK(!dirty, "a host buffer asked for zeroed has %d non-zero bytes", dirty);
+  tinynv_vmap_free(&mm, &m);
+}
+static void buffer_host_va_refused(void) {   // L11: the DMA buffer goes back when the address range is refused
+  mm.wedged = 0;
+  tinynv_vmap_t m;
+  // take the address space so the next range cannot be had
+  for (uint64_t sz = TINYNV_MM_SIZE_MAX >> 1; sz >= 4096; sz >>= 1)
+    while (tinynv_mm_alloc_va(&mm, sz, 4096) != TINYNV_BAD_ADDR) {}
+  int before = dma_frees;
+  CHECK(tinynv_mm_alloc_buffer(&mm, 4096, 1, 1, 0, 0, 0, &m), "a buffer with no address range left was granted");
+  CHECK(dma_frees == before + 1, "the host buffer was not given back (%d frees)", dma_frees - before);
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
+    {"palloc_zero_past_window", palloc_zero_past_window}, {"boot_mem_past_window", boot_mem_past_window},
+    {"boot_mem_control", boot_mem_control}, {"buffer_zero_host", buffer_zero_host},
+    {"buffer_host_va_refused", buffer_host_va_refused},
     {"control", control}, {"buffer_near_2_64", buffer_near_2_64}, {"va_2_63", va_2_63},
     {"valloc_near_2_64", valloc_near_2_64}, {"palloc_wrap", palloc_wrap},
 };
 
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
-  int ncase = (int)(sizeof cases / sizeof *cases), total = 0;
+  int ncase = (int)(sizeof cases / sizeof *cases), total = 0, failed = 0;
   for (int i = 0; i < ncase; i++) {
     int want = argc < 2;
     for (int a = 1; a < argc; a++) want |= !strcmp(argv[a], cases[i].name);
@@ -130,9 +203,9 @@ int main(int argc, char **argv) {
     waitpid(pid, &st, 0);
     if (WIFSIGNALED(st)) printf("  FAIL: %s: killed by signal %d%s\n", cases[i].name, WTERMSIG(st),
                                 WTERMSIG(st) == SIGALRM ? " (a hang)" : "");
-    if (!WIFEXITED(st) || WEXITSTATUS(st)) { fails++; printf("  case %s: FAILED\n", cases[i].name); }
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) { failed++; printf("  case %s: FAILED\n", cases[i].name); }
   }
-  if (fails) { printf("mm_bounds: %d of %d cases failed\n", fails, total); return 1; }
+  if (failed) { printf("mm_bounds: %d of %d cases failed\n", failed, total); return 1; }
   printf("mm_bounds: all %d cases passed\n", total);
   return 0;
 }

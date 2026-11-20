@@ -52,15 +52,22 @@ static uint64_t region_alloc(tinynv_region_t *r, uint64_t size, uint64_t align, 
 }
 
 // zero physical memory through the window onto it. only what the processor can reach can be zeroed this way, and on a
-// small bar that is the low part of memory: anything above the window is left to the firmware, which initialises its own.
-static void zero_vram(tinynv_mm_t *mm, uint64_t paddr, uint64_t size) {
-  if (paddr + size > mm->dev->vram.size) return;
+// small bar that is the low part of memory.
+// audit M4: zeroing is a contract, not a hope. It used to skip a range past the window, and a failed calloc, and the
+// allocation still succeeded - a page table that should start empty could hold stale entries the GPU then follows.
+// Every caller that asks for zeroed memory either gets it or gets a refusal. 0 or -1.
+static int zero_vram(tinynv_mm_t *mm, uint64_t paddr, uint64_t size) {
+  if (paddr > mm->dev->vram.size || size > mm->dev->vram.size - paddr)
+    return tinynv_fail("%#llx bytes at %#llx of video memory cannot be zeroed: past the processor's %#llx byte window",
+                       (unsigned long long)size, (unsigned long long)paddr, (unsigned long long)mm->dev->vram.size);
   // one write for the whole range, not a page at a time. the difference is visible from outside: the backend turns each
   // call into its own transfer, so chunking would put five messages on the wire where the oracle puts one.
   void *zeros = calloc(1, (size_t)size);
-  if (!zeros) { tinynv_fail("out of memory to zero %llu bytes of video memory", (unsigned long long)size); return; }
+  if (!zeros) return tinynv_fail("out of memory to zero %llu bytes of video memory", (unsigned long long)size);
   nv_wr_block(&mm->dev->vram, paddr, zeros, (size_t)size);
   free(zeros);
+  if (nv_dead(mm->dev->pci)) return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "zeroing video memory");
+  return 0;
 }
 
 // Once a mapping has failed to tear down there may be a translation to recycled memory that nobody confirmed was
@@ -81,7 +88,10 @@ uint64_t tinynv_mm_palloc(tinynv_mm_t *mm, uint64_t size, uint64_t align, int ze
   tinynv_region_t *r = kind == TINYNV_REGION_BOOT ? &mm->boot : (kind == TINYNV_REGION_PTABLE && mm->reserve_ptable ? &mm->ptable : &mm->pa);
   uint64_t paddr = region_alloc(r, round_up(size, PAGE), align, "physical allocation");
   if (paddr == TINYNV_BAD_ADDR) return paddr;
-  if (zero) zero_vram(mm, paddr, round_up(size, PAGE));
+  if (zero && zero_vram(mm, paddr, round_up(size, PAGE))) {   // audit M4: given back, and refused
+    tinynv_tlsf_release(r->alloc, paddr);
+    return TINYNV_BAD_ADDR;
+  }
   return paddr;
 }
 
@@ -237,6 +247,13 @@ int tinynv_mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev) {
 // This mirrors the oracle's _alloc_boot_mem exactly, including the choice it makes when nobody says where the memory
 // should go: with a window too small to see all of video memory, host memory is the only place the processor and the GPU
 // can both reach, so that is where everything on the boot path ends up on a thunderbolt card.
+// audit M4: a boot allocation refused before it was handed out goes back whole, its video memory included.
+// (tinynv_free_boot_mem keeps the video memory: by then a falcon or gsp-rm may have been told where it is.)
+static void boot_mem_unwind(tinynv_mm_t *mm, tinynv_bootmem_t *m) {
+  if (!m->in_sysmem && m->paddr != TINYNV_BAD_ADDR) tinynv_tlsf_release(mm->pa.alloc, m->paddr);
+  tinynv_free_boot_mem(mm, m);
+}
+
 int tinynv_alloc_boot_mem(tinynv_mm_t *mm, size_t size, const void *data, int sysmem, tinynv_bootmem_t *out) {
   tinynv_dev_t *d = mm->dev;
   memset(out, 0, sizeof(*out));
@@ -264,18 +281,24 @@ int tinynv_alloc_boot_mem(tinynv_mm_t *mm, size_t size, const void *data, int sy
     if (tinynv_bar_info(d->pci, 1, &base, NULL)) return -1;
     int rc;
     // port: a checked sub-window (transport.md, mmu.c:242-244), so a view cannot name memory past BAR1
-    // AUDIT C-M4 (mmu.c:239-255): left for module work (a boot image placed past the window is now refused here rather
-    // than dropped by the server, but the allocation it came from is not given back, nor is zeroing a contract)
-    if ((rc = icd_bar_sub(&d->vram, out->paddr, sz, &out->view)) != ICD_OK)
-      return tinynv_fail_xport(d->pci, rc, "boot memory past the processor's window onto video memory");
+    // audit M4: a refusal from here on gives the allocation back (palloc has already refused one it could not zero)
+    if ((rc = icd_bar_sub(&d->vram, out->paddr, sz, &out->view)) != ICD_OK) {
+      tinynv_fail_xport(d->pci, rc, "boot memory past the processor's window onto video memory");
+      boot_mem_unwind(mm, out);
+      return -1;
+    }
     out->naddrs = sz / PAGE;
-    if (!(out->addrs = calloc(out->naddrs, sizeof(uint64_t)))) return tinynv_fail("out of memory for %zu page addresses", out->naddrs);
+    if (!(out->addrs = calloc(out->naddrs, sizeof(uint64_t)))) {
+      tinynv_fail("out of memory for %zu page addresses", out->naddrs);
+      boot_mem_unwind(mm, out);
+      return -1;
+    }
     // the oracle asks where the window is once per page, building the list in a comprehension; in faithful mode so does
     // this, because a question not asked is still a difference in the stream
     for (size_t i = 0; i < out->naddrs; i++) {
-      // AUDIT C-L17 (mmu.c:250; new, not in the audit: found verifying the port): left for module work (&base is passed
-      // in the size slot, so faithful mode turns every page address after the first into BAR1's size plus the offset)
-      if (tinynv_is_faithful() && i && tinynv_bar_info(d->pci, 1, NULL, &base)) return -1;
+      // audit L17: the base, in the base slot (it was passed as the size, so faithful mode made every page address after
+      // the first BAR1's size plus the offset)
+      if (tinynv_is_faithful() && i && tinynv_bar_info(d->pci, 1, &base, NULL)) { boot_mem_unwind(mm, out); return -1; }
       out->addrs[i] = base + out->paddr + i * PAGE;
     }
   }
