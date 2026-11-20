@@ -272,7 +272,9 @@ int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg);
 // message being sent; see docs/transport.md). It never touches a session: the owner outside (icudad) sees the session end and clears bus mastering.
 // All signals are blocked while it runs; it runs on an alternate stack on the installing thread. libicuda/src/
 // crash_handler.c holds the handler alone, and test/handler_reach.sh checks every function it can reach.
-// Returns the number of these signals that carry the handler after the call (0: the host owns them all), not a status.
+// Returns ICD_OK when every one of these signals is covered after the call: it carries this handler, or it was left to
+// the host (SIG_IGN or a handler of its own). ICD_EINVAL, naming the signals, when a SIG_DFL one could not be given the
+// handler or a disposition could not be read: the caller must not open a card then (tinynv.c device_boot refuses).
 int icd_crash_install(void);
 void icd_crash_uninstall(void);   // restores what was there (tests)
 

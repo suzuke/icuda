@@ -52,7 +52,7 @@ DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost tes
              test_tlsf_used test_events test_kernel_attrs test_elf_abi test_module_unload test_upload_order test_ce_route \
              test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
              test_global test_thread_limit test_mm test_open_null test_xport_fail test_cubin_malformed \
-             test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field test_shim_api
+             test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field test_shim_api test_crash_gate
 # ---- module C: bring-up (docs/audit/C-bringup.md) ----
 DRV_TESTS += test_gspq test_image_bounds test_parsers test_mm_bounds test_bringup_checks
 # Module C's fuzz targets (libicuda/test/fuzz/run.sh): libFuzzer from FUZZ_CC when it links, else a seeded mutation

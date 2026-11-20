@@ -119,16 +119,21 @@ checked every hash; macuda is no longer read for them (only `test_pick_image` an
 **ggml-cuda, sm_86: all 208 TUs rebuilt** (2026-11-20, `build-ggml-cuda.sh --arch sm_86 --jobs 8`, 434 s, 208 of 208
 compiled, archive written; `ICUDA_COMPAT_H=shim/include/icudart_compat.h`, llama.cpp 401563f10 clean, read-only):
 
-- `verify-cubins.sh --fatbins build/cuda/sm_86/fatbin`: **202 of 208 byte-identical** to the manifest (macuda's
-  observed-local build); 6 differ, all `template-instances/fattn-tile-instance-*` (dkq72, 96, 112, 256, 512, 576).
+- `verify-cubins.sh --fatbins build/cuda/sm_86/fatbin`: **203 of 208 byte-identical** to the manifest (macuda's
+  observed-local build); 5 differ, all `template-instances/fattn-tile-instance-*`: dkq96, dkq112, dkq256, dkq512,
+  dkq576. (The first full build had 6; a `--only` rebuild of dkq72 came out identical to macuda's.)
 - **Kernel names and counts are the same in all 208**: 10229 kernels (`.text.<name>` PROGBITS sections of each
-  fatbin's ELF), the same name set per TU on both sides. In the 6 that differ, the differences are in one or two
+  fatbin's ELF), the same name set per TU on both sides. In the TUs that differ, the differences are in one or two
   `flash_attn_tile` kernels' code and their `.nv.info`, `.symtab` and `.debug_frame`.
-- **nvcc is not deterministic on those 6.** Rebuilding them again with `--only` gave a third set of bytes for four
-  of them; `dkq72-dv72` came out identical to macuda's, and `dkq512`/`dkq576` repeated our first build. So the mismatch
-  is not an input difference (`DEFS_EXTRA`, the tree), and byte identity cannot be the check for these TUs. The
-  manifest's status column is left as it was (`observed-local`, two `reproduced`); the other 200 were not separately
-  marked.
+- **nvcc is not deterministic on these TUs: shown by controlled repeats for dkq96, dkq512 and dkq576; dkq112, dkq256
+  and dkq72 rest on one differing rebuild each.** Same input, same pinned image (local id eeb4252fbb86, `--pull=never --network=none`), plain
+  `nvcc --fatbin -gencode arch=compute_86,code=sm_86` with the build's macros, three runs each:
+  dkq96 gave 3 different hashes (fresh verifier, 2026-11-20); dkq512 gave 2 (c23f7a82... twice, which is also our
+  build's, and be9130c4...); dkq576 gave 2 (b6fd5f04..., then 3b181fd4... twice, our build's). dkq72 differed in the
+  first build and matched macuda's in the rebuild. dkq112 and dkq256 differed between the first build and the `--only`
+  rebuild (a third set of bytes), which is the same kind of evidence but not a controlled three-run repeat. So the
+  mismatch is not an input difference, and byte identity cannot be the check for these TUs. The manifest's status
+  column is left as it was (`observed-local`, two `reproduced`); the other 200 were not separately marked.
 
 ## How to verify
 

@@ -56,6 +56,8 @@ run test_launch_geometry pass -- $s/vecadd.sm86.cubin
 run test_exec_threads pass
 run test_null_threads pass -- $s/vecadd.sm86.cubin
 run test_shim_api pass -- $s/vecadd.sm86.cubin
+run test_crash_gate pass -- control
+run test_crash_gate pass -- refuse
 run test_gpu_close pass
 run test_err_slot pass
 run test_qmd_field pass

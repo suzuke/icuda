@@ -164,6 +164,14 @@ PROMPT="Write a very long, detailed history of the Thunderbolt bus, chapter by c
 # the GSP firmware iCuda boots the card with: macuda's pinned images (libicuda checks each against its sha256 pin and
 # bakes in no default directory; test_fw passed on this directory with ICUDA_FW_DIR)
 FWDIR=$MACUDA/cuda-shim/libtinynv/third_party/firmware
+# --run-model: the build the client must be (the shim prints libicuda's id at init, the Makefile bakes `git describe`
+# of this tree into it), and the card it must run on. The binaries are linked for sm_86 only, so the card must be an
+# sm_86 3060: its PCI device id (robench's vendor_device through icudad, step 2) names the chip, and the shim's device
+# line must name that chip ("Device 0: GA106 (sm_86), compute capability 8.6, ...", tinynv.c props).
+EXPECT_BUILD="icuda $(git -C "$HERE" describe --always --dirty --abbrev=12 2>/dev/null || echo nogit)"
+chip_of() {   # vendor_device (0xDDDDVVVV) -> the chip of an RTX 3060, or nothing
+  case $1 in 0x250310de|0x250410de|0x254410de) echo GA106 ;; 0x248710de) echo GA104 ;; esac
+}
 LOGROOT=${KC_LOGROOT:-$HERE/logs}
 for n in TRIGGER_BYTES KILL_MIN KILL_MAX TRIGGER_TIMEOUT CLIENT_TIMEOUT TEARDOWN_TIMEOUT STOP_TIMEOUT TOKENS_KILL TOKENS_NOKILL; do
   eval "v=\$$n"
@@ -196,7 +204,7 @@ HELPER=
 for h in "$MACUDA"/cuda-shim/build/shim*/nv/tinynv-bmclear; do [ -x "$h" ] && { HELPER=$h; break; }; done
 HELPER=${HELPER:-$MACUDA/cuda-shim/build/shim-<arch>/nv/tinynv-bmclear}
 ONESHOT="$HELPER --sock $SOCK --no-start --timeout 8"
-if [ "$RUNMODEL" = 1 ]; then STAGE="first model (--run-model: iCuda's own llama-simple, booted and decoding through icudad)"
+if [ "$RUNMODEL" = 1 ]; then STAGE="first model (--run-model: iCuda's own llama-simple through icudad; no in-process safety net, icudad alone clears)"
 elif [ "$NOKILL" = 1 ]; then STAGE="stage 1 (--no-kill: a clean boot and decode through icudad, macuda's safety nets on)"
 else STAGE="stage 2 (the kill: SIGKILL mid-decode, macuda's safety nets off for the client)"; fi
 
@@ -227,11 +235,15 @@ build_cmds() {
   # --run-model: iCuda's binary, never in null mode, with the firmware named; and the CPU reference: the same binary
   # and arguments with no TINYNV_SOCKET at all (libicuda opens its null device, the shim reports no CUDA device, and
   # llama.cpp runs on the CPU: nothing reaches any socket)
+  # The environment is scrubbed: every TINYNV_*, ICUDA_* and ICUDAD_* variable the caller has is unset, and the client
+  # gets exactly the allowlist below (a caller's TINYNV_ARCH_CHECK=0 or TINYNV_REASSERT_BME=0 must not reach it).
+  SCRUB=()
+  for v in $(env | grep -Eo '^(TINYNV_|ICUDA_|ICUDAD_)[A-Za-z0-9_]*=' | tr -d =); do SCRUB+=(-u "$v"); done
   if [ "$RUNMODEL" = 1 ]; then
-    CLIENT_NOKILL=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u ICUDA_NULL_DEVICE TINYNV_FW_DIR="$FWDIR"
+    CLIENT_NOKILL=(env ${SCRUB[@]+"${SCRUB[@]}"} TINYNV_FW_DIR="$FWDIR"
                    TINYNV_SOCKET="$LISTEN" TINYGPU_APP="$NOAPP" "${SETSID[@]}" "$CLIENT_BIN" "${ARGS_NOKILL[@]}")
   fi
-  REF_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDAD_REAL_READONLY_OK -u ICUDA_NULL_DEVICE -u TINYNV_SOCKET "$CLIENT_BIN" "${ARGS_NOKILL[@]}")
+  REF_CMD=(env ${SCRUB[@]+"${SCRUB[@]}"} "$CLIENT_BIN" "${ARGS_NOKILL[@]}")
   if [ "$NOKILL" = 1 ]; then CLIENT_CMD=("${CLIENT_NOKILL[@]}"); else CLIENT_CMD=("${CLIENT_KILL[@]}"); fi
   READ_CMD=(env -u ICUDAD_REAL_CARD_OK "${NOSIG[@]}" "$B/robench" "$SOCK" 1 1)
   KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
@@ -282,7 +294,7 @@ $([ "$KERNLOG" = 1 ] && echo "  + $(q "${KERNLOG_CMD[@]}") > \$D/kern-stream.log
   + $(q "${PROBE_CMD[@]}") > \$D/probe.txt     # client 1; exit 0, or 3 (bus master on at the baseline)
       wait for icudad's "teardown of client 1 done" and its "clear: ... bus master off"; WEDGED: stop
 3 the client (client 2)
-  stage 1 (safety nets on; the three switches unset; TINYGPU_APP=$NOAPP so no tinynv-bmclear can start a server)$([ "$RUNMODEL" = 1 ] && echo ", or --run-model (iCuda's llama-simple; firmware $FWDIR)"):
+  stage 1 (safety nets on; the three switches unset; TINYGPU_APP=$NOAPP so no tinynv-bmclear can start a server)$([ "$RUNMODEL" = 1 ] && echo "; with --run-model, iCuda's llama-simple, which has no in-process safety net at all (libicuda has no watchdog or bmclear, by design): icudad is the only thing that clears the card; firmware $FWDIR, environment scrubbed"):
   + $(q "${CLIENT_NOKILL[@]}") > \$D/client.out 2> \$D/client.err < /dev/null &
       once client.out >= $TRIGGER_BYTES bytes: the step-4 pairing checked and logged (not gated on)
       wait for its exit (at most $CLIENT_TIMEOUT s), 0 expected; then no tinynv-bmclear left before step 6
@@ -310,9 +322,13 @@ $([ "$KERNLOG" = 1 ] && echo "  + kill <log stream pid>; $(q "${KSHOW_CMD[@]}") 
 7 VERDICT: PASS / FAIL / INCONCLUSIVE (exit 0 / 1 / 2; INCONCLUSIVE: rerun).
   stage 1 PASS also needs: client exit 0 and a bus-master-on write by it through icudad.
   stage 2 PASS also needs: kill sent, client exit 137, bus master ON at the kill.
-  --run-model PASS also needs (else FAIL): all layers offloaded to a CUDA device that is not tinynv-null, no 'failed to
-  initialize CUDA' and no '[icudart] no GPU', and 'decoded N tokens' with N > 0. Whether the text is coherent is the
-  owner's call: run.log shows it beside the CPU reference.
+  --run-model: refused before anything starts unless the binary carries this tree's build ($EXPECT_BUILD, committed on
+  the real socket) and only sm_86 code; after the probe, unless its vendor_device is an RTX 3060 (icudad stopped).
+  PASS also needs (else FAIL): the client's '[icudart] libicuda build' line is that build; 'Device 0: <chip> (sm_86),
+  compute capability 8.6' for the chip the probe read; all layers offloaded; no 'failed to initialize CUDA' and no
+  '[icudart] no GPU'; 'decoded N tokens' with N the tokens asked for, and llama.cpp's prompt eval line and N-1 eval
+  runs. The client's environment: every TINYNV_*, ICUDA_*, ICUDAD_* unset, then TINYNV_FW_DIR, TINYNV_SOCKET and
+  TINYGPU_APP set. Whether the text is coherent is the owner's call: run.log shows it beside the CPU reference.
 EOF
   exit 0
 fi
@@ -328,6 +344,15 @@ for x in icudad robench; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first
 if [ "$RUNMODEL" = 1 ]; then
   [ -d "$FWDIR/nvidia" ] || die0 "no GSP firmware at $FWDIR (macuda's pinned images; iCuda bakes in no default)"
   [ -f "$MODEL" ] || die0 "no model at $MODEL"
+  if [ "$IS_REAL" = 1 ]; then case $EXPECT_BUILD in *-dirty|*nogit) die0 "refusing: this tree ($EXPECT_BUILD) has uncommitted changes; the run must name a commit" ;; esac; fi
+  # the binary itself (the stand-in of the mock rehearsal is a script and is checked by its output only): the build it
+  # carries is this tree's, and every CUDA image in it is sm_86
+  if [ -z "${KC_FAKE_CLIENT:-}" ]; then
+    emb=$(strings -a "$CLIENT_BIN" | grep -m1 '^icuda ')
+    [ "$emb" = "$EXPECT_BUILD" ] || die0 "refusing: $CLIENT_BIN carries build '${emb:-none}', not this tree's '$EXPECT_BUILD' (relink: docs/first-model.zh-TW.md)"
+    sm=$(python3 "$HERE/test/card/bin-sm.py" "$CLIENT_BIN" 2>&1)
+    case "$sm" in "sm=86 images="[1-9]*" other_entries=0") ;; *) die0 "refusing: $CLIENT_BIN is not sm_86 code only ($sm)" ;; esac
+  fi
 fi
 command -v lsof >/dev/null || die0 "lsof not found"
 
@@ -591,11 +616,24 @@ case $prc in
 3) say "probe: PCI_COMMAND $BASE at the baseline: bus master ON with no client (as the dext leaves it after its start); icudad's teardown of the probe must clear it" ;;
 *) cat "$D/probe.err" | block; halt "the probe through icudad failed (robench exit $prc)" ;;
 esac
+VD=$(sed -n 's/^vendor_device=//p' "$D/probe.txt")
+CHIP=$(chip_of "$VD")
+[ "$RUNMODEL" = 1 ] && say "probe: vendor_device ${VD:-unread}: ${CHIP:-not an RTX 3060}"
 wait_log "$D/icudad.log" "teardown of client 1 done|icudad: WEDGED" 90 "$IPID"
 case $? in 0) ;; 2) halt "icudad died during the probe's teardown" ;; *) halt "icudad did not finish the probe's teardown in 90 s" ;; esac
 grep -q "icudad: WEDGED" "$D/icudad.log" && { grep "WEDGED" "$D/icudad.log" | block; halt "icudad is WEDGED after the probe (before any client work)"; }
 seg 1 | grep -E "icudad: clear: .*bus master off" | sed 's/^/  /' | block
 seg 1 | grep -q "icudad: clear: .*bus master off" || halt "no verified clear in icudad's teardown of the probe"
+if [ "$RUNMODEL" = 1 ] && [ -z "$CHIP" ]; then
+  # not the card the binaries are built for: nothing more is sent; icudad is stopped the normal way (it clears again)
+  say "the card is not an RTX 3060 (vendor_device ${VD:-unread}); stopping icudad (pid $IPID), no client started"
+  kill -TERM "$IPID"
+  i=0; while alive "$IPID" && [ $i -lt $(( STOP_TIMEOUT * 20 )) ]; do sleep 0.05; i=$((i + 1)); done
+  alive "$IPID" && halt "icudad still runs $STOP_TIMEOUT s after SIGTERM"
+  wait "$IPID" 2>/dev/null; irc=$?; IPID=
+  grep -q "SIGTERM: bus master off and read back" "$D/icudad.log" && [ "$irc" = 0 ] || halt "icudad's stop was not a verified clear (exit $irc)"
+  die0 "refusing: the card's vendor_device is ${VD:-unread}, not an sm_86 RTX 3060 (GA106 or GA104); icudad stopped with a verified clear"
+fi
 sync
 
 # ---- 3 the client
@@ -801,10 +839,17 @@ if [ "$RUNMODEL" = 1 ]; then
   ON_GPU=yes
   grep -q 'failed to initialize CUDA' "$CE" 2>/dev/null && { ON_GPU=no; fails="$fails; CUDA did not initialize (llama.cpp ran on the CPU)"; }
   grep -q '^\[icudart\] no GPU' "$CE" 2>/dev/null && { ON_GPU=no; fails="$fails; the shim found no GPU"; }
-  case "$DEV" in ''|*tinynv-null*) ON_GPU=no; fails="$fails; no card device (${DEV:-no 'Device 0:' line})" ;; esac
   n=${OFF#offloaded }; n=${n%% *}
   if [ -z "$OFF" ] || [ "${n%/*}" != "${n#*/}" ] || [ "${n%/*}" = 0 ]; then ON_GPU=no; fails="$fails; not every layer offloaded (${OFF:-no offload line})"; fi
-  [ "${NTOK:-0}" -gt 0 ] || fails="$fails; no token decoded"
+  # every token asked for, and llama.cpp's own accounting of them: the prompt's eval, then one eval run per token
+  # after the first (llama_perf_context_print)
+  [ "${NTOK:-0}" = "$TOKENS_NOKILL" ] || fails="$fails; ${NTOK:-no} token(s) decoded of $TOKENS_NOKILL"
+  RUNS=$(grep -m1 -E 'llama_perf_context_print: +eval time = ' "$CE" 2>/dev/null | sed -n 's|.*/ *\([0-9][0-9]*\) runs.*|\1|p')
+  grep -qE 'llama_perf_context_print: +prompt eval time = ' "$CE" 2>/dev/null && [ "${RUNS:-x}" = "$(( TOKENS_NOKILL - 1 ))" ] ||
+    fails="$fails; llama.cpp's timing does not account for $TOKENS_NOKILL tokens (prompt eval line, eval runs ${RUNS:-none})"
+  # the build that ran is this tree's, and the device it ran on is the card the probe read
+  [ "$BUILD" = "[icudart] libicuda build $EXPECT_BUILD" ] || fails="$fails; the client's build is '${BUILD:-none}', not '$EXPECT_BUILD'"
+  case "$DEV" in "Device 0: ${CHIP:-?} (sm_86), compute capability 8.6, "*) ;; *) ON_GPU=no; fails="$fails; the device is not the ${CHIP:-?} (sm_86) the probe read (${DEV:-none})" ;; esac
 fi
 if [ "$NOKILL" = 0 ]; then
   [ "$THIRD" = no ] || fails="$fails; a third client connected to icudad"
@@ -819,7 +864,7 @@ fi
   echo "  TinyGPU server pid:                      before $PID0, unchanged: $PID_OK"
   echo "  client exit status:                      $crc"
   if [ "$NOKILL" = 1 ]; then
-    echo "  more clients after it (macuda's nets):   $THIRD"
+    echo "  more clients after it:                   $THIRD"
     echo "  bus-master-on write by the client:       $BM_WRITE"
     echo "  pairing for stage 2 would hold:          $PAIRED"
   fi

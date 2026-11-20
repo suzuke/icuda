@@ -34,6 +34,8 @@ static const char *g_path;
 static int g_split;
 // MOCK_TG_TRACE=1: one stderr line per request read, so a test can show what did and did not reach the server
 static int g_trace;
+// MOCK_TG_VENDOR_DEVICE=V: config dword 0 (device << 16 | vendor) is V instead of 0x250410de, a GA106 RTX 3060 (a test
+// shows another card this way).
 // MOCK_TG_PCI_COMMAND=V: PCI_COMMAND starts as V instead of 0x0002 (a test sets bus master on this way, without a
 // CFG_WRITE). MOCK_TG_FLIP_AFTER=N: once N requests have been read, PCI_COMMAND's bit 10 (interrupt disable)
 // flips by itself, as if something else changed the card mid-run. Both are for robench's exit 3 and exit 4.
@@ -329,7 +331,7 @@ int main(int argc, char **argv) {
   g_split = getenv("MOCK_TG_SPLIT") && !strcmp(getenv("MOCK_TG_SPLIT"), "1");
   // a fake card: the config space of a GA106 with memory decoding on and bus mastering off, BARs in a fixed pattern
   memset(g_cfg, 0, sizeof(g_cfg));
-  uint32_t id = 0x250410de, cmd = getenv("MOCK_TG_PCI_COMMAND") ? (uint32_t)strtoul(getenv("MOCK_TG_PCI_COMMAND"), NULL, 0) : 0x0002;
+  uint32_t id = getenv("MOCK_TG_VENDOR_DEVICE") ? (uint32_t)strtoul(getenv("MOCK_TG_VENDOR_DEVICE"), NULL, 0) : 0x250410de, cmd = getenv("MOCK_TG_PCI_COMMAND") ? (uint32_t)strtoul(getenv("MOCK_TG_PCI_COMMAND"), NULL, 0) : 0x0002;
   g_flip_after = getenv("MOCK_TG_FLIP_AFTER") ? strtoul(getenv("MOCK_TG_FLIP_AFTER"), NULL, 0) : 0;
   g_write_lag_ms = getenv("MOCK_TG_WRITE_LAG_MS") ? strtoul(getenv("MOCK_TG_WRITE_LAG_MS"), NULL, 0) : 0;
   g_nodriver = getenv("MOCK_TG_NODRIVER") && !strcmp(getenv("MOCK_TG_NODRIVER"), "1");

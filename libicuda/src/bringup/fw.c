@@ -24,7 +24,7 @@ static const char *fw_root_override;
 
 void tinynv_fw_set_root(const char *dir) { fw_root_override = dir; }
 
-// The release layout's firmware (exe_path.h): <prefix>/share/macuda/firmware for a program at <prefix>/bin/X, when it
+// The release layout's firmware (exe_path.h): <prefix>/share/icuda/firmware for a program at <prefix>/bin/X, when it
 // is a directory, else the build tree's. Looked up once per process; said on stderr only when it is not the build
 // tree's, so a developer run stays quiet and a release says where its firmware came from.
 static char fw_found[PATH_MAX];
@@ -33,7 +33,7 @@ static void fw_resolve(void) {
   char dir[PATH_MAX], pre[PATH_MAX], cand[sizeof(fw_found)];
   snprintf(fw_found, sizeof(fw_found), "%s", TINYNV_FW_DEFAULT_DIR);
   if (tinynv_exe_dir(dir, sizeof(dir)) || tinynv_exe_prefix(dir, pre, sizeof(pre))) return;
-  if (tinynv_join(cand, sizeof(cand), pre, "/share/macuda/firmware")) return;
+  if (tinynv_join(cand, sizeof(cand), pre, "/share/icuda/firmware")) return;
   if (!tinynv_is_dir(cand) || tinynv_same_file(cand, TINYNV_FW_DEFAULT_DIR)) return;
   memcpy(fw_found, cand, sizeof(fw_found));
   fprintf(stderr, "libtinynv: firmware from %s (relative to the executable; TINYNV_FW_DIR overrides it)\n", fw_found);

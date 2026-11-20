@@ -1,12 +1,13 @@
 // Kept from macuda 523fe40 cuda-shim/libtinynv/src/exe_path.h (audit verdict: keep; L9 is a caller fix: resolve at open,
-// never in a handler). Unchanged below this line.
+// never in a handler). Unchanged below this line, except the layout's directory names: macuda's share/macuda and
+// libexec/macuda are share/icuda and libexec/icuda here (feat/first-model).
 // Where the running executable is, for the files a prebuilt release carries beside it. Header-only, because
 // tools/tinynv_bmclear.c is built from its one source file and needs the same lookup as the library.
 //
 // THE RELEASE LAYOUT (cuda-shim/Makefile: make stage). For a program at <prefix>/bin/X:
-//   <prefix>/bin/tinynv-bmclear, then <prefix>/libexec/macuda/tinynv-bmclear   the emergency bus-master clear
-//   <prefix>/share/macuda/firmware                                              GSP firmware (nvidia/<chip>/gsp/...)
-//   <prefix>/share/macuda/tinygpu-server.sh                                     the server script the helper starts through
+//   <prefix>/bin/tinynv-bmclear, then <prefix>/libexec/icuda/tinynv-bmclear   the emergency bus-master clear
+//   <prefix>/share/icuda/firmware                                              GSP firmware (nvidia/<chip>/gsp/...)
+//   <prefix>/share/icuda/tinygpu-server.sh                                     the server script the helper starts through
 // Every lookup goes: its environment override (terminal, even when it names nothing), then these paths relative to
 // the executable, then the build tree's absolute path the Makefile baked in - so a developer build finds what it
 // always found, and a release unpacked anywhere finds its own copies.
@@ -50,11 +51,11 @@ static inline int tinynv_exe_dir(char *out, size_t n) {
 }
 
 // The prefix of a release layout: the executable's directory without its last component (bin/ -> <prefix>), or
-// without "/libexec/macuda" for the helper, which may sit there.
+// without "/libexec/icuda" for the helper, which may sit there.
 static inline int tinynv_exe_prefix(const char *exe_dir, char *out, size_t n) {
   if (snprintf(out, n, "%s", exe_dir) >= (int)n) return -1;
-  size_t l = strlen(out), sl = strlen("/libexec/macuda");
-  if (l > sl && !strcmp(out + l - sl, "/libexec/macuda")) { out[l - sl] = 0; return 0; }
+  size_t l = strlen(out), sl = strlen("/libexec/icuda");
+  if (l > sl && !strcmp(out + l - sl, "/libexec/icuda")) { out[l - sl] = 0; return 0; }
   char *s = strrchr(out, '/');
   if (!s) return -1;
   if (s == out) s[1] = 0; else *s = 0;
