@@ -211,8 +211,8 @@ For module D (outside module C's files, listed rather than edited):
   `span = UINT64_MAX` line. image.c frees everything on every refusal (C-L13, test_image_bounds refused_load_leak);
   on a merge of the two branches made outside the repo, fuzz_cubin with the skip removed ran D's 100k-mutant gate
   and 5 minutes of libFuzzer at a 2 GB RSS limit with no failure (12.9M inputs, 1.5M images relocated, peak RSS
-  338 MB, on the image.c with the refusal rules of the fresh verifier's round; with the leak D's run reached 7 GB after 167k). D's `make test` on that merge: 51 runs, 0 failed. The 32 MiB image-stage bound is about legitimate
+  338 MB, on 43edf97's image.c, before its last two refusals; with the leak D's run reached 7 GB after 167k). D's `make test` on that merge: 51 runs, 0 failed. The 32 MiB image-stage bound is about legitimate
   NOBITS layouts under ASan, not the leak, and can stay. The two branches conflict only in the Makefile.
 
 Test counts added by module C: test_gspq 77 checks (+ seq 16), test_image_bounds 21 cases, test_parsers 12 checks,
-test_mm_bounds 18 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 8 libFuzzer targets (libicuda/test/fuzz).
+test_mm_bounds 19 cases, test_bringup_checks 13 cases; `make fuzz-c` runs 8 libFuzzer targets (libicuda/test/fuzz).

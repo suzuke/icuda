@@ -262,7 +262,6 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     if (s->type != SHT_RELA && s->type != SHT_REL) continue;
     uint64_t ent = s->type == SHT_RELA ? 24 : 16;
     const char *target = after_prefix(s->sname, s->type == SHT_RELA ? ".rela" : ".rel");
-    if (target && !strcmp(target, ".eh_frame")) continue; // the oracle skips these: debug data, not code
     // THE TARGET, BY INDEX. A loaded kernel must never come out silently wrong, so a relocation section that is
     // inconsistent or ambiguous refuses the load, and one is skipped only when its target is unambiguously not loaded.
     //   - sh_info names the target (every relocation section of the repo's cubins has it, and it always agrees with the
@@ -300,10 +299,24 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     // declared address, 0, and relocating it patched the first bytes of the image - another section's. Nothing of it is
     // uploaded, so there is nothing to patch: skipped, as the oracle skips `.eh_frame`, and said once per image
     // (libicuda/docs/cubin.md, recommendation 2; test_image_bounds reloc_target_not_loaded).
-    if (!placed(&c->sections[t])) {
+    // Only when the target is UNAMBIGUOUSLY not loaded: exactly one section has its name. With a usable sh_info the
+    // index is unambiguous, but a placed section of the same name means the cubin is inconsistent: refused (the
+    // verifier's img2 with sh_info naming the unplaced twin).
+    // `.eh_frame` is the one exception, kept from the oracle, which skips its relocations although the section is
+    // PROGBITS: it is unwinding data, which nothing on the device reads. Checked here, after the target and the symbol
+    // table were resolved, so a ".rela.eh_frame" whose sh_info names other bytes is refused above, not dropped.
+    int unplaced = !placed(&c->sections[t]), eh = !strcmp(c->sections[t].sname, ".eh_frame");
+    if (unplaced || eh) {
+      int same = 0;
+      for (int j = 1; j < c->nsections; j++) same += !strcmp(c->sections[j].sname, c->sections[t].sname);
+      if (same != 1) {
+        tinynv_fail("cubin: %s's target %s is not loaded, and %d sections have that name", s->sname,
+                    c->sections[t].sname, same);
+        goto fail;
+      }
       if (!skipped++)
-        fprintf(stderr, "tinynv: cubin: relocations of %s skipped: %s is not part of the loaded image\n", s->sname,
-                c->sections[t].sname);
+        fprintf(stderr, "tinynv: cubin: relocations of %s skipped: %s\n", s->sname,
+                eh ? "the oracle skips .eh_frame (unwinding data)" : "its target is not part of the loaded image");
       continue;
     }
     if (!in_file(c, s) || !in_file(c, symtab)) {

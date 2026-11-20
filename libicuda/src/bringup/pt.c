@@ -324,24 +324,26 @@ static int range_is_mapped(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint6
       // AUDIT H4 (the verifier's h4lost): on a lost session, or a card that has fallen off the bus, every read answers
       // all ones, which is a "valid page". It was counted as a collision and reported as "already mapped", which on the
       // card run would read as evidence for GSP-RM writing into our tables. The transport is checked before an entry
-      // means anything, and an entry of all ones - which neither this driver nor GSP-RM writes - latches the session.
+      // means anything, and an entry of all ones - which neither this driver nor GSP-RM writes, and which reads as a
+      // page - latches the session. No read is added: the transport checks are not device operations, and the all-ones
+      // check is on the entry read the page branch always made.
       if (nv_dead(mm->dev->pci))
-        return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
+        { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
       if (!tinynv_pt_valid(mm, &run.pt, run.idx + e)) continue;
-      uint64_t ones[2] = {0, 0};
-      entry_read(mm, &run.pt, run.idx + e, ones);
       if (nv_dead(mm->dev->pci))
-        return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
-      if (ones[0] == UINT64_MAX) {
-        icd_latch(mm->dev->pci, ICD_ST_LOST, "a page-table entry (level %d entry %u) read as all ones: video memory is "
-                  "not answering, so the card or its window is lost", run.pt.lv, run.idx + e);
-        return tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping");
-      }
+        { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
       uint64_t at = vaddr + run.off + (uint64_t)e * run.covers;
       if (tinynv_pt_is_page(mm, &run.pt, run.idx + e)) {
         if (where) *where = at;
         uint64_t w[2] = {0, 0};
         entry_read(mm, &run.pt, run.idx + e, w);
+        if (nv_dead(mm->dev->pci))
+          { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
+        if (w[0] == UINT64_MAX) {
+          icd_latch(mm->dev->pci, ICD_ST_LOST, "a page-table entry (level %d entry %u) read as all ones: video memory "
+                    "is not answering, so the card or its window is lost", run.pt.lv, run.idx + e);
+          { tinynv_fail_xport(mm->dev->pci, ICD_ELOST, "reading the page tables before a mapping"); return -1; }
+        }
         clash_lv = run.pt.lv; clash_idx = (int)(run.idx + e); clash_entry = w[0];
         return 1;
       }
@@ -359,13 +361,18 @@ static int range_is_mapped(tinynv_mm_t *mm, uint64_t root, uint64_t vaddr, uint6
 // collided at was free in this driver's address allocator, so something put an entry there that the allocator does not
 // know about. What this driver can tell from its own records:
 //   - the VA ledger holds it as LIVE: the allocator handed out an address twice (a bug here, none of H4's candidates);
-//   - the ledger holds it only as FREED: a mapping this driver made and gave back without clearing its entries (H4
-//     candidate b, the L11 shape);
+//   - the ledger holds it only as FREED, not confirmed cleared: a mapping this driver made and gave back without clearing
+//     its entries (H4 candidate b, the L11 shape);
+//   - the ledger holds it only as FREED AND CLEARED (unmapped with the invalidate acknowledged, or never mapped): the
+//     entry was written after ours were gone, by someone else (candidates c, d);
 //   - the ledger never saw it (it keeps the last few thousand ranges): an entry this driver did not write. Then the
 //     entry's target says more: video memory at or above the top of the managed range is the firmware's carveout, so
 //     the writer is GSP-RM (candidate d); anything else is a second writer or a corrupted table (candidates c, d).
 // Leftover table pages (candidate e, the false "mapped" the per-entry walk fixed) cannot reach here: range_is_mapped
-// reports pages only.
+// reports pages only. A lost session or an all-ones window cannot reach here either: range_is_mapped reports those as
+// lost. WHAT THIS CANNOT SEE (direction 2): it runs only when this driver maps a range and finds an entry already there.
+// GSP-RM overwriting an entry of a mapping we made and still use is invisible to it; detecting that needs a read-back
+// sweep of the live ranges' entries on the card (docs/audit/C-bringup.md, H4).
 static void h4_classify(tinynv_mm_t *mm, uint64_t mapping_va, uint64_t va, uint64_t entry, char *out, size_t n) {
   int st = tinynv_va_ledger_state(va, mapping_va);
   uint64_t w[2] = {entry, 0};
@@ -570,7 +577,12 @@ static void valloc_unwind(tinynv_mm_t *mm, tinynv_vmap_t *out) {
     tinynv_region_t *r = region_of(mm, out->ranges[i].paddr);
     if (r) tinynv_tlsf_release(r->alloc, out->ranges[i].paddr);
   }
-  if (out->size) tinynv_tlsf_release(mm->va, out->va);
+  if (out->size) {
+    // nothing was mapped, so the range is clear; without this the ledger kept it as live and a later collision there
+    // read "handed out twice" (audit H4; test_mm_bounds h4_refused_valloc)
+    tinynv_va_ledger_free_cleared(out->va, out->size);
+    tinynv_tlsf_release(mm->va, out->va);
+  }
   free(out->ranges);
   memset(out, 0, sizeof(*out));
 }

@@ -18,6 +18,7 @@ static int fails;
 
 #define WINDOW (128u << 20)
 #define VRAM (32ull << 30)
+#define PAGE_SZ 4096
 #define REGS (16u << 20)
 static tinynv_dev_t dev;
 static tinynv_mm_t mm;
@@ -217,6 +218,20 @@ static void h4_freed_then_foreign(void) {
         "an entry written after our own were cleared is blamed on us: %s", tinynv_last_error());
 }
 
+// H4 follow-up: a valloc refused for want of video memory gave its address range back without telling the ledger,
+// which then held it as live, so a later collision there read "handed this address out twice".
+static void h4_refused_valloc(void) {
+  tinynv_vmap_t big, b;
+  CHECK(tinynv_mm_valloc(&mm, 1ull << 40, PAGE_SZ, 0, 0, &big) != 0, "a 1 TB allocation on a 32 GB card was granted");
+  const uint64_t next = 0x1000000000ull;
+  tinynv_paddr_range_t r = {.paddr = VRAM - (64ull << 20), .size = 4096};
+  CHECK(!tinynv_mm_map_range(&mm, mm.root_page_table, next, 4096, &r, 1, 0), "the foreign entry: %s", tinynv_last_error());
+  int rc = tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &b);
+  CHECK(rc && mm.h4_collisions == 1, "the collision was not counted (rc %d, %u)", rc, mm.h4_collisions);
+  CHECK(!strstr(tinynv_last_error(), "twice") && strstr(tinynv_last_error(), "candidate c/d"),
+        "a range given back by a refused allocation is still live in the ledger: %s", tinynv_last_error());
+}
+
 // H4 follow-up (the verifier's h4lost.c): on a lost session every read of the page tables answers all ones, which looks
 // like a valid page. It was counted as a collision and reported as "already mapped", and on the card run that would have
 // read as evidence for GSP-RM writing into our tables. A lost session reports the loss, and nothing is counted.
@@ -307,7 +322,7 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     {"m3_corrupt_pde", m3_corrupt_pde},
     {"h4_stale_ours", h4_stale_ours}, {"h4_foreign_writer", h4_foreign_writer},
     {"h4_freed_then_foreign", h4_freed_then_foreign}, {"h4_lost_session", h4_lost_session},
-    {"h4_all_ones", h4_all_ones},
+    {"h4_all_ones", h4_all_ones}, {"h4_refused_valloc", h4_refused_valloc},
     {"palloc_zero_past_window", palloc_zero_past_window}, {"boot_mem_past_window", boot_mem_past_window},
     {"boot_mem_control", boot_mem_control}, {"buffer_zero_host", buffer_zero_host},
     {"buffer_host_va_refused", buffer_host_va_refused},

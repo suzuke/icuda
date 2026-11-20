@@ -408,6 +408,18 @@ static void dup_name_target(void) {
   rc = image(s, 7, "k", &im);
   CHECK(rc != 0, "dup_name_target: by name, two sections called .nv.constant3 are refused");
   if (!rc) tinynv_image_free(&im);
+  s[3].info = 4;   // sh_info names the unplaced twin: skipping it would drop the placed bank's relocations
+  rc = image(s, 7, "k", &im);
+  CHECK(rc != 0, "dup_name_target: sh_info naming the unplaced of two .nv.constant3s is refused (%d relocations)",
+        rc ? 0 : im.nrelocs);
+  if (!rc) tinynv_image_free(&im);
+  s[3].sname = ".rela.eh_frame";   // named for the oracle's skip, but sh_info names .text.k: refused, not dropped
+  s[3].info = 1;
+  rc = image(s, 7, "k", &im);
+  CHECK(rc != 0, "dup_name_target: a .rela.eh_frame whose sh_info names .text.k is refused (%d relocations)",
+        rc ? 0 : im.nrelocs);
+  if (!rc) tinynv_image_free(&im);
+  s[3].sname = ".rela.nv.constant3";
   s[3].info = 1;   // an sh_info that names another section than the relocation section's own name does
   rc = image(s, 7, "k", &im);
   CHECK(rc != 0, "dup_name_target: sh_info and the name disagree: refused");
