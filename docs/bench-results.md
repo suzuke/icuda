@@ -38,3 +38,19 @@ Same model and parameters; iCuda's llama-bench `icuda 57c3efaa6ade` (perf/icudad
 - iCuda through icudad is level with macuda direct: tg128 -0.6% (301.2 vs 302.9), pp256 -1.0%, both inside the run-to-run spread. The proxy costs about 0.8% of tg128 (macuda's own binary, direct vs via icudad).
 - ICUDAD_STATS during tg128: about 1,900 sync MMIO reads and 730 posted writes per 270 ms window (~23 sync reads per token at 300 t/s, more than the static estimate of ~9); in-icudad time p50 13.5 us, p99 18.5-22.5 us. They overlap GPU work, so they barely show in throughput.
 - 2026-11-20's gap was the machine (load rising across round 1, plus the stray probe), not icudad.
+
+## Qwen2.5-7B-Instruct Q4_K_M, 2026-11-21 (owner present)
+
+Same parameters (`-ngl 99 -p 256 -n 128 -r 3`), same binaries as the 0.5B rerun, every run at load < 2. All 9 PASS, DART 0, server pid unchanged.
+
+| round | macuda direct pp256 / tg128 | macuda's binary via icudad | iCuda via icudad |
+|---|---|---|---|
+| 1 | 2156.3 ± 4.1 / 65.92 ± 0.16 | 2163.1 ± 2.2 / 65.62 ± 0.20 | 2164.4 ± 6.6 / 65.81 ± 0.10 |
+| 2 | 2173.1 ± 12.0 / 66.14 ± 0.04 | 2169.4 ± 4.2 / 65.75 ± 0.14 | 2165.1 ± 8.5 / 65.72 ± 0.17 |
+| 3 | 2160.4 ± 2.2 / 66.08 ± 0.01 | 2168.4 ± 5.5 / 65.54 ± 0.19 | 2157.3 ± 10.2 / 65.73 ± 0.11 |
+| mean | 2163.3 / 66.05 | 2166.9 / 65.64 | 2162.3 / 65.75 |
+
+iCuda through icudad vs macuda direct: tg128 -0.45%, pp256 -0.05%. The proxy's share (macuda direct vs via icudad) is -0.6% of tg128, as with 0.5B.
+
+## Policy from here
+The proxy's cost is settled (about 0.5-0.8% of tg128 on both models), so "macuda via icudad" is dropped from routine runs; it comes back only after a change to icudad or its launchd QoS. Routine: iCuda alone against its own recorded numbers (these tables), to catch regressions; after a hot-path change or a new model, iCuda and macuda direct. Once iCuda replaces macuda, macuda drops out and iCuda's history is the baseline.
