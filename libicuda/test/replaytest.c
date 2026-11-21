@@ -383,6 +383,8 @@ static void c_fuzz(void) {
 }
 
 // ---- the start-up wait's timed PCI_COMMAND check (icd_cfg_rd_timed; the card trace of 2026-11-21) ----
+// (not in a REPLAY_PREV build: red_prev.sh links this file against a libicuda from before icd_cfg_rd_timed existed)
+#ifndef REPLAY_PREV
 // The driver's wait polls a status word and, every quarter second of WALL time, reads PCI_COMMAND. A live recording has
 // those reads where the card's clock put them; a replay's clock puts them elsewhere. The card trace diverged at its
 // line 2189 ("no recorded config read of 0x4 (size 2)": a check the replay made after the recording's last one in that
@@ -507,6 +509,7 @@ static void c_timed_narrow(void) {
   r_close();
 }
 #endif
+#endif
 
 // ================= the table =================
 enum { RED, GREEN, NEWONLY };
@@ -515,6 +518,11 @@ typedef struct { const char *name; void (*fn)(void); int old; const char *note; 
 #define N(f) NULL
 #else
 #define N(f) f
+#endif
+#if defined(REPLAY_OLD) || defined(REPLAY_PREV)
+#define NT(f) NULL
+#else
+#define NT(f) f
 #endif
 static const tcase_t CASES[] = {
   {"basic", c_basic, GREEN, "a recorded boot replays"},
@@ -540,10 +548,10 @@ static const tcase_t CASES[] = {
   {"selftest", N(c_selftest), NEWONLY, "the blob self-check"},
   {"books", N(c_books), NEWONLY, "declared writes, the books"},
   {"threads", N(c_threads), NEWONLY, "the replay lock"},
-  {"timed_late", N(c_timed_late), NEWONLY, "a timed check after the recording's last"},
-  {"timed_early", N(c_timed_early), NEWONLY, "a timed check mid-poll"},
-  {"timed_steal", N(c_timed_steal), NEWONLY, "a timed check before an ordinary one"},
-  {"timed_narrow", N(c_timed_narrow), NEWONLY, "the timed rule's bounds"},
+  {"timed_late", NT(c_timed_late), NEWONLY, "a timed check after the recording's last"},
+  {"timed_early", NT(c_timed_early), NEWONLY, "a timed check mid-poll"},
+  {"timed_steal", NT(c_timed_steal), NEWONLY, "a timed check before an ordinary one"},
+  {"timed_narrow", NT(c_timed_narrow), NEWONLY, "the timed rule's bounds"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))
@@ -569,7 +577,7 @@ int main(int argc, char **argv) {
     int pick = !nsel;
     for (int k = 0; k < nsel; k++) pick |= !strcmp(sel[k], t->name);
     if (!pick) continue;
-    if (g_old && !t->fn) { printf("%-14s skipped on OLD: %s\n", t->name, t->note); continue; }
+    if (!t->fn) { printf("%-14s skipped on %s: %s\n", t->name, g_old ? "OLD" : "this build", t->note); continue; }
     printf("%s\n", t->name);
     int pp[2];
     if (pipe(pp)) return 1;

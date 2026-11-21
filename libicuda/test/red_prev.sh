@@ -11,7 +11,7 @@ git archive "$rev" libicuda common | tar -x -C "$d" || { echo "red_prev: cannot 
 echo "red_prev: $(git log -1 --format='libicuda %h %s' "$rev")"
 src=("$d"/libicuda/src/*.c "$d/common/tgc.c" "$d/common/tg_conn.c" "$d/common/tg.c")
 ${CC:-cc} ${CFLAGS:-} -o "$d/xporttest" libicuda/test/xporttest.c "${src[@]}" -lpthread || exit 2
-${CC:-cc} ${CFLAGS:-} -o "$d/replaytest" libicuda/test/replaytest.c "${src[@]}" -lpthread || exit 2
+${CC:-cc} ${CFLAGS:-} -DREPLAY_PREV -o "$d/replaytest" libicuda/test/replaytest.c "${src[@]}" -lpthread || exit 2
 bad=0
 for c in $xcases; do
   if "$d/xporttest" "$b" "$c" >"$d/$c.txt" 2>&1; then echo "red_prev: $c PASSED on $rev: NOT AS EXPECTED"; bad=1
