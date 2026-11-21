@@ -448,7 +448,11 @@ static int rpc_wait(tinynv_gpu_t *g, uint32_t want, double timeout_s, const char
         if (init_wait_report(g, tinynv_now_s() - start)) return -1;
       }
     }
-    if (report && tinynv_now_s() >= next_report) {
+    // Not on a replay (ICD_CAP_REPLAY_CLOCK): five seconds there is the replay's speed, not the card's, and the report
+    // reads registers and host memory the recording has no answer for (an ASAN replay of the card trace of 2026-11-21
+    // reached it and diverged 28 times). A recording whose card did take five seconds still shows: its report's reads
+    // are then recorded ops the replay steps over, which are divergences.
+    if (report && !(g->dev.pci->caps & ICD_CAP_REPLAY_CLOCK) && tinynv_now_s() >= next_report) {
       if (init_wait_report(g, tinynv_now_s() - start)) return -1;
       next_report += 5.0;
     }

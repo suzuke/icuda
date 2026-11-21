@@ -66,6 +66,8 @@ enum {
 #define ICD_CAP_OWNER_CLEARS_BM 0x4  // something outside this process clears bus mastering when the session ends
                                      // (an own dext that does it in Stop; set by no backend yet, see transport.md)
 #define ICD_CAP_NO_DEVICE 0x8        // no bus at all (null, replay): quiesce has nothing to clear
+#define ICD_CAP_REPLAY_CLOCK 0x10    // the session's wall clock is not the card's (a replay): a diagnostic the driver
+                                     // makes only because time passed (gsp.c rpc_wait's 5 s report) is not made
 
 typedef struct icd_dev icd_dev_t;
 typedef struct icd_bar icd_bar_t;

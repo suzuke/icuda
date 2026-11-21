@@ -167,7 +167,8 @@ read of 0x4 (size 2) near line 2184`，`4 checks failed`。
   staging buffer、64 MB 的 DMA、送出 1 個 compute batch 和 1 個 copy-engine batch）、sensors，最後是 exit 時的
   teardown（unload、清 bus master，trace 最後三行）。exec 的 ring、write pointer 和 doorbell 不經過 recorder（trace
   header 就這麼寫），replay 驗證不了送出的工作，所以 test_dev 不往下跑；這一段不在離線 gate 的範圍內。
-- 回歸測試：`build/replaytest timed_late timed_early timed_steal timed_narrow`。前兩個就是卡上的兩種情況（晚讀、早讀），
+- 回歸測試：`build/replaytest timed_late timed_early timed_steal timed_narrow`（`ICD_CAP_REPLAY_CLOCK` 那一半沒有
+  in-tree 的紅綠測試：要讓等待真的超過 5 秒；證據是上面 ASAN replay 的前後數字）。前兩個就是卡上的兩種情況（晚讀、早讀），
   第三個確認計時讀搶不走後面一般的 config 讀，第四個確認規則的邊界：同樣的讀不宣告就照樣 divergence（原本的訊息），
   非 live trace、沒讀過的位置、不同大小、寫過之後，都是 divergence。用修正前的 `pci_replay.c` 編同一個測試，
   前三個都會紅（原本的 `no recorded config read of 0x4 (size 2)`，以及 `res 0 at 0x10` 被略過）。
@@ -175,9 +176,16 @@ read of 0x4 (size 2) near line 2184`，`4 checks failed`。
 ## 已知限制
 
 - 開機一定要第一次就成功。重試過的開機錄下來也重播不了，判定為 INCONCLUSIVE，要重錄。
-- 牆上時間決定的診斷：等待超過 5 秒時 `init_wait_report` 會多讀暫存器，在 trace 裡會變成 divergence。這一筆沒有
-  宣告成計時讀（它讀的是一整組暫存器，不是單一個已持有的值）。macuda 和 iCuda 的 254 份成功開機 log 裡，沒有一份的
-  啟動通知超過 5 秒才到；replay 這一邊，一般 build 的整個 replay 約 1.9 秒（牆上時間）；ASAN build 的時間還沒量過，如果慢到等待超過 5 秒，會以 divergence 出現，不會被吞掉。如果真的發生，divergence 會指出是哪一行。
+- 牆上時間決定的診斷，第二個：等待超過 5 秒時 `init_wait_report` 會讀一整組暫存器和 host 記憶體（mailbox、queue
+  指標、log 指標、link），大多是 driver 沒讀過的位置，沒有已持有的值可以回答。ASAN build 的 replay 很慢，啟動等待
+  真的超過 5 秒，結果是 `2169 of 70882 ... 20 tolerated, 28 divergences`。修法：replay 的 device 帶
+  `ICD_CAP_REPLAY_CLOCK`（「這個 session 的時鐘不是卡的時鐘」，只有 `icd_open_replay` 會設），`rpc_wait` 在這種
+  device 上不做 5 秒報告。卡上錄到的開機如果真的等超過 5 秒，報告的讀會在 trace 裡，replay 不讀就會踩過去，照樣是
+  divergence，不會被吞掉。修好之後 ASAN replay：`42995 of 70882 ... 4 tolerated, 0 divergences`，58 次計時讀
+  （一般 build 是 4 次），整個 replay 16.9 秒（一般 build 2.1 秒）。剩下的速度依賴都是 deadline（啟動通知 60 秒、
+  run.sh 的 alarm 300 秒、kill-client 的 600 秒），超過只會是 FAIL，不會是假的 PASS。
+- 牆上時間的其他用法（`grep -n tinynv_now_s` 盤點過 bringup/*.c 和 drv/tinynv.c）都是 deadline，或是同一個位置的
+  poll（次數不同本來就不算 divergence）；會依時間多發 bus op 的只有上面兩個。如果真的發生，divergence 會指出是哪一行。
 - 離線預演（mock）只能證明管線本身是對的：錄製、環境變數、原子性、`--check`、replay 本身、replay 的 gate。
   卡上的 trace 能不能 0 divergence 重播，要真的錄到才知道；2026-11-21 那一份現在可以（上一節）。
 

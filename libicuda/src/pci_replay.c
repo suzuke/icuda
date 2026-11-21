@@ -545,7 +545,9 @@ int icd_open_replay(const char *prefix, icd_dev_t **out) {
   icd_lock_init(&r->lock);
   // a live recording replays as the live device it was: the driver takes the branches it took on the card (nv_live:
   // the config snapshot, the link speed, the decode checks), which are operations of that trace
-  icd_dev_init(&r->dev, &rp_ops, r, "replay", r->live ? ICD_CAP_LIVE : ICD_CAP_NO_DEVICE);
+  // and its clock is this run's, not the card's: how long a wait lasts here follows the replay's speed (ASAN, a loaded
+  // machine), so the driver's time-triggered diagnostics, which read places the recording never read, are left out
+  icd_dev_init(&r->dev, &rp_ops, r, "replay", (r->live ? ICD_CAP_LIVE : ICD_CAP_NO_DEVICE) | ICD_CAP_REPLAY_CLOCK);
   *out = &r->dev;
   return ICD_OK;
 }

@@ -452,6 +452,7 @@ static void timed_expect_clean(size_t want_held, size_t want_forgiven) {
 // "no recorded config read of 0x4 (size 2)")
 static void c_timed_late(void) {
   CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
+  CHECK((D->caps & ICD_CAP_REPLAY_CLOCK) && (D->caps & ICD_CAP_LIVE), "a live recording replays as live, on the replay's own clock");
   timed_wait(0, 2, 0, 1);
   timed_expect_clean(1, 1);
   r_close();
