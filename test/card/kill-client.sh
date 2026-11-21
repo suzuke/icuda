@@ -77,7 +77,7 @@
 # (4000), KC_TRIGGER_TIMEOUT_S (180), KC_CLIENT_TIMEOUT_S (300, stage 1), KC_TEARDOWN_TIMEOUT_S (120, above icudad's
 # drain + 3 x clear + reconnect), KC_STOP_TIMEOUT_S (120), KC_BIN (default: macuda tools/pick-bin.sh), KC_MODEL,
 # KC_TOKENS (8000; stage 1 128; --run-model 32), KC_BENCH_P / KC_BENCH_N / KC_BENCH_R (--run-bench: 256 / 128 / 3),
-# KC_LOGROOT (default logs/ in this tree), ICUDAD_*_MS (icudad's).
+# KC_LOGROOT (default $ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name), ICUDAD_*_MS (icudad's).
 # TEST-ONLY, refused when the server socket is the real one: KC_PREFLIGHT, KC_SERVER_PGREP, KC_GPU_PGREP,
 # KC_FAKE_CLIENT (run in place of llama-simple-null, KC_FAKE_MODE its argument), KC_KERNLOG; and MACUDA or ICUDA_BUILD
 # naming anything but the default (../macuda, build/). Internal: KC_DETACHED, KC_RUN_DIR (the detached run's).
@@ -190,7 +190,7 @@ EXPECT_BUILD="icuda $(git -C "$HERE" describe --always --dirty --abbrev=12 2>/de
 chip_of() {   # vendor_device (0xDDDDVVVV) -> the chip of an RTX 3060, or nothing
   case $1 in 0x250310de|0x250410de|0x254410de) echo GA106 ;; 0x248710de) echo GA104 ;; esac
 }
-LOGROOT=${KC_LOGROOT:-$HERE/logs}
+LOGROOT=${KC_LOGROOT:-${ICUDA_CARD_LOGS:-$HOME/icuda-card-logs}/$(basename "$HERE")}   # one place for every worktree's card runs
 for n in TRIGGER_BYTES KILL_MIN KILL_MAX TRIGGER_TIMEOUT CLIENT_TIMEOUT TEARDOWN_TIMEOUT STOP_TIMEOUT TOKENS_KILL TOKENS_NOKILL BENCH_P BENCH_N BENCH_R; do
   eval "v=\$$n"
   case $v in ''|*[!0-9]*) die0 "$n must be a whole number (got '$v')" ;; esac

@@ -29,7 +29,7 @@
 # device line; no CPU fallback or VOID line (nv_shim_step's); one pp and one tg row, each 'mean ± sd'; no tinynv-bmclear
 # left; preflight OK; no kernel DART fault line; the server pid unchanged. Exit 0 PASS, 1 FAIL or refused.
 #
-# Knobs: MB_BIN (binary directory), MB_MODEL, MB_P / MB_N / MB_R (256 / 128 / 3), MB_LOGROOT (logs/ in this tree),
+# Knobs: MB_BIN (binary directory), MB_MODEL, MB_P / MB_N / MB_R (256 / 128 / 3), MB_LOGROOT ($ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name),
 # MB_CLIENT_WAIT_S (600: how long the run waits for the bench before it stops waiting; it never kills it).
 # TEST-ONLY, refused when the socket is the real one: MB_PREFLIGHT, MB_SERVER_PGREP, MB_GPU_PGREP, MB_KERNLOG=0, and
 # MACUDA naming anything but ../macuda. Internal: MB_DETACHED, MB_RUN_DIR.
@@ -90,7 +90,7 @@ MODEL=${MB_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}
 P=${MB_P:-256} N=${MB_N:-128} R=${MB_R:-3}
 WAIT_S=${MB_CLIENT_WAIT_S:-600}
 for n in P N R WAIT_S; do eval "v=\$$n"; case $v in ''|*[!0-9]*) die0 "$n must be a whole number (got '$v')" ;; esac; done
-LOGROOT=${MB_LOGROOT:-$HERE/logs}
+LOGROOT=${MB_LOGROOT:-${ICUDA_CARD_LOGS:-$HOME/icuda-card-logs}/$(basename "$HERE")}   # one place for every worktree's card runs
 if [ -n "${MB_BIN:-}" ]; then BIN=$MB_BIN
 elif [ "$DRY" = 1 ]; then BIN="\$(sh $MACUDA/tools/pick-bin.sh)"
 else BIN=$(sh "$MACUDA/tools/pick-bin.sh") || die0 "macuda's pick-bin.sh found no binaries for the connected card (set MB_BIN)"
