@@ -602,7 +602,7 @@ check '[ $rc = 0 ] && has "$D/mbdry.out" "pick-bin.sh.*/llama-bench-null -m .*qw
 env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run --quiesce > "$D/mbdryq.out" 2>&1
 check 'has "$D/mbdryq.out" "tools/nv_quiesce.sh"' "--dry-run --quiesce shows the cold stop"
 
-echo "24: --record-boot: iCuda's bootrec recorded through icudad; PASS only with a complete, checked trace and one boot attempt"
+echo "24: --record-boot: iCuda's bootrec recorded through icudad; PASS only with a complete, checked trace, one boot attempt and a clean replay"
 # fake-bootrec MODE wraps the REAL build/bootrec (so ICUDA_RECORD's path through the scrubbed environment, the recorder
 # and the atexit finish are the real ones). The mock is not a card: bootrec turns bus mastering on through icudad and
 # its open then fails on the mock's registers, so the stand-in reports the boot the card would. gpu must PASS; each
@@ -621,16 +621,31 @@ echo "bootrec: device GA106" >&2; echo "bootrec: booted; 11904 MB under the memo
 exit 0
 EOF
 chmod +x "$FR"
+# the replay's stand-in (KC_FAKE_REPLAY): the mock's trace is an open that failed on the mock's registers, which the real
+# test_dev rightly fails (the last case below runs it), so a passing replay is the card's, said by a stub. MODE: pass;
+# diverge (the card trace's first run, 2026-11-21); liar (exit 0 and 'all checks passed', but 1 divergence).
+make_replay() {
+  local f="$D/fake-replay-$1.sh"
+  { echo '#!/bin/sh'; echo "echo \"\$1\" > \"$D/fake-replay-$1.arg\""
+    case $1 in
+    pass) echo 'echo "replay (fast): 42995 of 70882 recorded operations reproduced, 4 tolerated, 0 divergences"; echo "all checks passed"; exit 0' ;;
+    diverge) echo 'echo "replay (fast): 42994 of 70882 recorded operations reproduced, 5 tolerated, 1 divergences"'
+             echo 'echo "  first divergence: no recorded config read of 0x4 (size 2) near line 2189"; echo "4 checks failed"; exit 1' ;;
+    liar) echo 'echo "replay (fast): 42994 of 70882 recorded operations reproduced, 5 tolerated, 1 divergences"; echo "all checks passed"; exit 0' ;;
+    esac; } > "$f"
+  chmod +x "$f"
+  echo "$f"
+}
 start_mock rb
-run_script rb KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=gpu ICUDA_RECORD=/tmp/not-this-one TINYNV_START_RESET=1 -- --owner-present --record-boot; rc=$?
+run_script rb KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=gpu KC_FAKE_REPLAY="$(make_replay pass)" ICUDA_RECORD=/tmp/not-this-one TINYNV_START_RESET=1 -- --owner-present --record-boot; rc=$?
 L=$(logdir rb)
 check '[ $rc = 0 ] && has "$D/rb.out" "VERDICT: PASS (record boot: the card booted through icudad"' "record-boot: PASS (rc $rc; $D/rb.out)"
 check 'case "$L" in *-record) true ;; *) false ;; esac && [ -f "$L/boot.trace" ] && [ -f "$L/boot.blob" ] && [ ! -e "$L/boot.trace.part" ] && has "$L/boot.trace" "^# icuda-record: complete"' \
   "the trace is complete under the run directory ($L/boot.trace)"
 check 'has "$L/client.err" "^fake-bootrec: env ICUDA_RECORD=$L/boot\$" && [ "$(grep -c "^fake-bootrec: env " "$L/client.err")" = 3 ] && ! has "$L/client.err" "not-this-one" && ! has "$L/client.err" "TINYNV_START_RESET"' \
   "the client's environment: the caller's ICUDA_RECORD and knobs scrubbed; TINYNV_FW_DIR, ICUDA_RECORD (this run's) and TINYNV_SOCKET only"
-check 'has "$D/rb.out" "complete, parses, every read matches its blob" && has "$D/rb.out" "replay (test_dev, reported, not gated):  exit" && has "$D/rb.out" "ICUDA_TRACE=$L/boot ICUDA_FW_DIR="' \
-  "the trace checked, the replay run offline and reported, the next command printed"
+check 'has "$D/rb.out" "complete, parses, every read matches its blob" && has "$D/rb.out" "replay (test_dev, gated):                exit 0: replay (fast): 42995 of 70882" && has "$D/rb.out" "ICUDA_TRACE=$L/boot ICUDA_FW_DIR=" && [ "$(cat "$D/fake-replay-pass.arg")" = "$L/boot" ]' \
+  "the trace checked, the replay run offline on this run's trace and gated, the next command printed"
 check '! has "$L/boot.trace" "^# env TINYNV_START_RESET" && [ ! -e "$L/cpu-ref.out" ]' "no CPU reference run, no caller knob in the trace"
 for c in "badblob:no complete, checked trace" "notrace:the recorder did not report a finished trace" "failboot:the client exited 1, not 0"; do
   m=${c%%:*} why=${c#*:}
@@ -638,6 +653,18 @@ for c in "badblob:no complete, checked trace" "notrace:the recorder did not repo
   run_script "rb-$m" KC_FAKE_CLIENT="$FR" KC_FAKE_MODE="$m" -- --owner-present --record-boot; rc=$?
   check '[ $rc = 1 ] && grep -F "VERDICT: FAIL (" "$D/rb-$m.out" | grep -qF -- "$why" && has "$D/rb-$m.out" "clear on the stop verified: yes"' "$m: FAIL naming '$why', icudad still cleared (rc $rc; $D/rb-$m.out)"
 done
+# the replay is a gate: a replay that diverges, one that says it passed while reporting a divergence, and the real
+# test_dev on the mock's trace (an open that failed: 1 check failed) each turn the verdict to FAIL, the trace kept
+for m in diverge liar real; do
+  start_mock "rbp-$m"
+  if [ "$m" = real ]; then run_script "rbp-$m" KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=gpu -- --owner-present --record-boot; rc=$?
+  else run_script "rbp-$m" KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=gpu KC_FAKE_REPLAY="$(make_replay "$m")" -- --owner-present --record-boot; rc=$?; fi
+  L=$(logdir "rbp-$m")
+  check '[ $rc = 1 ] && grep -F "VERDICT: FAIL (" "$D/rbp-$m.out" | grep -qF "the replay of the recording failed" && grep -F "VERDICT: FAIL (" "$D/rbp-$m.out" | grep -qF "ICUDA_TRACE=$L/boot" && [ -f "$L/boot.trace" ] && has "$D/rbp-$m.out" "clear on the stop verified: yes"' \
+    "replay $m: FAIL naming the failed replay and the kept trace, icudad still cleared (rc $rc; $D/rbp-$m.out)"
+done
+check 'grep -F "VERDICT: FAIL (" "$D/rbp-diverge.out" | grep -qF "first divergence: no recorded config read of 0x4 (size 2) near line 2189"' \
+  "the FAIL carries the replay's first divergence"
 start_mock rbr
 run_script rbr KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=retry -- --owner-present --record-boot; rc=$?
 check '[ $rc = 2 ] && has "$D/rbr.out" "VERDICT: INCONCLUSIVE (record boot: the boot needed another attempt"' "a retried boot: INCONCLUSIVE, record again (rc $rc)"

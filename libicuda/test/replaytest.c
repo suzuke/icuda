@@ -381,6 +381,131 @@ static void c_fuzz(void) {
   printf("  fuzz: 1500 random traces, %d opened, %d calls made on them\n", opened, calls);
   CHECK(opened > 500, "1500 random traces, %d of them opened and driven, none crashed", opened);
 }
+
+// ---- the start-up wait's timed PCI_COMMAND check (icd_cfg_rd_timed; the card trace of 2026-11-21) ----
+// The driver's wait polls a status word and, every quarter second of WALL time, reads PCI_COMMAND. A live recording has
+// those reads where the card's clock put them; a replay's clock puts them elsewhere. The card trace diverged at its
+// line 2189 ("no recorded config read of 0x4 (size 2)": a check the replay made after the recording's last one in that
+// wait, the next recorded one 450 ops on), and three FAILs came from an earlier check that dragged the cursor over the
+// polls at lines 2174-2176. These traces are those two shapes, small: the status word reads A six times, then B; the
+// driver acknowledges B (a write) and reads B four more times.
+//   line 3 cfgr 0x4 (the driver holds 0x7)   5 A x3   6 cfgr 0x4 (the card's check)   7 A x3   8 B   9 memw   10 B x4
+static uint8_t g_tblob[8] = {0xa1, 0xa2, 0xa3, 0xa4, 0xb1, 0xb2, 0xb3, 0xb4};
+static const uint32_t TW = 0x1;   // what the driver writes to acknowledge B
+static const char *timed_trace(int live, int card_check, int later_check) {
+  snprintf(g_trace, sizeof(g_trace),
+           "# icuda-record v1: a synthetic start-up wait\n"
+           "%s"
+           "cfgr 0x4 2 0x7\n"
+           "dma mem:0 4096 1 0x80000000\n"
+           "memr mem:0 0x10 4 0 %#llx x3\n"
+           "%s"
+           "memr mem:0 0x10 4 0 %#llx x3\n"
+           "memr mem:0 0x10 4 4 %#llx\n"
+           "memw mem:0 0x20 4 %#llx\n"
+           "%s"
+           "memr mem:0 0x10 4 4 %#llx x4\n",
+           live ? "# icuda-record: live\n" : "# (not live)\n", (unsigned long long)fnv(g_tblob, 4),
+           card_check ? "cfgr 0x4 2 0x7\n" : "# (no check)\n", (unsigned long long)fnv(g_tblob, 4), (unsigned long long)fnv(g_tblob + 4, 4),
+           (unsigned long long)fnv(&TW, 4), later_check ? "cfgr 0x4 2 0x7\n" : "",
+           (unsigned long long)fnv(g_tblob + 4, 4));
+  return put(g_trace, g_tblob, sizeof(g_tblob));
+}
+// the wait as rpc_wait makes it: poll until B, the check after the tick1-th read; acknowledge; four more reads, the check
+// after the tick2-th (0: none). `timed` issues the check as the driver now declares it, else as a plain config read.
+static uint32_t g_tcheck;   // what the last check read (all ones when it diverged)
+static void timed_wait(int tick1, int tick2, int later_check, int timed) {
+  uint32_t v = 0, w = 0, b;
+  memcpy(&b, g_tblob + 4, 4);
+  CHECK(icd_cfg_rd(D, 0x4, 2, &v) == ICD_OK && v == 0x7, "the snapshot's PCI_COMMAND read (%#x)", v);
+  CHECK(r_dma(4096) == 0, "the status buffer");
+  int n = 0;
+  do {
+    CHECK(icd_rd(&DM.view, 0x10, &w, 4) == ICD_OK, "a poll");
+    if (++n == tick1) (timed ? icd_cfg_rd_timed : icd_cfg_rd)(D, 0x4, 2, &g_tcheck);
+  } while (w != b && n < 20);
+  CHECK(n == 7, "the status word turned after 7 reads (%d)", n);
+  icd_wr(&DM.view, 0x20, &TW, 4);
+  if (later_check) { v = 0; icd_cfg_rd(D, 0x4, 2, &v); CHECK(v == 0x7, "the ordinary check after the write reads %#x", v); }
+  for (int i = 1; i <= 4; i++) {
+    icd_rd(&DM.view, 0x10, &w, 4);
+    if (i == tick2) (timed ? icd_cfg_rd_timed : icd_cfg_rd)(D, 0x4, 2, &g_tcheck);
+  }
+}
+static void timed_expect_clean(size_t want_held, size_t want_forgiven) {
+  icd_replay_stats_t s;
+  CHECK(icd_replay_stats(D, &s) == 0, "stats");
+  CHECK(s.divergences == 0, "%zu divergences, the first: %s", s.divergences, s.first ? s.first : "");
+  CHECK(s.timed_held == want_held, "%zu timed checks answered from the value held, expected %zu", s.timed_held, want_held);
+  CHECK(s.nforgiven == want_forgiven && s.skipped == want_forgiven, "%zu forgiven, %zu stepped over, expected %zu",
+        s.nforgiven, s.skipped, want_forgiven);
+  for (size_t i = 0; i < s.nforgiven && i < 64; i++)
+    CHECK(s.forgiven_res[i] == -1 && s.forgiven_off[i] == 0x4,
+          "only the card's recorded PCI_COMMAND check is stepped over, not res %d at %#llx (line %d): a check must not drag "
+          "the cursor over the polls", s.forgiven_res[i], (unsigned long long)s.forgiven_off[i], s.forgiven[i]);
+  CHECK(s.cursor == s.total && s.ops_done + s.skipped == s.cursor, "the whole trace consumed (cursor %zu of %zu)", s.cursor, s.total);
+  CHECK(g_tcheck == 0x7, "the timed check was answered with the value held (%#x)", g_tcheck);
+}
+// the card trace's line 2189: the replay's check comes after the recording's last one in the wait (red before the fix:
+// "no recorded config read of 0x4 (size 2)")
+static void c_timed_late(void) {
+  CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
+  timed_wait(0, 2, 0, 1);
+  timed_expect_clean(1, 1);
+  r_close();
+}
+// lines 2174-2176: the replay's check comes in the middle of the poll, before the recording's (red before the fix: the
+// remaining polls forgiven as reads of the status word)
+static void c_timed_early(void) {
+  CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
+  timed_wait(2, 0, 0, 1);
+  timed_expect_clean(1, 1);
+  r_close();
+}
+// an ordinary check after the write (as line 2657 is, the config snapshot): a timed check before it must not take it
+static void c_timed_steal(void) {
+  CHECK(r_open(timed_trace(1, 0, 1)) == 0, "opens");
+  timed_wait(3, 0, 1, 1);
+  timed_expect_clean(1, 0);
+  r_close();
+}
+static size_t timed_diverged(const char *want) {
+  icd_replay_stats_t s;
+  if (icd_replay_stats(D, &s)) return 0;
+  if (want) CHECK(s.first && strstr(s.first, want), "the first divergence is \"%s\", expected it to contain \"%s\"", s.first ? s.first : "", want);
+  return s.divergences;
+}
+// and how narrow it is: everything else stays a divergence
+static void c_timed_narrow(void) {
+  uint32_t v = 0;
+  // the same wait, the check made as an ordinary read: the original divergence, with the trace's line (not the cursor)
+  CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
+  timed_wait(0, 2, 0, 0);
+  CHECK(timed_diverged("no recorded config read of 0x4 (size 2) near line 10") == 1 && g_tcheck == 0xffffffffu,
+        "an undeclared check is a divergence (%#x)", g_tcheck);
+  r_close();
+  // not a live recording: its driver makes no timed reads, and nothing is held for one
+  CHECK(r_open(timed_trace(0, 0, 0)) == 0, "opens");
+  timed_wait(0, 2, 0, 1);
+  CHECK(timed_diverged("no recorded config read of 0x4") == 1, "a timed read on a recording that is not live is matched as any read");
+  r_close();
+  // a place the driver never read, or read at another size: nothing held to answer with
+  CHECK(r_open(timed_trace(1, 0, 0)) == 0, "opens");
+  CHECK(icd_cfg_rd(D, 0x4, 2, &v) == ICD_OK && v == 0x7, "the snapshot read");
+  icd_cfg_rd_timed(D, 0x6, 2, &v);
+  CHECK(timed_diverged("no recorded config read of 0x6") == 1, "a timed read of a place never read diverges");
+  icd_cfg_rd_timed(D, 0x4, 4, &v);
+  CHECK(timed_diverged(NULL) == 2, "a timed read of another size diverges");
+  r_close();
+  // written since it was read: the driver does not know the value any more
+  snprintf(g_trace, sizeof(g_trace), "# icuda-record: live\ncfgr 0x4 2 0x7\ncfgw 0x4 2 0x3\n");
+  CHECK(r_open(put(g_trace, NULL, 0)) == 0, "opens");
+  icd_cfg_rd(D, 0x4, 2, &v);
+  icd_cfg_wr(D, 0x4, 2, 0x3);
+  icd_cfg_rd_timed(D, 0x4, 2, &v);
+  CHECK(timed_diverged("no recorded config read of 0x4") == 1 && v == 0xffffffffu, "a timed read after a config write diverges (%#x)", v);
+  r_close();
+}
 #endif
 
 // ================= the table =================
@@ -415,6 +540,10 @@ static const tcase_t CASES[] = {
   {"selftest", N(c_selftest), NEWONLY, "the blob self-check"},
   {"books", N(c_books), NEWONLY, "declared writes, the books"},
   {"threads", N(c_threads), NEWONLY, "the replay lock"},
+  {"timed_late", N(c_timed_late), NEWONLY, "a timed check after the recording's last"},
+  {"timed_early", N(c_timed_early), NEWONLY, "a timed check mid-poll"},
+  {"timed_steal", N(c_timed_steal), NEWONLY, "a timed check before an ordinary one"},
+  {"timed_narrow", N(c_timed_narrow), NEWONLY, "the timed rule's bounds"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

@@ -126,6 +126,9 @@ struct icd_dev_ops {   // the backend's half; callers use the icd_* wrappers bel
   // Not a recovery op: the backend's half of "mark lost and disconnect" (design.zh-TW.md, decided 2), run once by
   // the latch BEFORE anything is logged, so the owner outside (icudad) sees the session end at once. NULL: nothing.
   void (*on_lost)(icd_dev_t *d);
+  // A config read the driver makes on a wall-clock cadence (icd_cfg_rd_timed). NULL: it is an ordinary cfg_rd, which
+  // is what every backend that talks to a device wants; only the replay answers it differently.
+  int (*cfg_rd_timed)(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v);
 };
 // Public so the inline accessors can gate; every field is the library's (read-only to callers).
 struct icd_dev {
@@ -187,6 +190,11 @@ int icd_state(icd_dev_t *d, char *why, size_t n);
 // ---- device ops (gated, checked, then the backend) ----
 // config: off < 4096, size 1, 2 or 4, naturally aligned, and for a write a value that fits the size (audit L8)
 int icd_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v);   // *v all ones on failure
+// The same read, declared as one made on a wall-clock cadence (the start-up wait's PCI_COMMAND check, gsp.c rpc_wait):
+// how many of them a run makes, and where they fall among its other ops, depends on time, not on the device. On a device
+// it is exactly icd_cfg_rd. A replay of a live recording answers one that the recording has no read for at that point
+// with the value the driver already read there, without moving its cursor (pci_replay.c u_cfg_rd_timed).
+int icd_cfg_rd_timed(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v);
 int icd_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v);
 int icd_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size);
 // A window [off, off + size) of a BAR; size 0 means to the BAR's end. Refused (ICD_EINVAL, not latched) when it does

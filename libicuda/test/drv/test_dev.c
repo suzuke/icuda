@@ -319,6 +319,10 @@ int main(int argc, char **argv) {
   printf("replay (%s): %zu of %zu recorded operations reproduced, %zu tolerated, %zu divergences\n",
          tinynv_is_faithful() ? "faithful" : "fast", s.ops_done, s.total, s.skipped, s.divergences);
   printf("  %zu reads and writes issued in total, the difference being polls the recording coalesced\n", s.consumed);
+  // the start-up wait's quarter-second PCI_COMMAND checks this run made where the recording had none: answered from the
+  // value held, nothing recorded consumed, so not in the tolerated count above (their number follows this run's speed)
+  printf("  %zu timed PCI_COMMAND checks answered from the value held (wall-clock cadence, not tolerated: nothing recorded consumed)\n",
+         s.timed_held);
   if (s.skipped) {
     printf("  %zu reads forgiven, each a place and value the driver already held, never a place left unread\n", s.skipped);
     printf("  of those, %zu were the only read-back of a write (a check lost on hardware, not just a repeat)\n",

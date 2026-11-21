@@ -119,6 +119,8 @@ if [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ] && grep -q '^# icuda
 elif [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ]; then
   TINYNV_FW_DIR=${ICUDA_FW_DIR:-} TINYNV_START_RESET=0 TINYNV_FAITHFUL=1 run test_dev pass -- "$ICUDA_TRACE"
   TINYNV_FW_DIR=${ICUDA_FW_DIR:-} TINYNV_START_RESET=0 run test_dev pass -- "$ICUDA_TRACE"
+elif [ -n "${ICUDA_TRACE:-}" ]; then   # asked for a replay and there is nothing to replay: a failure, never a skip
+  nfail=$((nfail + 1)); echo "drv: FAIL test_dev: ICUDA_TRACE=$ICUDA_TRACE, but there is no $ICUDA_TRACE.trace"
 else skip test_dev "no recorded boot trace (set ICUDA_TRACE to the <prefix> of <prefix>.trace and .blob)"; fi
 
 # ---- glue ----

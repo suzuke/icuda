@@ -36,7 +36,8 @@ typedef struct {
 
 // One place the driver has read, the last value it saw there, and whether anything has been written to it since (a
 // read the oracle does after writing a place is a read-back; skipping one of those is not skipping a surplus re-read).
-typedef struct { int res, used, written_since_read; uint64_t off, hash; size_t forgiven; } held_t;
+// A config read also keeps the value and size it was answered with, for a timed read to be answered from (u_cfg_rd_timed).
+typedef struct { int res, used, written_since_read, read; uint64_t off, hash, val, len; size_t forgiven; } held_t;
 
 typedef struct {
   rop_t *ops;
@@ -56,6 +57,7 @@ typedef struct {
   unsigned char expect_hit[8];
   size_t nexpect, expected_diffs;
   size_t forgiven_readbacks;
+  size_t timed_held;   // timed config reads answered from the held value, the cursor left where it was
   int forgiven[64], forgiven_res[64];
   uint64_t forgiven_off[64];
   unsigned char forgiven_is_bar_query[64];
@@ -233,7 +235,10 @@ static void remember(replay_t *r, const rop_t *op) {
   if (!r->held[i].used) { r->held[i].used = 1; r->held[i].res = op->res; r->held[i].off = op->off; r->nheld++; }
   if (is_write(op->kind)) { r->held[i].written_since_read = 1; return; }
   r->held[i].written_since_read = 0;
+  r->held[i].read = 1;
   r->held[i].hash = answer_of(op);
+  r->held[i].val = op->val;
+  r->held[i].len = op->len;
 }
 
 // Look ahead for the next op of this kind on this resource and offset. Two things may be stepped over for free: a
@@ -290,9 +295,38 @@ static rop_t *take_next(replay_t *r, opkind_t kind) { return take_matching(r, ki
 static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   replay_t *r = d->ctx;
   rop_t *op = take(r, OP_CFGR, -1, off);
-  if (!op) { diverge(r, "no recorded config read of %#x (size %u) near line %d", off, size, (int)r->cursor); *v = 0xffffffffu; return ICD_OK; }
+  // the trace line the cursor is at (it used to print the cursor itself, an op index: on the card trace of 2026-11-21
+  // "near line 2184" was op 2184, which is line 2189)
+  if (!op) {
+    diverge(r, "no recorded config read of %#x (size %u) near line %d", off, size, r->cursor < r->nops ? r->ops[r->cursor].line : -1);
+    *v = 0xffffffffu;
+    return ICD_OK;
+  }
   *v = (uint32_t)op->val;
   return ICD_OK;
+}
+// A config read the driver declares as made on a wall-clock cadence (icd_cfg_rd_timed: the start-up wait's PCI_COMMAND
+// check, every quarter second of wall time on a live card). Where such a read falls among the polls around it, and how
+// many there are, depends on how fast the run is, so the replay makes them at other moments than the card did - in both
+// directions. Fewer is the step-over rule above (a recorded one passed by, a value already held). More, or the same
+// ones elsewhere, is this:
+//   - it never looks ahead and never moves the cursor, so it cannot drag the cursor over a poll (the card trace's
+//     0x41010 reads at lines 2174-2176) or take a recorded read that belongs to a later, ordinary check (2657);
+//   - it is answered with the value the driver already holds for that place, the same size, read and not written since;
+//   - only in a live libicuda recording, the only kind whose driver makes these reads.
+// Anything else is an ordinary config read, matched and diverging as one. Counted apart (timed_held), not as tolerated:
+// the number varies with the speed of the run, and nothing recorded is stepped over for it.
+static int u_cfg_rd_timed(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
+  replay_t *r = d->ctx;
+  if (r->live && r->held_cap) {
+    held_t *h = &r->held[held_slot(r, -1, off)];
+    if (h->used && h->read && !h->written_since_read && h->len == size) {
+      *v = (uint32_t)h->val;
+      r->timed_held++;
+      return ICD_OK;
+    }
+  }
+  return u_cfg_rd(d, off, size, v);
 }
 static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t val) {
   replay_t *r = d->ctx;
@@ -403,6 +437,7 @@ static int u_reset(icd_dev_t *d) {
   return ICD_OK;
 }
 static int rp_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) { replay_t *r = d->ctx; LOCKED(r, "config read", u_cfg_rd(d, off, size, v)); }
+static int rp_cfg_rd_timed(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) { replay_t *r = d->ctx; LOCKED(r, "config read", u_cfg_rd_timed(d, off, size, v)); }
 static int rp_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) { replay_t *r = d->ctx; LOCKED(r, "config write", u_cfg_wr(d, off, size, v)); }
 static int rp_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) { replay_t *r = d->ctx; LOCKED(r, "bar query", u_bar_info(d, bar, base, size)); }
 static int rp_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) { replay_t *r = d->ctx; LOCKED(r, "DMA allocation", u_dma_alloc(d, size, out)); }
@@ -419,7 +454,7 @@ static void rp_close(icd_dev_t *d) {
   rp_free(r);
 }
 static const struct icd_dev_ops rp_ops = {rp_cfg_rd, rp_cfg_wr, rp_bar_info, rp_bar_open, rp_dma_alloc, rp_dma_free,
-                                          rp_fence, rp_quiesce, rp_reset, rp_close, NULL};
+                                          rp_fence, rp_quiesce, rp_reset, rp_close, NULL, rp_cfg_rd_timed};
 static replay_t *as_replay(icd_dev_t *d) { return d && d->ops == &rp_ops ? d->ctx : NULL; }
 
 // One line into b, at most cap - 1 bytes kept. A longer line is cut, and its last token (maybe cut through) dropped,
@@ -520,7 +555,7 @@ static int u_stats(replay_t *r, icd_replay_stats_t *s) {
   *s = (icd_replay_stats_t){.ops_done = r->ops_done, .total = r->nops, .consumed = r->consumed, .skipped = r->skipped,
                             .skipped_writes = r->skipped_writes, .divergences = r->divergences, .cursor = r->cursor,
                             .ngaps = r->ngaps, .gap_ops = r->gap_ops, .nforgiven = r->nforgiven,
-                            .forgiven_readbacks = r->forgiven_readbacks, .submission_recorded = r->submission_recorded,
+                            .forgiven_readbacks = r->forgiven_readbacks, .timed_held = r->timed_held, .submission_recorded = r->submission_recorded,
                             .first = r->first_divergence, .nexpect = r->nexpect, .expected_diffs = r->expected_diffs};
   for (size_t i = 0; i < r->nexpect; i++) {
     s->expect_line[i] = r->expect_line[i];

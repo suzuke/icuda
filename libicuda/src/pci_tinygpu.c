@@ -237,7 +237,7 @@ static void tgb_close(icd_dev_t *d) {
   free(t);
 }
 static const struct icd_dev_ops tgb_ops = {tgb_cfg_rd, tgb_cfg_wr, tgb_bar_info, tgb_bar_open, tgb_dma_alloc, tgb_dma_free,
-                                           tgb_fence, tgb_quiesce, tgb_reset, tgb_close, tgb_on_lost};
+                                           tgb_fence, tgb_quiesce, tgb_reset, tgb_close, tgb_on_lost, NULL};
 
 // macuda's tg_fd_high: a session never sits on 0-2, where a program that closed its stdio gets socket()'s descriptor
 // and then its stderr would be requests. Moved, close-on-exec; when it cannot be moved it is CLOSED and -1 returned.

@@ -16,6 +16,7 @@
 typedef struct {
   size_t total, consumed, skipped, skipped_writes, divergences, cursor, ops_done, ngaps, gap_ops;
   size_t forgiven_readbacks;
+  size_t timed_held;   // timed config reads (icd_cfg_rd_timed) answered from the value held, nothing recorded consumed
   int submission_recorded;
   int forgiven[64], forgiven_res[64];
   uint64_t forgiven_off[64];

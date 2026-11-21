@@ -62,15 +62,17 @@ watch 指令、`DONE`、`NO RUN PID` 的處理和故障測試那份完全相同�
   `TINYGPU_APP`，以及**只有這個模式才有的** `ICUDA_RECORD=<run dir>/boot`。呼叫端自己設的 `ICUDA_RECORD` 會被清掉，
   其他模式（`--run-model`、`--run-bench`）永遠不會錄。
 - 卡放下、icudad 退出之後（離線，不碰任何 socket）：`build/bootrec --check <run dir>/boot` 檢查 trace 完整、
-  能 parse、每一筆讀都和 blob 的 hash 一致；接著用 `build/drv/test_dev` 重播一次並把結果印出來（只報告，不算進判定）。
+  能 parse、每一筆讀都和 blob 的 hash 一致；接著用 `build/drv/test_dev` 重播一次。**replay 是 gate**：它沒有
+  exit 0、沒有印 `all checks passed`、或 `replay (...)` 那一行不是 `0 divergences`，判定就是 FAIL（被 600 秒的 alarm
+  砍掉也一樣）。trace 會留著：問題在 driver 或 replay，不在卡，修好之後用同一份 trace 離線重播即可，不必重錄。
 
 判定：
 
 | 結果 | 條件 |
 |---|---|
-| PASS | 原本第一階段的全部條件（icudad 清乾淨並讀回、直接讀卡 bit 2 清掉、preflight OK、沒有 DART fault、pid 不變），加上 bootrec exit 0 且印出 `bootrec: booted`、build 行是這個 commit、有經 icudad 打開 bus master 的寫入、recorder 印出 `record: finished`、trace 完整並通過 `--check` |
-| INCONCLUSIVE（重錄） | 開機需要第二次嘗試（`boot attempt N did not finish`）。3060 在這個外接盒上常常需要重試，但 replay 只跑一次嘗試，這份 trace 重播不了；或者 bus master 從頭到尾沒被打開 |
-| FAIL | 其他任何一項沒有達成，原因寫在 VERDICT 行 |
+| PASS | 原本第一階段的全部條件（icudad 清乾淨並讀回、直接讀卡 bit 2 清掉、preflight OK、沒有 DART fault、pid 不變），加上 bootrec exit 0 且印出 `bootrec: booted`、build 行是這個 commit、有經 icudad 打開 bus master 的寫入、recorder 印出 `record: finished`、trace 完整並通過 `--check`、**replay exit 0、`all checks passed`、0 divergences** |
+| INCONCLUSIVE（重錄） | 開機需要第二次嘗試（`boot attempt N did not finish`）。3060 在這個外接盒上常常需要重試，但 replay 只跑一次嘗試，這份 trace 重播不了（所以這種情況 replay 失敗不另外算 FAIL）；或者 bus master 從頭到尾沒被打開 |
+| FAIL | 其他任何一項沒有達成，原因寫在 VERDICT 行。replay 失敗時 VERDICT 行會帶 replay 的第一個 divergence 和要重播的 `ICUDA_TRACE=` |
 
 ## 位置和大小
 
@@ -92,18 +94,29 @@ trace 和 blob 的權限是 0600。裡面有：
 - 影響開機序列的 `TINYNV_*` 旋鈕值（`TINYNV_SOCKET` 和 `TINYNV_FW_DIR` 這兩個路徑不記錄）、libicuda 的 build id。
 - **沒有**：模型權重、prompt、使用者資料（只錄開機，而且 exec 的 staging 本來就不經過 recorder）。
 
-## 錄完之後：讓 test_dev 跑起來
+## 錄完之後：replay gate
+
+gate 的指令（`make test` 裡的 `run.sh` 跑 `test_dev`；有 divergence 或任何 check 沒過，`test_dev` exit 1，`run.sh`
+和 `make test` 就失敗。設了 `ICUDA_TRACE` 卻找不到 `<prefix>.trace` 也算失敗，不再是 skip）：
 
 ```sh
-ICUDA_TRACE=$PWD/logs/card-fault-<stamp>-record/boot \
-ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware make test
+ICUDA_TRACE=$PWD/logs/card-fault-20261121-142141-record/boot \
+ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 make -j2 test
 ```
 
-或者只跑那一個測試：
+只跑 driver 的離線測試（約 25 秒，含 test_dev）：
+
+```sh
+nice -n 19 make -j2 drv-tests
+ICUDA_TRACE=$PWD/logs/card-fault-20261121-142141-record/boot \
+ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 bash libicuda/test/drv/run.sh build
+```
+
+或者只跑那一個測試（exit 0 才算過）：
 
 ```sh
 TINYNV_SOCKET= TINYNV_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware \
-  build/drv/test_dev logs/card-fault-<stamp>-record/boot
+  build/drv/test_dev logs/card-fault-20261121-142141-record/boot
 ```
 
 `run.sh` 認得 libicuda 錄的 trace（header 有 `# icuda-record v1`），只跑一次，並且用錄製時的旋鈕跑：`test_dev`
@@ -112,20 +125,61 @@ TINYNV_SOCKET= TINYNV_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firm
 
 自己錄的 trace 以 driver 自己為基準：oracle 專屬的檢查（fingerprint `TRACE_SHA`、兩條刻意不同的寫入、1069 筆容許的
 page table 重讀、`pa.base == 0x4200000`、286000 的下限）不適用，換成：0 divergence、沒有漏掉的寫入、各階段都完成，
-而且唯一可以被略過的，是 GSP 啟動等待時每 0.25 秒（以牆上時間計）讀一次的 PCI_COMMAND。replay 跑得比卡快，
-所以會讀得比較少；這種讀只有在「同一個位置、driver 已經讀過同一個值」時才會被略過，而且只在 libicuda 錄的 live trace 裡才適用。
+而且唯一可以被略過的，是 GSP 啟動等待時每 0.25 秒（以牆上時間計）讀一次的 PCI_COMMAND。這種讀有幾次、落在哪裡，
+看的是時鐘，不是卡，所以 replay 會在和卡不同的時間點讀，兩個方向都有（見下一節）：
+
+- **卡讀了、replay 沒讀**：trace 裡那一筆被略過，條件是「同一個位置、driver 已經讀過同一個值」，只在 libicuda 錄的
+  live trace 裡適用。test_dev 列出被略過的行，而且全部必須是 config 0x4。
+- **replay 讀了、卡在那裡沒讀**（或讀的位置不同）：driver 把這一筆宣告成計時讀（`icd_cfg_rd_timed`，gsp.c 的
+  `rpc_wait`）。replay 用 driver 已經持有的值回答它（同一個位置、同樣大小、讀過而且之後沒有寫過），**不往前找、
+  不移動 cursor**，所以拖不動 poll，也搶不走後面一般的 config 讀（例如 config 快照的那一筆）。只在 live trace 適用；
+  其他情況照一般的 config 讀比對，對不上就是 divergence。這種讀另外計數（`timed PCI_COMMAND checks answered from the
+  value held`），不算進 tolerated：次數跟著這次 replay 的速度變，trace 裡也沒有任何東西因此被略過。
+- 其他任何 config 讀都不適用。沒有宣告的讀（dev.c 的 PCI_COMMAND 讀都是確定性的）照常比對。
 如果要把這份 trace 釘住，跑的時候加上 `ICUDA_TRACE_SHA=<test_dev 印出的 recording: 那一行>`。
 
 replay 遇到 live trace 時，會用 LIVE 的 caps 開，讓 driver 走它在卡上走過的分支：config 快照、link speed、
 解碼檢查，以及 quiesce 的 config op。
 
+## 2026-11-21 第一次錄卡：divergence 的根因
+
+錄卡本身 PASS（12006 MB、icudad 清乾淨、DART 0，trace 4.1 MB + blob 1.3 MB），但 replay 失敗：
+`42994 of 70882 recorded operations reproduced, 5 tolerated, 1 divergences`，`first divergence: no recorded config
+read of 0x4 (size 2) near line 2184`，`4 checks failed`。
+
+- **「line 2184」其實不是行號。** `u_cfg_rd` 印的是 cursor（operation 的 index），不是 trace 的行號；index 2184 是
+  trace 的第 2189 行，GSP 啟動等待在 poll status queue（`memr mem:0 0x41010 ... x629465`）的中間。現在印的是行號。
+- **根因：** `rpc_wait`（`libicuda/src/bringup/gsp.c`）在等 GSP-RM 的啟動通知時，每 0.25 秒牆上時間讀一次 PCI_COMMAND。
+  卡在 2173、2177、2188、2638 行各讀了一次。replay 的時鐘不一樣：它在 2189 行 poll 到一半時讀了一次，而 trace 裡
+  下一筆 config 0x4 在 2638 行（450 個 op 之後，超出 256 的 lookahead window，中間還有 326 筆寫入），所以對不上。
+  另外 3 個 FAIL（`forgave something other than the start-up wait's PCI_COMMAND check: res 0 at 0x41010`）是同一件事
+  的另一個方向：replay 比卡早讀，往前找到 2177 行那一筆，把 cursor 拖過 2174 到 2176 行的 poll，那些 poll 被當成
+  「已經持有的值」略過。
+- **不是 recorder 漏錄：** trace 裡這幾筆就是 driver 在卡上讀的那幾筆，recorder 照實錄了。**也不是 driver 不該有的
+  不確定性：** 這個檢查是故意的（卡在 GSP 開機中掉 memory window 和 bus master 的那種故障，見 gsp.c 的註解），
+  改成按 poll 次數讀會改變卡上的行為，而且這份 trace 一樣重播不了。所以修在 replay 的比對：driver 宣告這一筆是
+  計時讀，replay 用已持有的值回答，不動 cursor（上一節）。trace 格式不變，recorder 仍然寫成一般的 `cfgr` 行。
+- **修好之後：** `replay (fast): 42995 of 70882 recorded operations reproduced, 4 tolerated, 0 divergences`，
+  `4 timed PCI_COMMAND checks answered from the value held`，略過的 4 筆就是卡的 2173、2177、2188、2638 行，
+  `all checks passed`。
+- **為什麼只到 42995 / 70882：** test_dev 只跑到 `tinynv_gsp_init_queues`（它的最後一個階段）。trace 裡後面的
+  27887 筆從第 43004 行開始，是 `device_boot` 之後的階段：WPR2 carveout 檢查、`tinynv_exec_init`（arena、兩個 16 MB
+  staging buffer、64 MB 的 DMA、送出 1 個 compute batch 和 1 個 copy-engine batch）、sensors，最後是 exit 時的
+  teardown（unload、清 bus master，trace 最後三行）。exec 的 ring、write pointer 和 doorbell 不經過 recorder（trace
+  header 就這麼寫），replay 驗證不了送出的工作，所以 test_dev 不往下跑；這一段不在離線 gate 的範圍內。
+- 回歸測試：`build/replaytest timed_late timed_early timed_steal timed_narrow`。前兩個就是卡上的兩種情況（晚讀、早讀），
+  第三個確認計時讀搶不走後面一般的 config 讀，第四個確認規則的邊界：同樣的讀不宣告就照樣 divergence（原本的訊息），
+  非 live trace、沒讀過的位置、不同大小、寫過之後，都是 divergence。用修正前的 `pci_replay.c` 編同一個測試，
+  前三個都會紅（原本的 `no recorded config read of 0x4 (size 2)`，以及 `res 0 at 0x10` 被略過）。
+
 ## 已知限制
 
 - 開機一定要第一次就成功。重試過的開機錄下來也重播不了，判定為 INCONCLUSIVE，要重錄。
-- 牆上時間決定的診斷：等待超過 5 秒時 `init_wait_report` 會多讀暫存器，在 trace 裡會變成 divergence。
-  macuda 和 iCuda 的 254 份成功開機 log 裡，沒有一份的啟動通知超過 5 秒才到。如果真的發生，divergence 會指出是哪一行。
-- 離線預演（mock）只能證明管線本身是對的：錄製、環境變數、原子性、`--check`、replay 本身。卡上的 trace 能不能 0 divergence
-  重播，要等真的錄到之後才知道；腳本會在 VERDICT 裡直接印出 replay 的結果。
+- 牆上時間決定的診斷：等待超過 5 秒時 `init_wait_report` 會多讀暫存器，在 trace 裡會變成 divergence。這一筆沒有
+  宣告成計時讀（它讀的是一整組暫存器，不是單一個已持有的值）。macuda 和 iCuda 的 254 份成功開機 log 裡，沒有一份的
+  啟動通知超過 5 秒才到；replay 這一邊，整個 replay 不到 2 秒，ASAN 版本見 commit 訊息。如果真的發生，divergence 會指出是哪一行。
+- 離線預演（mock）只能證明管線本身是對的：錄製、環境變數、原子性、`--check`、replay 本身、replay 的 gate。
+  卡上的 trace 能不能 0 divergence 重播，要真的錄到才知道；2026-11-21 那一份現在可以（上一節）。
 
 ## 離線預演
 
@@ -135,3 +189,5 @@ replay 遇到 live trace 時，會用 LIVE 的 caps 開，讓 driver 走它在�
   接著用真正的 `bootrec` 在 `ICUDA_RECORD` 下錄 open，再交給 `test_dev` 重播。
 - `make test-card-mock` 的 case 24：`--record-boot` 整個流程跑在 mock 上，用戶端是包著真 `bootrec` 的替身。
   PASS 一種，FAIL 三種（blob 壞掉、沒有 trace、開機失敗），重試算 INCONCLUSIVE，另外檢查 dry-run 和模式互斥。
+  replay 的 gate：PASS 用 replay 的替身（`KC_FAKE_REPLAY`，只有測試能用，遇到真的 socket 會拒絕），FAIL 三種：
+  替身報 divergence、替身 exit 0 但報 1 個 divergence、以及真的 `test_dev` 重播 mock 的 trace（mock 的 open 失敗）。

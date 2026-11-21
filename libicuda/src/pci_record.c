@@ -305,8 +305,10 @@ static void r_close(icd_dev_t *d) {
   R.dev = NULL;
   inner->close(d);
 }
+// cfg_rd_timed NULL: a timed config read comes through r_cfg_rd and is written as the plain cfgr line it always was, so a
+// trace does not say which reads were on a wall-clock cadence (the replay is told that by the driver, not the trace)
 static const struct icd_dev_ops r_ops = {r_cfg_rd, r_cfg_wr, r_bar_info, r_bar_open, r_dma_alloc, r_dma_free,
-                                         r_fence, r_quiesce, r_reset, r_close, r_on_lost};
+                                         r_fence, r_quiesce, r_reset, r_close, r_on_lost, NULL};
 
 // ---- start and finish ----
 static void at_exit(void) {

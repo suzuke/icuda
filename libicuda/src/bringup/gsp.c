@@ -436,9 +436,11 @@ static int rpc_wait(tinynv_gpu_t *g, uint32_t want, double timeout_s, const char
     }
     if (report && tinynv_now_s() >= next_cfg) {
       next_cfg += 0.25;
-      // port-status open item (gsp.c:446): a config read that was not made is the wait's failure, not a skipped check
+      // port-status open item (gsp.c:446): a config read that was not made is the wait's failure, not a skipped check.
+      // Declared timed: where it falls depends on the wall clock, not the card, and a replay has to know that
+      // (pci_replay.c u_cfg_rd_timed; docs/boot-trace.zh-TW.md). On a device it is the same read.
       uint32_t cmd = 0xffff;
-      int crc = icd_cfg_rd(g->dev.pci, 0x04, 2, &cmd);
+      int crc = icd_cfg_rd_timed(g->dev.pci, 0x04, 2, &cmd);
       if (crc != ICD_OK) return tinynv_fail_xport(g->dev.pci, crc, "reading the command register during the start-up wait");
       if (cmd != 0xffff && (cmd & 0x6) != 0x6) {
         fprintf(stderr, "tinynv: %.2f s after the start-up wait began, the command register reads %#06x\n",

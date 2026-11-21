@@ -112,7 +112,7 @@ static void nul_close(icd_dev_t *d) {
   free(n);
 }
 static const struct icd_dev_ops nul_ops = {nul_cfg_rd, nul_cfg_wr, nul_bar_info, nul_bar_open, nul_dma_alloc, nul_dma_free,
-                                           nul_fence, nul_quiesce, nul_reset, nul_close, NULL};
+                                           nul_fence, nul_quiesce, nul_reset, nul_close, NULL, NULL};
 
 int icd_open_null(unsigned flags, icd_dev_t **out) {
   if (!out) return ICD_EINVAL;

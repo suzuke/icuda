@@ -235,6 +235,16 @@ int icd_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   if (rc != ICD_OK) *v = 0xffffffffu;
   return rc;
 }
+int icd_cfg_rd_timed(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
+  if (!v) return ICD_EINVAL;
+  *v = 0xffffffffu;
+  int rc = icd_gate(d);
+  if (rc) return rc;
+  if (!cfg_args(off, size)) return dev_misuse(d, "a config read", off, size);
+  rc = (d->ops->cfg_rd_timed ? d->ops->cfg_rd_timed : d->ops->cfg_rd)(d, off, size, v);
+  if (rc != ICD_OK) *v = 0xffffffffu;
+  return rc;
+}
 int icd_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
   int rc = icd_gate(d);
   if (rc) return rc;

@@ -35,7 +35,7 @@ static int m_dev(icd_dev_t *d) { (void)d; nops++; return ICD_REFUSED; }
 static int m_quiesce(icd_dev_t *d) { (void)d; nops++; return ICD_BM_UNKNOWN; }
 static void m_close(icd_dev_t *d) { (void)d; nops++; }
 static const struct icd_dev_ops counting_ops = {m_cfg_rd, m_cfg_wr, m_bar_info, m_bar_open, m_dma_alloc, m_dma_free,
-                                                m_dev, m_quiesce, m_dev, m_close, NULL};
+                                                m_dev, m_quiesce, m_dev, m_close, NULL, NULL};
 
 static void fp8_cut(void) {
   static icd_dev_t mock;

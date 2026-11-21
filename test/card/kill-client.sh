@@ -68,7 +68,10 @@
 #     tinynv-bmclear left. Stage 1 also: the client exited 0, and for PASS a bus-master-on write by it went through
 #     icudad (else INCONCLUSIVE: the card was not used). Stage 2 also: no client 3; and for PASS, beyond those, the
 #     kill was sent (kill -KILL succeeded), the client died of it (exit 137), and bus mastering was ON when icudad read
-#     it. A run that misses only those is INCONCLUSIVE, to be rerun. Exit 0 PASS, 1 FAIL or stopped, 2 INCONCLUSIVE.
+#     it. A run that misses only those is INCONCLUSIVE, to be rerun. --record-boot also: the trace complete and checked,
+#     and its replay (test_dev, offline) exiting 0 with 'all checks passed' and 0 divergences; a replay that diverges,
+#     fails a check or is cut by its alarm is a FAIL (the trace is kept: the fix is offline, and the same trace is
+#     replayed again with ICUDA_TRACE). Exit 0 PASS, 1 FAIL or stopped, 2 INCONCLUSIVE.
 #
 # NEVER BLIND: on anything unexpected (icudad WEDGED, a step past its deadline, icudad still up after SIGTERM, a gate
 # before the kill not met, an interrupt) nothing is killed or closed: the operator steps are printed with the pids and
@@ -82,7 +85,8 @@
 # KC_TOKENS (8000; stage 1 128; --run-model 32), KC_BENCH_P / KC_BENCH_N / KC_BENCH_R (--run-bench: 256 / 128 / 3),
 # KC_LOGROOT (default $ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name), ICUDAD_*_MS (icudad's).
 # TEST-ONLY, refused when the server socket is the real one: KC_PREFLIGHT, KC_SERVER_PGREP, KC_GPU_PGREP,
-# KC_FAKE_CLIENT (run in place of llama-simple-null, KC_FAKE_MODE its argument), KC_KERNLOG; and MACUDA or ICUDA_BUILD
+# KC_FAKE_CLIENT (run in place of llama-simple-null, KC_FAKE_MODE its argument), KC_FAKE_REPLAY (--record-boot: run in
+# place of test_dev, given the trace's prefix), KC_KERNLOG; and MACUDA or ICUDA_BUILD
 # naming anything but the default (../macuda, build/). Internal: KC_DETACHED, KC_RUN_DIR (the detached run's).
 set -u
 
@@ -146,7 +150,7 @@ REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
-for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_KERNLOG; do
+for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_KERNLOG; do
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
@@ -299,7 +303,7 @@ build_cmds() {
   # --record-boot, after the run and offline: the trace checked, then replayed by test_dev with the same firmware
   # (TINYNV_SOCKET empty: no device is opened; nothing here reaches any socket)
   RCHECK_CMD=(env ${SCRUB[@]+"${SCRUB[@]}"} "$B/bootrec" --check "$REC_PREFIX")
-  REPLAY_CMD=(env ${SCRUB[@]+"${SCRUB[@]}"} TINYNV_SOCKET= TINYNV_FW_DIR="$FWDIR" "$B/drv/test_dev" "$REC_PREFIX")
+  REPLAY_CMD=(env ${SCRUB[@]+"${SCRUB[@]}"} TINYNV_SOCKET= TINYNV_FW_DIR="$FWDIR" "${KC_FAKE_REPLAY:-$B/drv/test_dev}" "$REC_PREFIX")
   if [ "$NOKILL" = 1 ]; then CLIENT_CMD=("${CLIENT_NOKILL[@]}"); else CLIENT_CMD=("${CLIENT_KILL[@]}"); fi
   READ_CMD=(env -u ICUDAD_REAL_CARD_OK "${NOSIG[@]}" "$B/robench" "$SOCK" 1 1)
   KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
@@ -383,7 +387,7 @@ $([ "$KERNLOG" = 1 ] && echo "  + kill <log stream pid>; $(q "${KSHOW_CMD[@]}") 
   + pgrep -f $(q "$SERVER_PAT")     # the same pid as in step 1
 $([ "$RECBOOT" = 1 ] && echo "6b --record-boot, offline (the card is no longer used): the trace at $REC_PREFIX.trace / .blob
   + $(q "${RCHECK_CMD[@]}")     # complete (renamed at the client's exit), parses, every read matches its blob
-  + $(q "${REPLAY_CMD[@]}") > \$D/replay.out     # the replay, reported (not gated): divergences name the line")
+  + $(q "${REPLAY_CMD[@]}") > \$D/replay.out     # the replay, gated: exit 0, 'all checks passed', 0 divergences")
 7 VERDICT: PASS / FAIL / INCONCLUSIVE (exit 0 / 1 / 2; INCONCLUSIVE: rerun).
   stage 1 PASS also needs: client exit 0 and a bus-master-on write by it through icudad.
   stage 2 PASS also needs: kill sent, client exit 137, bus master ON at the kill.
@@ -403,8 +407,9 @@ $([ "$RECBOOT" = 1 ] && echo "6b --record-boot, offline (the card is no longer u
   --record-boot: the build check of $B/bootrec ($EXPECT_BUILD), no CPU reference, no model. The client's environment:
   every TINYNV_*, ICUDA_*, ICUDAD_* unset, then TINYNV_FW_DIR, ICUDA_RECORD=$REC_PREFIX, TINYNV_SOCKET and TINYGPU_APP
   set. PASS also needs: client exit 0 with 'bootrec: booted', the build line, a bus-master-on write through icudad, the
-  trace complete and checked (bootrec --check). A boot that needed a second attempt ('boot attempt N did not finish')
-  is INCONCLUSIVE: the replay runs one attempt, so record again.
+  trace complete and checked (bootrec --check), and its replay (test_dev) exit 0 with 'all checks passed' and
+  '0 divergences' (else FAIL; the trace is kept and replayed again offline once fixed). A boot that needed a second
+  attempt ('boot attempt N did not finish') is INCONCLUSIVE: the replay runs one attempt, so record again.
   The client's environment: every TINYNV_*, ICUDA_*, ICUDAD_*, TINYCUDART_*, TINYCUBLAS_*, MACUDA_* unset.
 EOF
   exit 0
@@ -975,7 +980,7 @@ if [ "$RUNBENCH" = 1 ]; then
 fi
 if [ "$RECBOOT" = 1 ]; then
   # Offline from here: the card is put down and icudad has exited. The client booted, said so, carried this tree's
-  # build; the recorder renamed the trace at its exit (no .part left) and the trace checks; then the replay, reported.
+  # build; the recorder renamed the trace at its exit (no .part left) and the trace checks; then the replay, gated.
   CE="$D/client.err"
   BUILD=$(grep -m1 '^\[bootrec\] libicuda build' "$CE" 2>/dev/null)
   [ "$BUILD" = "[bootrec] libicuda build $EXPECT_BUILD" ] || fails="$fails; the client's build is '${BUILD:-none}', not '$EXPECT_BUILD'"
@@ -994,8 +999,17 @@ if [ "$RECBOOT" = 1 ]; then
   if [ "$TRACE_OK" = yes ]; then
     say "6c the replay (offline, no socket): $(q "${REPLAY_CMD[@]}")"
     perl -e 'alarm shift; exec @ARGV or exit 127' 600 "${REPLAY_CMD[@]}" > "$D/replay.out" 2>&1
-    REPLAY="exit $?: $(grep -m1 '^replay (' "$D/replay.out" | cut -c1-160)"
+    REPLAY_RC=$?
+    REPLAY="exit $REPLAY_RC: $(grep -m1 '^replay (' "$D/replay.out" | cut -c1-160)"
     grep -E '^(replay \(|  first divergence|all checks passed|[0-9]+ checks failed)' "$D/replay.out" | sed 's/^/  replay: /' | block
+    # gated: the card's boot is only evidence once the driver replays it. A failure here is the driver's (or the
+    # replay's), not the card's, and is reproducible offline from the kept trace, so it is a FAIL, not a rerun. Except
+    # after a retried boot: the replay makes one attempt, so that recording cannot replay, and the verdict below is
+    # already INCONCLUSIVE (record again).
+    if [ -z "$RETRY" ] && { [ "$REPLAY_RC" != 0 ] || ! grep -q '^all checks passed' "$D/replay.out" ||
+       ! grep -qE '^replay \([a-z]+\): [0-9]+ of [0-9]+ recorded operations reproduced, [0-9]+ tolerated, 0 divergences' "$D/replay.out"; }; then
+      fails="$fails; the replay of the recording failed ($REPLAY; $(grep -m1 '^  first divergence' "$D/replay.out" | sed 's/^ *//' | cut -c1-160)): the trace is kept, replay it offline with ICUDA_TRACE=$REC_PREFIX once fixed"
+    fi
   fi
 fi
 if [ "$NOKILL" = 0 ]; then
@@ -1027,7 +1041,7 @@ fi
     echo "  build:                                   ${BUILD:-no build line}"
     echo "  boot:                                    $(grep -m1 -E '^bootrec: (booted|boot failed)' "$D/client.err" 2>/dev/null)${RETRY:+ (after a retry: $RETRY)}"
     echo "  trace:                                   $REC_PREFIX.trace (${TSIZE:-?} KB) + .blob (${BSIZE:-?} KB); complete and checked: $TRACE_OK"
-    echo "  replay (test_dev, reported, not gated):  $REPLAY"
+    echo "  replay (test_dev, gated):                $REPLAY"
     echo "  next (offline): ICUDA_TRACE=$REC_PREFIX ICUDA_FW_DIR=$FWDIR make test   (docs/boot-trace.zh-TW.md)"
   fi
   if [ "$RUNBENCH" = 1 ]; then

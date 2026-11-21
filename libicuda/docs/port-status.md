@@ -124,7 +124,11 @@ means no offline test reaches them.
 **Uncovered.** The replay trace for the boot is not in this tree, so test_dev skips. The recorder that makes one now
 exists (`src/pci_record.c`, `ICUDA_RECORD`; the card run is `kill-client.sh --record-boot`, docs/boot-trace.zh-TW.md),
 and its round trip runs offline on mock_tg (`make test-record`): test_dev replays a recorded open there with 0
-divergences. Until the card's trace is recorded, what follows still holds. The adapted sites in flcn.c and
+divergences. The card's trace was recorded on 2026-11-21 (kept under logs/, never committed): with ICUDA_TRACE set,
+test_dev replays it from the first register read through `tinynv_gsp_init_queues` with 0 divergences (42995 of 70882
+operations; the rest is exec, sensors and the exit teardown, which test_dev does not drive), after the start-up wait's
+wall-clock PCI_COMMAND check was declared timed (`icd_cfg_rd_timed`, docs/boot-trace.zh-TW.md). Without ICUDA_TRACE,
+what follows still holds. The adapted sites in flcn.c and
 gsp.c, and the post-open parts of dev.c, are compiled and analysed but **not executed** by any test here.
 test_dev itself was ported onto the replay API but has **never been executed**: no `.trace` exists under macuda or icuda, and recording one needs the card. `test_open_null` (new, written for the port) runs only the open on the null device: identity, reset, bus mastering,
 BAR1, MM init, close with quiesce. It also checks a poll ending at once on a latched session, the loss mapping and the
