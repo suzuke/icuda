@@ -423,8 +423,8 @@ L=$(logdir rm)
 check '[ $rc = 0 ] && has "$D/rm.out" "VERDICT: PASS (first model: 32 tokens decoded on the card through icudad"' "run-model on the card: PASS (rc $rc; $D/rm.out)"
 check 'case "$L" in *-model) true ;; *) false ;; esac && has "$L/cpu-ref.out" "Paris. (cpu)" && has "$D/rm.out" "text (CPU reference): *The capital of France is Paris. (cpu)" && has "$D/rm.out" "text (card): *The capital of France is Paris. (card)"' \
   "the CPU reference ran first, with no socket, and both texts are in the result ($L)"
-check '[ "$(grep -c "^fake-llama: env " "$L/client.err")" = 2 ] && has "$L/client.err" "^fake-llama: env TINYNV_FW_DIR=.*/cuda-shim/libtinynv/third_party/firmware" && has "$L/client.err" "^fake-llama: env TINYNV_SOCKET=/tmp/icuda-card\." && ! grep -q "^fake-llama: env " "$L/cpu-ref.err"' \
-  "the client's environment is scrubbed (the caller's TINYNV_ARCH_CHECK, TINYNV_REASSERT_BME, ICUDA_* gone): TINYNV_FW_DIR and TINYNV_SOCKET only; the reference has none"
+check '[ "$(grep -c "^fake-llama: env " "$L/client.err")" = 2 ] && has "$L/client.err" "^fake-llama: env TINYNV_FW_DIR=.*/cuda-shim/libtinynv/third_party/firmware" && has "$L/client.err" "^fake-llama: env TINYNV_SOCKET=/tmp/icuda-card\." && ! grep -q "^fake-llama: env " "$L/cpu-ref.err" && ! ls "$D"/rm-must-not-record.* > /dev/null 2>&1' \
+  "the client's environment is scrubbed (the caller's TINYNV_ARCH_CHECK, TINYNV_REASSERT_BME, ICUDA_RECORD and other ICUDA_* gone; nothing recorded): TINYNV_FW_DIR and TINYNV_SOCKET only; the reference has none"
 check 'has "$D/rm.out" "vendor_device 0x250410de: GA106" && has "$D/rm.out" "offload: *offloaded 25/25 layers to GPU; on the card: yes" && has "$D/rm.out" "build: *\[icudart\] libicuda build $EXPECT"' "the result names the card, build and offload"
 # must-FAIL: each changes one thing (exit 1, the reason named; icudad still cleared)
 for c in "cpu:CUDA did not initialize (llama.cpp ran on the CPU)" "partial:1 token(s) decoded of 32" "shortperf:eval runs 7" "noperf:eval runs none" \
