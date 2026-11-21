@@ -141,6 +141,19 @@ page table 重讀、`pa.base == 0x4200000`、286000 的下限）不適用，換�
 replay 遇到 live trace 時，會用 LIVE 的 caps 開，讓 driver 走它在卡上走過的分支：config 快照、link speed、
 解碼檢查，以及 quiesce 的 config op。
 
+## 目前狀態（2026-11-21，owner 要求停在這裡）
+
+- 根因：GSP 啟動等待裡兩個看牆上時間的動作（每 0.25 秒的 PCI_COMMAND 檢查、5 秒報告），細節見下一節和「已知限制」。
+- 卡上的 trace 現在重播：一般 build `42995 of 70882 recorded operations reproduced, 4 tolerated, 0 divergences`，
+  ASAN build 數字相同（只有計時讀的次數不同：4 對 58），`all checks passed`。
+- gate：`make test`（帶 `ICUDA_TRACE`）在 14ee4b5 上 PASS。`make test-card-mock` 在 14ee4b5 上 176 個 check 有 2 個
+  FAIL，原因是跑到一半我改了這份文件，樹變成 dirty，kill-client 的 build id 檢查（`icuda 14ee4b5c8a57` 對
+  `-dirty`）就擋下了 PASS 和 INCONCLUSIVE 兩個 case；同一套腳本在 345ac96 上是 176 個全過。這次沒有重跑。
+  `make test-asan` 和 `make analyze` 這一輪沒有在最終 commit 上跑（analyze 在 8d6a9c4 上過；上一輪 test-asan
+  就是抓到 5 秒報告問題的那一次）。
+- 下一步：在乾淨的樹上重跑 `make test-card-mock`，再跑一次 `make test-asan`（帶 `ICUDA_TRACE`）和 `make analyze`；之後才考慮 replay 到
+  `tinynv_gsp_init_queues` 之後（exec、sensors、teardown），那一段現在不在 gate 裡，也還沒試過。
+
 ## 2026-11-21 第一次錄卡：divergence 的根因
 
 錄卡本身 PASS（12006 MB、icudad 清乾淨、DART 0，trace 4.1 MB + blob 1.3 MB），但 replay 失敗：
