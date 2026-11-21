@@ -54,3 +54,6 @@ iCuda through icudad vs macuda direct: tg128 -0.45%, pp256 -0.05%. The proxy's s
 
 ## Policy from here
 The proxy's cost is settled (about 0.5-0.8% of tg128 on both models), so "macuda via icudad" is dropped from routine runs; it comes back only after a change to icudad or its launchd QoS. Routine: iCuda alone against its own recorded numbers (these tables), to catch regressions; after a hot-path change or a new model, iCuda and macuda direct. Once iCuda replaces macuda, macuda drops out and iCuda's history is the baseline.
+
+## Where the logs are
+All card-run logs moved 2026-11-21 to `~/icuda-card-logs/<worktree>/` (for example `~/icuda-card-logs/icuda-perf/card-fault-20261121-130058-bench`); the worktree paths quoted above are their old locations. The card scripts write there by default from now on (`ICUDA_CARD_LOGS` overrides). Untracked, never in git: the record-boot trace there holds the VBIOS and the GPU UUID.
