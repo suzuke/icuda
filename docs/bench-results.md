@@ -23,3 +23,18 @@ Reading:
 ## Correction (same day, after the hot-path analysis on perf/icudad-hotpath)
 
 The reading above ("icudad's forwarding costs about a third of decode speed") is not supported. A token issues at most ~9 synchronous round trips and ~45 posted writes (submit.c fence announce per batch; graph replay one fence per token; semaphore waits poll host memory). At +10.7 us per sync round trip through icudad (mock, quiet machine) that is at most ~0.1 ms per token, not 1.7 ms. iCuda's own llama-simple through the same icudad decoded at 3.60 ms per token (eval 277 t/s) in the first-model PASS run. The most likely cause of round 1's gap is load: the 1-minute load average lags, and the runnable thread count rose across round 1 (estimated ~5, ~10, ~16); llama-bench defaults to -t 12 with --poll 50, so icudad's threads compete with 12 spinners (on mocks, icudad at utility QoS costs +15.5 ms per token under 12 spinners). Consequence for phase 1: the launchd plist must give icudad ProcessType Interactive, never Background. To be confirmed on the card at load < 2 with ICUDAD_STATS=1 (sync per token and in-icudad p50/p99), alternating macuda direct, macuda via icudad and iCuda via icudad, three times each.
+
+## Rerun on a quiet machine, 2026-11-21 (owner present)
+
+Same model and parameters; iCuda's llama-bench `icuda 57c3efaa6ade` (perf/icudad-hotpath, merged). Every run started at 1-minute load < 2 (1.52-1.96), after a stray 100%-CPU test probe left over from an earlier verifier (running 32 h, so through all of 2026-11-20's runs) and an orphaned `log stream` were stopped. Logs: the icuda-perf worktree, logs/*20261121-12*, *-13*. All 9 PASS; DART fault lines 0; TinyGPU server pid unchanged; icudad's clear verified.
+
+| round | macuda direct pp256 / tg128 | macuda's binary via icudad | iCuda via icudad |
+|---|---|---|---|
+| 1 | 16634 ± 262 / 302.6 ± 2.6 | 16588 ± 236 / 300.8 ± 0.9 | 16623 ± 150 / 301.5 ± 0.5 |
+| 2 | 16734 ± 282 / 303.8 ± 1.3 | 16684 ± 192 / 299.5 ± 1.6 | 16446 ± 241 / 299.9 ± 1.6 |
+| 3 | 16657 ± 217 / 302.4 ± 3.9 | 16702 ± 231 / 301.3 ± 1.7 | 16477 ± 179 / 302.3 ± 1.0 |
+| mean | 16675 / 302.9 | 16658 / 300.5 | 16515 / 301.2 |
+
+- iCuda through icudad is level with macuda direct: tg128 -0.6% (301.2 vs 302.9), pp256 -1.0%, both inside the run-to-run spread. The proxy costs about 0.8% of tg128 (macuda's own binary, direct vs via icudad).
+- ICUDAD_STATS during tg128: about 1,900 sync MMIO reads and 730 posted writes per 270 ms window (~23 sync reads per token at 300 t/s, more than the static estimate of ~9); in-icudad time p50 13.5 us, p99 18.5-22.5 us. They overlap GPU work, so they barely show in throughput.
+- 2026-11-20's gap was the machine (load rising across round 1, plus the stray probe), not icudad.
