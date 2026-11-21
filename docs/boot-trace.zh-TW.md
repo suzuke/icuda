@@ -177,7 +177,7 @@ read of 0x4 (size 2) near line 2184`，`4 checks failed`。
 - 開機一定要第一次就成功。重試過的開機錄下來也重播不了，判定為 INCONCLUSIVE，要重錄。
 - 牆上時間決定的診斷：等待超過 5 秒時 `init_wait_report` 會多讀暫存器，在 trace 裡會變成 divergence。這一筆沒有
   宣告成計時讀（它讀的是一整組暫存器，不是單一個已持有的值）。macuda 和 iCuda 的 254 份成功開機 log 裡，沒有一份的
-  啟動通知超過 5 秒才到；replay 這一邊，整個 replay 不到 2 秒，ASAN 版本見 commit 訊息。如果真的發生，divergence 會指出是哪一行。
+  啟動通知超過 5 秒才到；replay 這一邊，一般 build 的整個 replay 約 1.9 秒（牆上時間）；ASAN build 的時間還沒量過，如果慢到等待超過 5 秒，會以 divergence 出現，不會被吞掉。如果真的發生，divergence 會指出是哪一行。
 - 離線預演（mock）只能證明管線本身是對的：錄製、環境變數、原子性、`--check`、replay 本身、replay 的 gate。
   卡上的 trace 能不能 0 divergence 重播，要真的錄到才知道；2026-11-21 那一份現在可以（上一節）。
 
