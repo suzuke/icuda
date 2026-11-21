@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient \
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec \
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
@@ -52,7 +52,7 @@ DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost tes
              test_tlsf_used test_events test_kernel_attrs test_elf_abi test_module_unload test_upload_order test_ce_route \
              test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
              test_global test_thread_limit test_mm test_open_null test_xport_fail test_cubin_malformed \
-             test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field test_shim_api test_crash_gate
+             test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field test_shim_api test_crash_gate test_record
 # ---- module C: bring-up (docs/audit/C-bringup.md) ----
 DRV_TESTS += test_gspq test_image_bounds test_parsers test_mm_bounds test_bringup_checks
 # Module C's fuzz targets (libicuda/test/fuzz/run.sh): libFuzzer from FUZZ_CC when it links, else a seeded mutation
@@ -140,6 +140,10 @@ $(B)/owntest: test/owntest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 $(B)/card_fakeclient: test/card/fakeclient.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/card/fakeclient.c common/tgc.c $(COMMON)
 
+# the boot recorder's client (docs/boot-trace.zh-TW.md): boots through libicuda's API and exits; --check reads a trace
+$(B)/bootrec: test/card/bootrec.c $(B)/libicuda.a | $(B)
+	$(CC) $(CFLAGS) $(DRV_INC) -o $@ test/card/bootrec.c $(B)/libicuda.a -lpthread
+
 $(B)/conntest: test/conntest.c common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/conntest.c common/tgc.c $(CONN) $(COMMON) -lpthread
 
@@ -213,6 +217,7 @@ test: all
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
 	bash $(DRV_T)/run.sh $(B)
+	bash test/record-roundtrip.sh $(B)
 	$(MAKE) --no-print-directory test-toolchain
 	$(MAKE) --no-print-directory test-shim
 
@@ -242,6 +247,10 @@ test-readonly: all
 test-card-mock: all
 	bash test/card/kill-client-test.sh $(B)
 
+# the recorder's round trip (docs/boot-trace.zh-TW.md): mock_tg through icudad, recorded, replayed (part of `make test`)
+test-record: all
+	bash test/record-roundtrip.sh $(B)
+
 # Every test above (tgtest, conntest, owntest, test-readonly, test-card-mock, xporttest, replaytest), built with AddressSanitizer and UndefinedBehaviorSanitizer
 # into build-asan/. mock_tg and icudad are built the same way, so the processes the tests spawn are instrumented too.
 # Each run gets a fresh build-asan/san.XXXXXX. Every process writes any report there, and the target fails if one
@@ -255,7 +264,7 @@ test-asan:
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
 	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
-	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && \
+	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \
 	$(MAKE) --no-print-directory B=$(BA) test-shim-run && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
@@ -301,7 +310,7 @@ clean:
 	if [ -n "$$(git ls-files -- "$$b" 2>/dev/null)" ]; then echo "clean: refusing B='$$b': git tracks files under it" >&2; exit 1; fi; \
 	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
-.PHONY: all libicuda drv-tests fuzz-d test test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench bench-decode clean
+.PHONY: all libicuda drv-tests fuzz-d test test-record test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench bench-decode clean
 
 # module E: the CUDA runtime and cuBLAS shims (libicudart.a, libicublas.a) and their tests. A hard include for every
 # goal but `clean`, so a checkout without shim/shim.mk stops here (shim/test/makefile-guard.sh); `clean` alone does not

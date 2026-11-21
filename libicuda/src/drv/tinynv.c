@@ -15,6 +15,7 @@
 // throws away the point of a command queue and it is where this starts, because the first question about a driver that
 // has never run a kernel is whether the kernel ran.
 #include "tinynv.h"
+#include "icuda_record.h"
 #include "cubin.h"
 #include "exec.h"
 #include "qmd.h"
@@ -484,6 +485,17 @@ tinynv_status_t tinynv_init(void) {
   // backend, which refuses the real server's ${TMPDIR}tinygpu.sock: the card's session is icudad's.
   if (sock && icd_open_tinygpu(sock, &g_dev.pci) == ICD_OK) g_dev.has_pci = 1;
   else if (sock) tinynv_fail("%s", icd_last_error());
+  // ICUDA_RECORD=<prefix>: record this session for the replay (include/icuda_record.h; docs/boot-trace.zh-TW.md). Read
+  // once, here, before anything is sent, so the trace starts at the session's first op; unset, nothing else changes.
+  // Asked for and impossible is a refusal, not a silent run without a trace: a card run made for its recording
+  // and left without one is a run wasted.
+  const char *rec = getenv("ICUDA_RECORD");
+  if (g_dev.has_pci && rec && *rec && icd_record_start(g_dev.pci, rec, tinynv_build_id()) != ICD_OK) {
+    tinynv_fail("ICUDA_RECORD is set and the recording cannot start: %s", icd_last_error());
+    icd_close(g_dev.pci);
+    g_dev.pci = NULL;
+    g_dev.has_pci = 0;
+  }
 
   // Naming a device and not getting one is an error, not a fallback. Without this, a wrong socket path or a server that
   // is not running turns the whole library into the null device: every call succeeds, every kernel is reported rather

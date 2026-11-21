@@ -8,3 +8,9 @@ models/
 *.a
 .DS_Store
 build-fuzz/
+# recorded traces (docs/boot-trace.zh-TW.md): what the card answered, host memory the driver read, the VBIOS and
+# firmware bytes among them, host and bus addresses. Never committed, wherever they are written.
+*.trace
+*.blob
+*.trace.part
+*.blob.part

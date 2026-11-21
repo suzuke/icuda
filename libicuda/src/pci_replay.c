@@ -46,6 +46,7 @@ typedef struct {
   size_t blob_len;
   size_t window;
   int submission_recorded;
+  int live;   // "# icuda-record: live": recorded by libicuda's recorder on a live session (pci_record.c)
   int echo;
   size_t consumed, skipped, skipped_writes, divergences;
   size_t ops_done;
@@ -190,8 +191,14 @@ static void audit(replay_t *r, const char *where) {
           where, r->cursor, r->ops_done, r->skipped, r->gap_ops, want);
 }
 
-static int is_query(opkind_t k) { return k == OP_MMIOR || k == OP_MEMR || k == OP_BARI; }
-static uint64_t answer_of(const rop_t *op) { return op->kind == OP_BARI ? op->val ^ (op->len * 0x9e3779b97f4a7c15ull) : op->hash; }
+// A config read is a query too, but only in a live libicuda recording: there the driver's start-up wait checks
+// PCI_COMMAND every quarter second of WALL time (gsp.c rpc_wait, live cards only), so how many of those reads the
+// recording holds depends on how fast the card was, and a replay that runs faster makes fewer. Each one it skips must
+// still be a place and value it already read. In the oracle's traces (no such line) nothing changes.
+static int is_query_of(const replay_t *r, opkind_t k) { return k == OP_MMIOR || k == OP_MEMR || k == OP_BARI || (r->live && k == OP_CFGR); }
+static uint64_t answer_of(const rop_t *op) {
+  return op->kind == OP_BARI ? op->val ^ (op->len * 0x9e3779b97f4a7c15ull) : op->kind == OP_CFGR ? op->val ^ (op->len << 40) : op->hash;
+}
 
 static size_t held_slot(const replay_t *r, int res, uint64_t off) {
   uint64_t h = ((uint64_t)res * 0x9e3779b97f4a7c15ull) ^ (off * 0xff51afd7ed558ccdull);
@@ -215,12 +222,12 @@ static int held_grow(replay_t *r) {
   return 0;
 }
 static int already_held(replay_t *r, const rop_t *sk) {
-  if (!r->held_cap || !is_query(sk->kind)) return 0;
+  if (!r->held_cap || !is_query_of(r, sk->kind)) return 0;
   size_t i = held_slot(r, sk->res, sk->off);
   return r->held[i].used && r->held[i].hash == answer_of(sk);
 }
 static void remember(replay_t *r, const rop_t *op) {
-  if (!is_query(op->kind) && !is_write(op->kind)) return;
+  if (!is_query_of(r, op->kind) && !is_write(op->kind)) return;
   if ((!r->held_cap || (r->nheld + 1) * 4 >= r->held_cap * 3) && held_grow(r)) return;
   size_t i = held_slot(r, op->res, op->off);
   if (!r->held[i].used) { r->held[i].used = 1; r->held[i].res = op->res; r->held[i].off = op->off; r->nheld++; }
@@ -387,7 +394,9 @@ static void rp_dma_free(icd_dev_t *d, icd_dma_t *dma) {
   free(dma->va);
 }
 static int rp_fence(icd_dev_t *d) { (void)d; return ICD_OK; }   // nothing recorded for it
-static int rp_quiesce(icd_dev_t *d) { (void)d; return ICD_BM_OFF; }   // ICD_CAP_NO_DEVICE: never reached
+// ICD_CAP_NO_DEVICE: never reached. A live recording's replay has the device's caps (LIVE), so its quiesce is the
+// recorded config ops, as the backend's was (icd_quiesce_cfg)
+static int rp_quiesce(icd_dev_t *d) { return icd_quiesce_cfg(d); }
 static int u_reset(icd_dev_t *d) {
   replay_t *r = d->ctx;
   if (!take(r, OP_RESET, -1, 0)) diverge(r, "a reset that the trace does not contain");
@@ -466,6 +475,7 @@ int icd_open_replay(const char *prefix, icd_dev_t **out) {
     if (lineno == INT32_MAX) { funlockfile(f); free(line); return open_fail(r, f, "replay: %s: too many lines (%d)", path, lineno); }
     lineno++;
     if (strstr(line, "submission: recorded")) r->submission_recorded = 1;
+    if (!strncmp(line, "# icuda-record: live", 20)) r->live = 1;
     rop_t op;
     int p = parse_line(line, lineno, &op);
     if (p == 0) continue;
@@ -498,7 +508,9 @@ int icd_open_replay(const char *prefix, icd_dev_t **out) {
   }
   if (!r->nops) return open_fail(r, NULL, "replay: %s has no operations (%d)", prefix, 0);
   icd_lock_init(&r->lock);
-  icd_dev_init(&r->dev, &rp_ops, r, "replay", ICD_CAP_NO_DEVICE);
+  // a live recording replays as the live device it was: the driver takes the branches it took on the card (nv_live:
+  // the config snapshot, the link speed, the decode checks), which are operations of that trace
+  icd_dev_init(&r->dev, &rp_ops, r, "replay", r->live ? ICD_CAP_LIVE : ICD_CAP_NO_DEVICE);
   *out = &r->dev;
   return ICD_OK;
 }

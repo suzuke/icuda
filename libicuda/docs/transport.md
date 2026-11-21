@@ -163,6 +163,17 @@ Call-site counts are `grep -F -o` substring hits over macuda's `src/*.c` outside
 | `icd_open_null(flags)` | mapped, or RPC with `ICD_NULL_RPC` | `MAPPED` unless RPC | Has no device. Config space and BARs are in memory, so both access paths run offline. |
 | `icd_open_replay(prefix)` | RPC | `NO_DEVICE` | Replays macuda's recorded traces. Parsing is bounded (`ICD_REPLAY_MAX_*`), and a malformed known operation refuses the whole trace. A number is digits only: no white space, no sign. A dma line's size must fit its page count, and a recorded buffer smaller than the size asked for is refused (`ICD_REFUSED`), never handed out short. Any other divergence is counted and the op still returns `ICD_OK`, as in macuda. |
 
+**The recorder** (`icd_record_start`, `include/icuda_record.h`; `src/pci_record.c`) is not a backend. It interposes on an
+open session (its ops swapped, its context kept: one latch, one serial) and writes every op with its result in the
+replay's format. DMA views are handed out unmapped while it records, so host memory the device wrote and the driver reads
+through a view (GSP-RM's queues) is recorded too; that half never crosses the socket, so icudad could not record it.
+`tinynv_init` starts it under `ICUDA_RECORD=<prefix>`. It is bounded (`ICUDA_RECORD_MAX_MB`, the replay's own bounds) and
+stops cleanly past a bound. The trace is renamed from `.part` only at the finish: close, or exit in the opener, never
+after the crash handler. A trace it wrote says `# icuda-record: live` when the session was live, and the replay then
+opens with `ICD_CAP_LIVE`, so the driver takes the branches it took on the card. In such a trace alone, a config read of
+a place and value already held may be stepped over, because the start-up wait's PCI_COMMAND check runs on wall time.
+Runbook: `docs/boot-trace.zh-TW.md`.
+
 `pci_sysfs.c` (Linux) is not ported. `exe_path.h` is kept verbatim.
 
 ## Tests
@@ -171,6 +182,7 @@ Call-site counts are `grep -F -o` substring hits over macuda's `src/*.c` outside
 |---|---|
 | `test/xporttest.c` | Fault injection through mock_tg and through a peer inside the test that counts every byte that reaches it. |
 | `test/replaytest.c` | The parser, with a 1500-trace seeded fuzz. |
+| `test/drv/test_record.c`, `test/record-roundtrip.sh` | The recorder on mock_tg through icudad, its trace replayed: 0 divergences, the must-diverge cases, bounds, the atomic finish, `ICUDA_RECORD` on and off; then a recorded open replayed by test_dev (`make test-record`). |
 | `test/handler_reach.sh` | Reachability from the handler, and that every `write` in its unit goes to fd 2. |
 
 `make test-xport-red` builds macuda's files from a scratch copy, runs the same cases against them, and requires every

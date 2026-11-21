@@ -417,7 +417,7 @@ exit \$rc
 EOF
 chmod +x "$FL"
 start_mock rm
-run_script rm KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu ICUDA_NULL_DEVICE=1 TINYNV_ARCH_CHECK=0 TINYNV_SKIP_UNLOAD_ON_DRAIN_FAIL=1 TINYNV_REASSERT_BME=0 ICUDA_TIMEOUT_MS=5 \
+run_script rm KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu ICUDA_RECORD="$D/rm-must-not-record" ICUDA_NULL_DEVICE=1 TINYNV_ARCH_CHECK=0 TINYNV_SKIP_UNLOAD_ON_DRAIN_FAIL=1 TINYNV_REASSERT_BME=0 ICUDA_TIMEOUT_MS=5 \
   -- --owner-present --run-model; rc=$?
 L=$(logdir rm)
 check '[ $rc = 0 ] && has "$D/rm.out" "VERDICT: PASS (first model: 32 tokens decoded on the card through icudad"' "run-model on the card: PASS (rc $rc; $D/rm.out)"
@@ -601,6 +601,52 @@ env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run > "$D/mbdry.out" 2>&1; rc=$?
 check '[ $rc = 0 ] && has "$D/mbdry.out" "pick-bin.sh.*/llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && ! has "$D/mbdry.out" "tools/nv_quiesce.sh" && [ ! -e "$D/mbdry" ]' "macuda-bench --dry-run: the plan, macuda's binary and parameters, nothing created"
 env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run --quiesce > "$D/mbdryq.out" 2>&1
 check 'has "$D/mbdryq.out" "tools/nv_quiesce.sh"' "--dry-run --quiesce shows the cold stop"
+
+echo "24: --record-boot: iCuda's bootrec recorded through icudad; PASS only with a complete, checked trace and one boot attempt"
+# fake-bootrec MODE wraps the REAL build/bootrec (so ICUDA_RECORD's path through the scrubbed environment, the recorder
+# and the atexit finish are the real ones). The mock is not a card: bootrec turns bus mastering on through icudad and
+# its open then fails on the mock's registers, so the stand-in reports the boot the card would. gpu must PASS; each
+# other mode changes one thing that must not.
+FR="$D/fake-bootrec.sh"
+cat > "$FR" <<EOF
+#!/bin/bash
+m=\$1
+env | grep -E '^(TINYNV_|ICUDA_|ICUDAD_)' | sed 's/^/fake-bootrec: env /' >&2
+if [ "\$m" = notrace ]; then echo "[bootrec] libicuda build $EXPECT" >&2; "$B/card_fakeclient" finish > /dev/null
+else "$B/bootrec" 2>&1 > /dev/null | grep -Ev '^bootrec: ' >&2; fi
+[ "\$m" = retry ] && echo "tinynv: boot attempt 1 did not finish (gsp-rm never sent its start-up notice); tearing the firmware down and booting again" >&2
+[ "\$m" = badblob ] && perl -e 'open(my \$f, "+<", shift) or die; binmode \$f; read(\$f, my \$c, 1); seek(\$f, 0, 0); print \$f chr(ord(\$c) ^ 1)' "\$ICUDA_RECORD.blob"
+[ "\$m" = failboot ] && { echo "bootrec: boot failed: the mock is not a card" >&2; exit 1; }
+echo "bootrec: device GA106" >&2; echo "bootrec: booted; 11904 MB under the memory manager" >&2
+exit 0
+EOF
+chmod +x "$FR"
+start_mock rb
+run_script rb KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=gpu ICUDA_RECORD=/tmp/not-this-one TINYNV_START_RESET=1 -- --owner-present --record-boot; rc=$?
+L=$(logdir rb)
+check '[ $rc = 0 ] && has "$D/rb.out" "VERDICT: PASS (record boot: the card booted through icudad"' "record-boot: PASS (rc $rc; $D/rb.out)"
+check 'case "$L" in *-record) true ;; *) false ;; esac && [ -f "$L/boot.trace" ] && [ -f "$L/boot.blob" ] && [ ! -e "$L/boot.trace.part" ] && has "$L/boot.trace" "^# icuda-record: complete"' \
+  "the trace is complete under the run directory ($L/boot.trace)"
+check 'has "$L/client.err" "^fake-bootrec: env ICUDA_RECORD=$L/boot\$" && [ "$(grep -c "^fake-bootrec: env " "$L/client.err")" = 3 ] && ! has "$L/client.err" "not-this-one" && ! has "$L/client.err" "TINYNV_START_RESET"' \
+  "the client's environment: the caller's ICUDA_RECORD and knobs scrubbed; TINYNV_FW_DIR, ICUDA_RECORD (this run's) and TINYNV_SOCKET only"
+check 'has "$D/rb.out" "complete, parses, every read matches its blob" && has "$D/rb.out" "replay (test_dev, reported, not gated):  exit" && has "$D/rb.out" "ICUDA_TRACE=$L/boot ICUDA_FW_DIR="' \
+  "the trace checked, the replay run offline and reported, the next command printed"
+check '! has "$L/boot.trace" "^# env TINYNV_START_RESET" && [ ! -e "$L/cpu-ref.out" ]' "no CPU reference run, no caller knob in the trace"
+for c in "badblob:no complete, checked trace" "notrace:the recorder did not report a finished trace" "failboot:the client exited 1, not 0"; do
+  m=${c%%:*} why=${c#*:}
+  start_mock "rb-$m"
+  run_script "rb-$m" KC_FAKE_CLIENT="$FR" KC_FAKE_MODE="$m" -- --owner-present --record-boot; rc=$?
+  check '[ $rc = 1 ] && grep -F "VERDICT: FAIL (" "$D/rb-$m.out" | grep -qF -- "$why" && has "$D/rb-$m.out" "clear on the stop verified: yes"' "$m: FAIL naming '$why', icudad still cleared (rc $rc; $D/rb-$m.out)"
+done
+start_mock rbr
+run_script rbr KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=retry -- --owner-present --record-boot; rc=$?
+check '[ $rc = 2 ] && has "$D/rbr.out" "VERDICT: INCONCLUSIVE (record boot: the boot needed another attempt"' "a retried boot: INCONCLUSIVE, record again (rc $rc)"
+start_mock rbx
+run_script rbx KC_FAKE_CLIENT="$FR" KC_FAKE_MODE=gpu -- --owner-present --record-boot --run-model; rc=$?
+check '[ $rc = 2 ] && has "$D/rbx.out" "separate runs; pick one" && [ "$(conns rbx)" = 0 ]' "--record-boot with --run-model: refused (rc $rc)"
+env TMPDIR="$D/rbd/" bash "$SCRIPT" --dry-run --record-boot > "$D/rbd.out" 2>&1
+check 'has "$D/rbd.out" "client          $HERE/build/bootrec" && grep -q "ICUDA_RECORD=.*/card-fault-[0-9-]*-record/boot" "$D/rbd.out" && has "$D/rbd.out" "bootrec --check" && has "$D/rbd.out" "drv/test_dev"' \
+  "--dry-run --record-boot: bootrec, ICUDA_RECORD in the run directory, the check and the replay"
 
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]

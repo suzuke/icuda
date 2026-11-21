@@ -111,9 +111,14 @@ else TINYNV_ALLOW_NO_FIRMWARE=1 run test_fw pass; skip "test_fw(firmware)" "the 
 if [ -n "${ICUDA_NORM_CUBIN:-}" ] && [ -f "$ICUDA_NORM_CUBIN" ]; then run test_image pass -- $d/reference-image.txt "$ICUDA_NORM_CUBIN"
 else skip test_image "no norm.cubin, the ggml build output it checks against the oracle's reference (set ICUDA_NORM_CUBIN)"; fi
 # the recorded boot: the only test that drives dev.c, flcn.c and gsp.c end to end over the replay backend
-if [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ]; then
-  TINYNV_START_RESET=0 TINYNV_FAITHFUL=1 run test_dev pass -- "$ICUDA_TRACE"
-  TINYNV_START_RESET=0 run test_dev pass -- "$ICUDA_TRACE"
+# (the firmware from ICUDA_FW_DIR, as test_fw: without it test_dev stops after the open and fails unless told to). A
+# trace libicuda's recorder wrote (docs/boot-trace.zh-TW.md) is replayed once, under the knobs it was recorded under,
+# which test_dev reads from its header; the oracle's trace in both of its modes, as before.
+if [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ] && grep -q '^# icuda-record v1' "$ICUDA_TRACE.trace"; then
+  TINYNV_FW_DIR=${ICUDA_FW_DIR:-} run test_dev pass -- "$ICUDA_TRACE"
+elif [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ]; then
+  TINYNV_FW_DIR=${ICUDA_FW_DIR:-} TINYNV_START_RESET=0 TINYNV_FAITHFUL=1 run test_dev pass -- "$ICUDA_TRACE"
+  TINYNV_FW_DIR=${ICUDA_FW_DIR:-} TINYNV_START_RESET=0 run test_dev pass -- "$ICUDA_TRACE"
 else skip test_dev "no recorded boot trace (set ICUDA_TRACE to the <prefix> of <prefix>.trace and .blob)"; fi
 
 # ---- glue ----
