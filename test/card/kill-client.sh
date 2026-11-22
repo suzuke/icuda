@@ -333,7 +333,7 @@ build_cmds() {
   READ_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDA_BMCLEAR_REAL_OK "${NOSIG[@]}" "$B/robench" "$SOCK" 1 1)
   KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
   KSHOW_CMD=(/usr/bin/log show --style syslog --start "${KSTART:-<run start>}" --predicate "$KPRED")
-  KSHOW3_CMD=(/usr/bin/log show --style syslog --start "${KMARK:-<the kill's second>}" --predicate "$KPRED")
+  KSHOW3_CMD=(/usr/bin/log show --style syslog --start "${KMARK:-<kill second>}" --predicate "$KPRED")
   if [ -n "${KC_KERNLOG_CMD:-}" ]; then
     KERNLOG_CMD=("$KC_KERNLOG_CMD" stream)
     KSHOW_CMD=("$KC_KERNLOG_CMD" show "${KSTART:-}")
