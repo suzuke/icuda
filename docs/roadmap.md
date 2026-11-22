@@ -1,5 +1,42 @@
 # Roadmap
 
+## Forward roadmap (2026-11-23)
+
+This is the current plan; the dated notes below preserve the project's history. Card tests, installation and deployment remain the owner's decisions.
+
+### Phase 0 — foundations: done
+
+- Driver port with icudad as the owner; 0.5B and 7B model outputs matched the CPU reference. The quiet-machine 0.5B benchmark was within 1% of macuda (see [bench-results.md](bench-results.md)).
+- Card fault stages 1 and 2 passed on the new recycle path. A boot-trace replay is in the offline gate; its boundary and the raw-write limitation are in [replay-scope.md](replay-scope.md).
+- Ownership phase 1 was reviewed; the four must-fix findings were fixed and merged.
+
+### Phase 1 — protection in everyday use: in progress
+
+- Fast-clear and its mock rehearsal are merged ([fast-clear.md](fast-clear.md)); its three must-fix and one should-fix review findings are fixed and merged. The null-open failure and concurrent recorder publication tests from the earlier review are merged.
+- The owner decides the plist opt-ins (`ICUDAD_REAL_CARD_OK`, `ICUDA_BMCLEAR_REAL_OK`) and the 100-second stop grace before a forced kill and clear.
+- After the owner's install decision, walk one full on-card validation: boot, model, client kill and service stop. The owner then re-evaluates stage 3.
+- Exit: every CUDA program goes through icudad; client or icudad death cannot panic the machine. Mock evidence alone does not establish this exit condition: a stuck server, competing session or dead supervisor can still prevent a timely clear.
+
+### Phase 2 — public alpha
+
+- Owner decisions: whether to rewrite author-email history, and when to go public. Confirm distribution rights for compiled fixtures and dependencies before release.
+- Write a from-zero install guide and walk it on a clean account; fetch firmware and NVIDIA headers by script only.
+- Publish a support matrix for GA106 and the tested Macs and macOS versions.
+- Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test.
+
+### Phase 3 — broaden
+
+- Support more programs, including llama.cpp server, whisper.cpp and cuBLAS users, by filling CUDA API gaps; add 8B–14B q4 models.
+- Consider performance work only where [fence-analysis.md](fence-analysis.md) justifies it; measured proxy overhead is currently under 1% in the documented quiet-machine comparison.
+- Support multiple concurrent clients; expand to more GA10x and Ada cards when hardware is available.
+
+### Phase 4 — beyond TinyGPU's limits
+
+- An upstream report about the dext not clearing bus master at Stop remains deferred by the owner.
+- Evaluate an independent dext or an icudad-only server; Apple signing and SIP are the owner's decisions.
+
+## Historical roadmap and notes
+
 Order follows the owner's priority (2026-11-19): a model running on iCuda first, never below macuda's safety level; the full ownership work (phase 1) follows. Phase 2 imports module by module per docs/import-plan.md (review, then keep / fix / rewrite).
 
 | # | Phase | Card? | Done when |
