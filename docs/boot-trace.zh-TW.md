@@ -38,7 +38,8 @@ macuda 留下的錄製工具（`cuda-shim/libtinynv/tools/nv_trace.py`）是在 
 （`tinynv_mem_info` 觸發 `device_boot`），然後退出，teardown 照常執行（unload、清 bus master）。
 不用 `--run-model`，理由：
 
-1. `test_dev` 重播的正是 `tinynv_gpu_open` 到 `tinynv_gsp_init_queues` 這一段，模型載入和 decode 它根本不會走到。
+1. `test_dev` 重播 `tinynv_gpu_open` 到 `tinynv_gsp_init_queues`，對有 firmware 的自錄 trace 再驗證接下來兩筆 WPR2
+   carveout 暫存器讀取；模型載入和 decode 它根本不會走到。範圍和限制見 [replay-scope.md](replay-scope.md)。
 2. exec 路徑（staging copy、ring、semaphore）是直接透過 `icd_dma_t.va` 寫 host 記憶體的，recorder 看不到，
    replay 也回答不了 decode 時對 semaphore 的 poll。錄進去只會變大，不會變得更有用。
 3. 模型權重和使用者的 prompt 不會進 trace，隱私問題少一大塊。卡上的時間也比較短。
@@ -143,7 +144,11 @@ page table 重讀、`pa.base == 0x4200000`、286000 的下限）不適用，換�
 replay 遇到 live trace 時，會用 LIVE 的 caps 開，讓 driver 走它在卡上走過的分支：config 快照、link speed、
 解碼檢查，以及 quiesce 的 config op。
 
-## 目前狀態（2026-11-21，owner 要求停在這裡）
+## 當時狀態（2026-11-21，owner 要求停在這裡）
+
+2026-11-23 更新：目前已在 queue 初始化之後重播兩筆 WPR2 carveout 讀取，這份 trace 的結果是
+`42997 of 70882 recorded operations reproduced, 4 tolerated, 0 divergences`。執行階段仍不在 gate 中；細節見
+[replay-scope.md](replay-scope.md)。以下保留 2026-11-21 的原始量測和待辦。
 
 - 根因：GSP 啟動等待裡兩個看牆上時間的動作（每 0.25 秒的 PCI_COMMAND 檢查、5 秒報告），細節見下一節和「已知限制」。
 - 卡上的 trace 現在重播：一般 build `42995 of 70882 recorded operations reproduced, 4 tolerated, 0 divergences`，

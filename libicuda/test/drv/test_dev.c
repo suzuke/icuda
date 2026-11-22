@@ -9,6 +9,7 @@
 #include "icuda_replay.h"
 #include "sha256.h"
 #include "tinynv_internal.h"
+#include "nv_regs.h"
 #include "../self-replay-check.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -311,6 +312,23 @@ int main(int argc, char **argv) {
                  (unsigned long long)g.gsp.fifo_mem.va);
   else if (!cli) printf("queues: %s\n", tinynv_last_error());
 
+  // A self-recorded live boot carries these two ordinary register reads immediately after queue setup and before
+  // exec_init (tinynv.c). The recorder sees the reads; this deliberately does not replay or claim work submission.
+  if (g_self && have_fw && !q) {
+    icd_replay_stats_t before = {0}, after = {0};
+    CHECK(!icd_replay_stats(pci, &before), "cannot read replay progress before the firmware carveout check");
+    uint32_t lo = tinynv_rd32(&g.dev, NV_PFB_PRI_MMU_WPR2_ADDR_LO);
+    uint32_t hi = tinynv_rd32(&g.dev, NV_PFB_PRI_MMU_WPR2_ADDR_HI);
+    uint64_t wlo = (uint64_t)(lo >> 4) << 12, whi = hi ? (((uint64_t)(hi >> 4) << 12) + 0x1000) : 0;
+    char msg[256];
+    int carve = tinynv_mm_check_fw_carveout(&g.mm, wlo, whi, msg, sizeof msg);
+    CHECK(!nv_dead(pci) && !carve, "the recorded firmware carveout check failed: %s", tinynv_last_error());
+    CHECK(!icd_replay_stats(pci, &after) && after.cursor == before.cursor + 2 && after.ops_done == before.ops_done + 2 &&
+          after.skipped == before.skipped && after.divergences == before.divergences,
+          "the firmware carveout check did not match exactly two recorded reads");
+    printf("firmware carveout: replayed both recorded registers before exec_init\n");
+  }
+
   checker_selftest(argv[1]);
 
   icd_replay_stats_t s;
@@ -359,8 +377,7 @@ int main(int argc, char **argv) {
   (void)declared_here;
   printf("work submission: %s\n", s.submission_recorded
          ? "recorded, so this trace is evidence about launching as well as booting"
-         : "NOT in this recording - the ring, the write pointer and the doorbell bypass the recorder on a remote device,"
-           " so nothing here can verify a launch");
+         : "NOT verified in this recording - raw host-memory writes bypass the recorder, so nothing here can verify a launch");
   printf("accounting: cursor %zu = %zu finished + %zu stepped over + %zu gapped\n", s.cursor, s.ops_done, s.skipped, s.gap_ops);
   CHECK(s.cursor == s.ops_done + s.skipped + s.gap_ops, "the replay's books do not balance");
 
