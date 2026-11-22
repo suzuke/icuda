@@ -30,5 +30,16 @@ case ${1:-} in
     case $3 in ''|*[!0-9]*) exit 2 ;; esac
     [ "$3" -gt 0 ] && [ "$(tail -1 "$2")" = 'VERDICT: ABORT - do not touch the GPU [new DART error data]' ]
     ;;
+  latency)
+    [ $# = 3 ] || exit 2
+    case $2 in ''|*[!0-9]*) exit 2 ;; esac
+    case $3 in ''|*[!0-9]*) exit 2 ;; esac
+    [ ${#2} -le 15 ] && [ ${#3} -le 15 ] || exit 2
+    start=$((10#$2)); end=$((10#$3))
+    [ "$end" -ge "$start" ] || exit 2
+    elapsed=$((end - start))
+    printf '%s\n' "$elapsed"
+    [ "$elapsed" -le 5000 ]
+    ;;
   *) exit 2 ;;
 esac

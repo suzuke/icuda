@@ -453,7 +453,7 @@ STAGE 3 (--kill-icudad) differs:
 $([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timestamps at the kill's second; then
   + $(q "${KSHOW3_CMD[@]}") > \$D/kern-show-after.log")
   6 no SIGTERM; the direct read, preflight, the kernel's lines as above
-  7 PASS: the supervisor's verified clear, no DART fault line after the mark (lines before it are expected: reported),
+  7 PASS: verified clear within a 5000 ms kill-to-supervisor-exit upper bound, no DART fault line after the mark (lines before it are expected: reported),
     read, preflight, server pid; INCONCLUSIVE: the kill did not reach icudad, or bus master was off at the clear
 EOF
   exit 0
@@ -535,6 +535,7 @@ else
   mkdir -p "$D" || die0 "cannot create $D"
 fi
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+mono_ms() { perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", int(clock_gettime(CLOCK_MONOTONIC) * 1000) + ($ARGV[0] || 0)' "${1:-0}"; }
 T0=$(now_ms)
 # detached, stdout IS run.log; in the foreground, to the terminal and run.log both
 say() {
@@ -886,6 +887,7 @@ else
     [ -z "$why" ] || halt "a gate before the kill is not met: $why. No kill sent"
     say "gates before the kill: all met (pairing (a) (b) (c) hold)"
     if [ "$KICUDAD" = 1 ]; then KTARGET=$IPID KWHO=icudad; else KTARGET=$CPID KWHO="the client"; fi
+    KMONO=$(mono_ms)
     KBEFORE_MS=$(now_ms) # mark conservatively from before the signal, never from after the clear
     kill -KILL "$KTARGET"
     KRC=$?
@@ -928,6 +930,9 @@ if [ "$KICUDAD" = 1 ]; then
   fi
   wait "$SPID" 2>/dev/null
   SRC=$?
+  CMONO=$(mono_ms 1) # round the end up, keeping the measured interval an upper bound
+  CLEAR_MS=$(bash "$HERE/test/card/stage3-evidence.sh" latency "$KMONO" "$CMONO"); latency_rc=$?
+  TIME_OK=no; [ "$latency_rc" = 0 ] && TIME_OK=yes
   TC=$(now_ms)
   STOPPED_SPID=$SPID
   SPID=
@@ -997,6 +1002,7 @@ if [ "$KICUDAD" = 1 ]; then
   # 7 the verdict
   fails=
   [ "$SUP_OK" = yes ] || fails="$fails; the supervisor's one-shot clear did not verify bus master off (supervisor exit $SRC)"
+  [ "$SUP_OK" != yes ] || [ "$TIME_OK" = yes ] || fails="$fails; kill-to-verified-clear exceeded 5000 ms or could not be measured"
   [ "$READ_OK" = yes ] || fails="$fails; the independent read does not show bit 2 clear"
   [ "$PRE_OK" = yes ] || fails="$fails; preflight afterwards did not say VERDICT: OK"
   [ "$KAFTER" = 0 ] || [ "$KAFTER" = not-run ] || fails="$fails; the kernel logged $KAFTER DART fault line(s) after the clear"
@@ -1008,6 +1014,7 @@ if [ "$KICUDAD" = 1 ]; then
     echo "  kill reached icudad:                     $([ "$KILLED" = 1 ] && echo "yes (kill exit $KRC); icudad ${DIED:-?}" || echo no)"
     echo "  the supervisor's clear:                  started ${START_MS:-?} ms after the death; ${CLEARED:+$(printf '%s\n' "$CLEARED" | sed 's/.*exit 0: //')}"
     echo "  the supervisor:                          exit $SRC, verified: $SUP_OK"
+    echo "  kill-to-verified-clear upper bound: ${CLEAR_MS:-unknown} ms (limit 5000 ms): $TIME_OK"
     echo "  bus master on at the clear's first read: $BM_AT_KILL (${AT_KILL:-?})"
     echo "  independent read (robench, direct):      exit $rrc, PCI_COMMAND ${AFTER:-unread}, bit 2 clear: $READ_OK"
     echo "  preflight afterwards:                    VERDICT OK: $PRE_OK"

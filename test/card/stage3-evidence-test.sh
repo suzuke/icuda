@@ -29,5 +29,13 @@ check '[ "$rc" = 0 ] && [ "$mark" = "1970-01-12 13:46:40" ]' "mark starts at the
 printf '%s\n' '1970-01-12 13:46:40.500 kernel[0]: DART exception after the kill' > "$D/boundary"
 split=$(bash "$E" split "$D/boundary" "$mark" 2>/dev/null); rc=$?
 check '[ "$rc" = 0 ] && [ "$split" = "0 1 0" ]' "a fault in the kill's second is never forgiven ($rc: $split)"
+bash "$E" latency 1000 6000 >/dev/null; rc=$?
+check '[ "$rc" = 0 ]' "five-second upper bound is accepted"
+bash "$E" latency 1000 6001 >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "more than five seconds is refused"
+bash "$E" latency 1000 999 >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "a reversed monotonic interval is refused"
+bash "$E" latency invalid 1000 >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "a missing or malformed timestamp is refused"
 printf 'stage3-evidence-test: %s checks run, %s failed\n' "$checks" "$fails"
 [ "$checks" -gt 0 ] && [ "$fails" = 0 ]

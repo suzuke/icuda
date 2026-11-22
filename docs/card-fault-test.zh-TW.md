@@ -170,6 +170,8 @@ mock 排練中，清除在 icudad 死後
 **怎麼讀結果：**
 
 - **PASS（exit 0）**：icudad 死於 SIGKILL；supervisor 以 1 退出，log 有 `one-shot clear exited 0 ... bus master read back OFF`；
+  從送出 SIGKILL 前到 supervisor 驗證清除並退出的單調時鐘時間上界不超過 5 秒；無法量測或超時均判 FAIL。
+  此上界包含排程、腳本的 `sync` 和等待，不代表實際寫入恰好花了這麼久；
   清除第一次讀到的 PCI_COMMAND 有 bit 2（`bus master on at the clear's first read: yes`）；直接讀卡 bit 2 已清；preflight OK；
   TinyGPU 的 pid 沒變；**送出 kill 所在的整秒起**沒有任何 DART 錯誤行。這個保守界線可能把 kill 之前同一秒的錯誤算入，
   但不會忽略清除後的錯誤。腳本依每筆 kernel 錯誤的時間戳和該時間點分類，

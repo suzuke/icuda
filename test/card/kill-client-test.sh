@@ -689,6 +689,7 @@ run_script s3 ICUDA_BMCLEAR_REAL_OK=1 KC_FAKE_MODE=dma -- --owner-present --kill
 rc=$?
 L=$(logdir s3)
 check '[ $rc = 0 ] && has "$D/s3.out" "VERDICT: PASS (icudad died of SIGKILL mid-decode with bus mastering on; the supervisor.s one-shot clear read it back off"' "exit 0 and PASS (got $rc; $D/s3.out)"
+check 'has "$D/s3.out" "kill-to-verified-clear upper bound: [0-9]* ms (limit 5000 ms): yes"' "stage 3 measures and meets the five-second bound"
 check 'case "$L" in *-killicudad) true ;; *) false ;; esac' "the run directory says stage 3 ($L)"
 check 'has "$D/s3.out" "SIGKILL sent to icudad (pid [0-9]*): kill exit 0" && has "$D/s3.out" "gates before the kill: all met"' "the gates held and the kill went to icudad, not the client"
 check 'has "$L/icudad.log" "icuda-supervise.*: one-shot clear exited 0 after .* ms: bus master read back OFF" && [ "$(line_of "$L/icudad.log" "one-shot clear exited 0")" -lt "$(line_of "$L/icudad.log" "icudad started, pid")" ]'   "the supervisor's clear first ran and verified before icudad started"
