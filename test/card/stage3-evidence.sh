@@ -2,6 +2,12 @@
 # Pure evidence rules for the mock-rehearsed stage-3 card run. No device or socket access.
 set -u
 case ${1:-} in
+  kill-mark)
+    [ $# = 2 ] || exit 2
+    case $2 in ''|*[!0-9]*) exit 2 ;; esac
+    [ ${#2} -le 15 ] || exit 2
+    date -r "$((10#$2 / 1000))" '+%Y-%m-%d %H:%M:%S'
+    ;;
   split)
     [ $# = 3 ] || [ $# = 4 ] || exit 2
     [ $# = 3 ] || : > "$4"

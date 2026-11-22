@@ -84,9 +84,9 @@
 #     whose pid it logs). 4 the gates of stage 2 plus: the supervisor alive and icudad its child; then SIGKILL to icudad,
 #     not the client. 5 the supervisor's clear: it must exit 1 ("read bus master back off"), its clear's first read is
 #     the bus master state at the kill. The client lost its server: it exits by itself, or is SIGKILLed after 15 s (its
-#     only socket was icudad's). Kernel fault timestamps are compared with the mark 1 s after the clear. 6 no SIGTERM
+#     only socket was icudad's). Kernel fault timestamps are compared with the second containing the kill. 6 no SIGTERM
 #     (nothing of icudad's is left); the direct read, preflight, the kernel's lines. 7 PASS needs: the supervisor's verified clear,
-#     no DART fault line in the stream after the clear's mark nor in log show from it, the read, preflight, the server's
+#     no DART fault line in the stream from the kill's second nor in log show from it, the read, preflight, the server's
 #     pid, no tinynv-bmclear; INCONCLUSIVE when the kill did not reach icudad or bus mastering was off at the clear.
 #     Fault lines before the mark are reported, not gated on.
 #
@@ -333,7 +333,7 @@ build_cmds() {
   READ_CMD=(env -u ICUDAD_REAL_CARD_OK -u ICUDA_BMCLEAR_REAL_OK "${NOSIG[@]}" "$B/robench" "$SOCK" 1 1)
   KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
   KSHOW_CMD=(/usr/bin/log show --style syslog --start "${KSTART:-<run start>}" --predicate "$KPRED")
-  KSHOW3_CMD=(/usr/bin/log show --style syslog --start "${KMARK:-<the clear + 1 s>}" --predicate "$KPRED")
+  KSHOW3_CMD=(/usr/bin/log show --style syslog --start "${KMARK:-<the kill's second>}" --predicate "$KPRED")
   if [ -n "${KC_KERNLOG_CMD:-}" ]; then
     KERNLOG_CMD=("$KC_KERNLOG_CMD" stream)
     KSHOW_CMD=("$KC_KERNLOG_CMD" show "${KSTART:-}")
@@ -450,7 +450,7 @@ STAGE 3 (--kill-icudad) differs:
   4 the stage 2 gates, plus the supervisor alive and icudad its child; then kill -KILL <icudad pid> (not the client)
   5 the supervisor's clear: it must exit 1 with "one-shot clear exited 0 ... bus master read back OFF"; the clear's
     first read is the bus master state after the kill; the client exits by itself or is SIGKILLed after 15 s
-$([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timestamps at the clear's mark; then
+$([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timestamps at the kill's second; then
   + $(q "${KSHOW3_CMD[@]}") > \$D/kern-show-after.log")
   6 no SIGTERM; the direct read, preflight, the kernel's lines as above
   7 PASS: the supervisor's verified clear, no DART fault line after the mark (lines before it are expected: reported),
@@ -886,6 +886,7 @@ else
     [ -z "$why" ] || halt "a gate before the kill is not met: $why. No kill sent"
     say "gates before the kill: all met (pairing (a) (b) (c) hold)"
     if [ "$KICUDAD" = 1 ]; then KTARGET=$IPID KWHO=icudad; else KTARGET=$CPID KWHO="the client"; fi
+    KBEFORE_MS=$(now_ms) # mark conservatively from before the signal, never from after the clear
     kill -KILL "$KTARGET"
     KRC=$?
     KT=$(now_ms)
@@ -930,7 +931,7 @@ if [ "$KICUDAD" = 1 ]; then
   TC=$(now_ms)
   STOPPED_SPID=$SPID
   SPID=
-  KMARK=$(date -r $(( (TC + 1000) / 1000 )) '+%Y-%m-%d %H:%M:%S')
+  KMARK=$(bash "$HERE/test/card/stage3-evidence.sh" kill-mark "$KBEFORE_MS") || halt "cannot establish the kernel fault boundary"
   build_cmds
   sleep 1
   grep -E "icuda-supervise\[[0-9]+\]: (one-shot clear|icudad \(pid|icudad started, pid)|icuda-bmclear\[" "$D/icudad.log" | sed '1,/icudad started, pid/d' | sed 's/^/  /' | cut -c1-240 | block
@@ -978,7 +979,7 @@ if [ "$KICUDAD" = 1 ]; then
       split=$(bash "$HERE/test/card/stage3-evidence.sh" split "$D/kern-stream.log" "$KMARK" "$D/kern-stream-after.log"); split_rc=$?
       read -r KBEFORE ka ku <<< "$split"
       kv=$(faults "$D/kern-show-after.log" | wc -l | tr -d ' ')
-      say "kernel DART fault lines: $KBEFORE before the mark (icudad's death to the clear + 1 s: expected), after it $ka in the stream, $kv in log show since $KMARK (exit $src3)"
+      say "kernel DART fault lines: $KBEFORE before the kill's second, $ka from that second in the stream, $kv in log show since $KMARK (exit $src3)"
       if [ "$src3" != 0 ]; then KAFTER="unknown (log show failed)"; elif [ "$split_rc" != 0 ]; then KAFTER="unknown (fault timestamp missing or invalid)"; elif [ "$ka" -ge "$kv" ]; then KAFTER=$ka; else KAFTER=$kv; fi
       { cat "$D/kern-stream-after.log"; faults "$D/kern-show-after.log"; } | head -5 | sed 's/^/  kernel after the clear: /' | cut -c1-200 | block
     else
@@ -1010,7 +1011,7 @@ if [ "$KICUDAD" = 1 ]; then
     echo "  bus master on at the clear's first read: $BM_AT_KILL (${AT_KILL:-?})"
     echo "  independent read (robench, direct):      exit $rrc, PCI_COMMAND ${AFTER:-unread}, bit 2 clear: $READ_OK"
     echo "  preflight afterwards:                    VERDICT OK: $PRE_OK"
-    echo "  kernel DART fault lines:                 before the clear's mark $KBEFORE (expected), after it $KAFTER"
+    echo "  kernel DART fault lines:                 before the kill's second $KBEFORE (expected), from it $KAFTER"
     echo "  TinyGPU server pid:                      before $PID0, unchanged: $PID_OK"
     echo "  client exit status:                      $crc (SIGKILLed by this script: $CKILLED)"
   } | block

@@ -129,7 +129,9 @@ page table 重讀、`pa.base == 0x4200000`、286000 的下限）不適用，換�
 看的是時鐘，不是卡，所以 replay 會在和卡不同的時間點讀，兩個方向都有（見下一節）：
 
 - **卡讀了、replay 沒讀**：trace 裡那一筆被略過，條件是「同一個位置、driver 已經讀過同一個值」，只在 libicuda 錄的
-  live trace 裡適用。test_dev 列出被略過的行，而且全部必須是 config 0x4。
+  live trace 裡適用。舊格式沒有區分計時讀和一般讀，所以 test_dev 的 gate 只接受 fingerprint 為
+  `d1777a9ea82b2a567a7a5a541aa9e0533b500e30057f4cfc2cee9bd7769a9035` 的已審查 trace 之 2173、2177、2188、2638 行；
+  其他行、其他 trace 的略過、以及超過 64 筆而無法逐筆檢查時均判失敗。新 trace 若有略過，須另行審查證據。
 - **replay 讀了、卡在那裡沒讀**（或讀的位置不同）：driver 把這一筆宣告成計時讀（`icd_cfg_rd_timed`，gsp.c 的
   `rpc_wait`）。replay 用 driver 已經持有的值回答它（同一個位置、同樣大小、讀過而且之後沒有寫過），**不往前找、
   不移動 cursor**，所以拖不動 poll，也搶不走後面一般的 config 讀（例如 config 快照的那一筆）。只在 live trace 適用；

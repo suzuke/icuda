@@ -73,7 +73,7 @@ DRV_TFLAGS = $(if $(filter test_submit,$*),-DTINYNV_SUBMIT_CHECKS=$(DRV_FLOOR)) 
              $(if $(filter test_ce_route,$*),-DFAKE_EXEC_CE_ROUTE $(DRV_T)/fake_exec_unreachable.c) \
              $(if $(filter test_upload_order test_exec_poison test_exec_threads,$*),$(DRV_T)/fake_exec_unreachable.c) \
              $(if $(filter test_exec_life,$*),-DFAKE_EXEC_LIFE $(DRV_T)/fake_exec_unreachable.c)
-$(B)/drv/%: $(DRV_T)/%.c $(DRV_T)/fake_exec_unreachable.c $(DRV_T)/exec_harness.h $(B)/libicuda.a
+$(B)/drv/%: $(DRV_T)/%.c $(DRV_T)/fake_exec_unreachable.c $(DRV_T)/exec_harness.h libicuda/test/self-replay-check.h $(B)/libicuda.a
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(DRV_INC) $(DRV_TFLAGS) -o $@ $< $(B)/libicuda.a -lpthread
 
@@ -182,7 +182,7 @@ $(B)/conntest: test/conntest.c common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON
 $(B)/xporttest: libicuda/test/xporttest.c $(ICD) $(ICD_H) common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ libicuda/test/xporttest.c $(ICD) common/tgc.c $(CONN) $(COMMON) -lpthread
 
-$(B)/replaytest: libicuda/test/replaytest.c $(ICD) $(ICD_H) common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
+$(B)/replaytest: libicuda/test/replaytest.c libicuda/test/self-replay-check.h $(ICD) $(ICD_H) common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ libicuda/test/replaytest.c $(ICD) common/tgc.c $(CONN) $(COMMON) -lpthread
 
 # the red tests on the OLD client layer (tg.c's blocking loops, tgc.c's rpc): passes only when every case marked RED

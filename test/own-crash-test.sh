@@ -154,6 +154,15 @@ check '! has "$D/sfirst.sup.log" "icudad started, pid" && [ ! -S "$D/sfirst.i.so
 kill $MPID; wait $MPID 2>/dev/null
 
 echo "REFUSALS: nothing is started"
+echo "STOP DURING FAILED FIRST CLEAR: never report a verified clean stop"
+start_mock sfail MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=stall MOCK_TG_FAULT_AT=1 MOCK_TG_FAULT_ARG=2000
+sup sfail --clear-deadline-ms 700 -- "$B/icudad" --listen "$D/sfail.i.sock"
+wait_for "$D/sfail.sup.log" "one-shot clear started" 3000
+kill -TERM "$SPID"
+wait_exit "$SPID" 10000
+check '[ "$ST" = 3 ] && ! has "$D/sfail.sup.log" "icudad started, pid"' "a stop during a failed first clear exits 3 without starting icudad (got $ST)"
+kill "$MPID"; wait "$MPID" 2>/dev/null
+
 start_mock ref
 "$B/icuda-supervise" --bmclear "$B/icuda-bmclear" --sock "$D/ref.sock" -- "$B/icudad" --listen "$D/ref.i.sock" --upstream "$D/other.sock" 2>"$D/ref1.log"; r1=$?
 ICUDAD_UPSTREAM="$D/other.sock" "$B/icuda-supervise" --bmclear "$B/icuda-bmclear" --sock "$D/ref.sock" -- "$B/icudad" --listen "$D/ref.i.sock" 2>"$D/ref2.log"; r2=$?

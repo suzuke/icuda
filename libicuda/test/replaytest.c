@@ -14,6 +14,7 @@
 #include "../include/icuda_replay.h"
 #ifndef REPLAY_PREV
 #include "../include/icuda_record.h"
+#include "self-replay-check.h"
 #endif
 #endif
 #include <errno.h>
@@ -419,6 +420,24 @@ static const char *timed_trace(int live, int card_check, int later_check) {
 // the wait as rpc_wait makes it: poll until B, the check after the tick1-th read; acknowledge; four more reads, the check
 // after the tick2-th (0: none). `timed` issues the check as the driver now declares it, else as a plain config read.
 static uint32_t g_tcheck;   // what the last check read (all ones when it diverged)
+static void c_self_skip_policy(void) {
+  const char *pin = "d1777a9ea82b2a567a7a5a541aa9e0533b500e30057f4cfc2cee9bd7769a9035";
+  icd_replay_stats_t s = {0};
+  CHECK(icd_self_replay_skips_valid(&s, "another trace"), "a trace with no skips passes");
+  int lines[] = {2173, 2177, 2188, 2638};
+  s.skipped = s.nforgiven = 4;
+  for (size_t i = 0; i < 4; i++) { s.forgiven[i] = lines[i]; s.forgiven_res[i] = -1; s.forgiven_off[i] = 4; }
+  CHECK(icd_self_replay_skips_valid(&s, pin), "the four independently reviewed timed reads pass");
+  CHECK(!icd_self_replay_skips_valid(&s, "another trace"), "exceptions cannot be reused with another fingerprint");
+  s.forgiven[0] = 12;
+  CHECK(!icd_self_replay_skips_valid(&s, pin), "a skipped deterministic PCI snapshot is refused");
+  s.forgiven[0] = lines[0]; s.forgiven_off[0] = 8;
+  CHECK(!icd_self_replay_skips_valid(&s, pin), "a different address is refused");
+  s.forgiven_off[0] = 4; s.skipped = s.nforgiven = 65;
+  CHECK(!icd_self_replay_skips_valid(&s, pin), "more than 64 skipped reads fail closed");
+  s.nforgiven = 4;
+  CHECK(!icd_self_replay_skips_valid(&s, pin), "unaccounted skipped operations fail closed");
+}
 static void timed_wait(int tick1, int tick2, int later_check, int timed) {
   uint32_t v = 0, w = 0, b;
   memcpy(&b, g_tblob + 4, 4);
@@ -624,6 +643,7 @@ static const tcase_t CASES[] = {
   {"timed_steal", NT(c_timed_steal), NEWONLY, "a timed check before an ordinary one"},
   {"timed_narrow", NT(c_timed_narrow), NEWONLY, "the timed rule's bounds"},
   {"timed_overlap", NT(c_timed_overlap), NEWONLY, "overlapping writes and mismatched read widths"},
+  {"self_skip_policy", NT(c_self_skip_policy), NEWONLY, "self-recorded replay skips require bounded evidence"},
   {"record_publish", NT(c_record_publish), NEWONLY, "recording publication refuses collisions"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };

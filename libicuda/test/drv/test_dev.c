@@ -9,6 +9,7 @@
 #include "icuda_replay.h"
 #include "sha256.h"
 #include "tinynv_internal.h"
+#include "../self-replay-check.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -434,6 +435,8 @@ int main(int argc, char **argv) {
   // is the start-up wait's PCI_COMMAND check, made every quarter second of wall time on a live card (gsp.c rpc_wait),
   // which a faster replay makes fewer of; the replay forgives those only as config reads of a value already held.
   if (g_self) {
+    CHECK(icd_self_replay_skips_valid(&s, fingerprint),
+          "the self-recorded trace skipped a read without evidence that it was timed, or exceeded the recorded detail limit");
     for (size_t i = 0; i < s.nforgiven && i < 64; i++)
       CHECK(s.forgiven_res[i] == -1 && s.forgiven_off[i] == 0x4 && !s.forgiven_is_bar_query[i],
             "a libicuda recording forgave something other than the start-up wait's PCI_COMMAND check: %s %d at %#llx",

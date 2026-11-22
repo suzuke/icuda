@@ -24,5 +24,10 @@ check '[ "$rc" != 0 ]' "DART-only abort without a prior fault remains a failure"
 printf '%s\n' 'VERDICT: ABORT - do not touch the GPU [new DART error data; another failure]' > "$D/preflight"
 bash "$E" preflight "$D/preflight" 1 >/dev/null; rc=$?
 check '[ "$rc" != 0 ]' "a second preflight failure is never forgiven"
+mark=$(TZ=UTC bash "$E" kill-mark 1000000499); rc=$?
+check '[ "$rc" = 0 ] && [ "$mark" = "1970-01-12 13:46:40" ]' "mark starts at the second containing the kill, not the following second"
+printf '%s\n' '1970-01-12 13:46:40.500 kernel[0]: DART exception after the kill' > "$D/boundary"
+split=$(bash "$E" split "$D/boundary" "$mark" 2>/dev/null); rc=$?
+check '[ "$rc" = 0 ] && [ "$split" = "0 1 0" ]' "a fault in the kill's second is never forgiven ($rc: $split)"
 printf 'stage3-evidence-test: %s checks run, %s failed\n' "$checks" "$fails"
 [ "$checks" -gt 0 ] && [ "$fails" = 0 ]

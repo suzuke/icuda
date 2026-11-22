@@ -28,7 +28,7 @@
 //   2 clear first (unless --no-clear-first): the clear runs once before icudad starts, whatever it returns. It covers a
 //     supervisor that was itself killed with icudad (launchd's SIGKILL of the job's process group after ExitTimeOut, a
 //     user's kill -9), which left nobody to clear; and the dext turns bus mastering on at its own start
-//     (TinyGPUDriver.cpp:57-60).
+//     (TinyGPUDriver.cpp:57-60). If a stop arrives during this clear, exit 0 only when the clear verified; otherwise 3.
 //   3 icudad: posix_spawn, default signal actions, an empty mask, the same process group (so launchd's cleanup of the
 //     job's group reaches it), stdio as the supervisor's.
 //   4 a stop (SIGTERM, SIGINT, SIGHUP, SIGQUIT and the other catchable signals icudad itself treats as a stop) is passed
@@ -289,8 +289,12 @@ int main(int argc, char **argv) {
 
   if (clear_first) {
     say("clear first, before icudad starts (a supervisor killed with icudad left nobody to clear)");
-    run_clear("the supervisor's start", now_ms());
-    if (g_stop_seen) { say("%s came before icudad started: not starting it; exiting 0 (a stop)", sname(g_stop_seen)); return 0; }
+    int first_clear = run_clear("the supervisor's start", now_ms());
+    if (g_stop_seen) {
+      if (first_clear != 0) { say("%s came before icudad started and the first clear did NOT confirm bus master off: exiting 3", sname(g_stop_seen)); return 3; }
+      say("%s came before icudad started: not starting it; exiting 0 (a stop)", sname(g_stop_seen));
+      return 0;
+    }
   }
   // icudad's argv: as given, then --upstream SOCK
   int n = argc - iarg;
