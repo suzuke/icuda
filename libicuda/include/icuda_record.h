@@ -6,7 +6,8 @@
 // latch, its serial and its backend are the same ones) and writes every op with its result in the format
 // pci_replay.c parses: <prefix>.trace.part and <prefix>.blob.part while it runs, renamed to <prefix>.trace and
 // <prefix>.blob only when the recording is finished (icd_record_finish, icd_close, or the exit of the opener). A crash,
-// a signal or a SIGKILL leaves only the .part files, which nothing reads.
+// a signal or a SIGKILL before finish leaves .part files; interruption between renames can also leave a final blob.
+// The final trace is renamed last, so its presence is the completion marker.
 //
 // What it changes: timing only. DMA views are handed out unmapped (ptr NULL) so that every host-memory access the
 // driver makes through a view is a call the recorder sees, and copies the same bytes the mapping holds; a split read

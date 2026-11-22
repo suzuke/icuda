@@ -302,6 +302,12 @@ static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
     *v = 0xffffffffu;
     return ICD_OK;
   }
+  if (op->len != size) {
+    diverge(r, "line %d: config read of %#x was %llu bytes, we read %u", op->line, off,
+            (unsigned long long)op->len, size);
+    // remember() saw the trace's width, not a value actually read by the driver at that width.
+    if (r->held_cap) r->held[held_slot(r, -1, off)].read = 0;
+  }
   *v = (uint32_t)op->val;
   return ICD_OK;
 }
@@ -330,10 +336,19 @@ static int u_cfg_rd_timed(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v
 }
 static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t val) {
   replay_t *r = d->ctx;
-  (void)size;
   rop_t *op = take(r, OP_CFGW, -1, off);
   if (!op) diverge(r, "config write of %#x to %#x is not in the trace", val, off);
-  else if (op->val != val) diverge(r, "line %d: config %#x was written %#llx, we wrote %#x", op->line, off, (unsigned long long)op->val, val);
+  else if (op->len != size || op->val != val)
+    diverge(r, "line %d: config %#x was written %#llx (%llu bytes), we wrote %#x (%u bytes)", op->line, off,
+            (unsigned long long)op->val, (unsigned long long)op->len, val, size);
+  // Invalidate any held config value touched by the actual write, including differently aligned offsets.
+  if (r->held_cap) {
+    uint32_t start = off >= 3 ? off - 3 : 0;
+    for (uint32_t at = start; at < off + size; at++) {
+      held_t *h = &r->held[held_slot(r, -1, at)];
+      if (h->used && h->read && h->len > off - (at < off ? at : off)) h->written_since_read = 1;
+    }
+  }
   return ICD_OK;
 }
 static int u_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {

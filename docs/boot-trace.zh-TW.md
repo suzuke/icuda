@@ -32,7 +32,7 @@ macuda 留下的錄製工具（`cuda-shim/libtinynv/tools/nv_trace.py`）是在 
   刪掉 `.part` 檔，印一行原因，session 照常繼續，不錄。
 - 原子性：執行中只有 `<prefix>.trace.part` 和 `.blob.part`。程序正常結束時（atexit，註冊在 teardown 之前，
   所以 teardown 也錄進去）先 fsync，再把 blob、trace 依序 rename 成正式名稱。crash handler、SIGKILL、斷電
-  都只會留下 `.part`，沒有任何東西會讀它。
+  若在兩次 rename 之間中斷，可能留下正式名稱的 blob 和 `.trace.part`；沒有正式名稱的 trace 就不會被重播。
 
 **錄什麼：只錄開機。** 用戶端是 `build/bootrec`（`test/card/bootrec.c`）：經由 libicuda 的公開 API 開機
 （`tinynv_mem_info` 觸發 `device_boot`），然後退出，teardown 照常執行（unload、清 bus master）。
@@ -76,8 +76,8 @@ watch 指令、`DONE`、`NO RUN PID` 的處理和故障測試那份完全相同�
 
 ## 位置和大小
 
-- 位置：`logs/card-fault-<YYYYmmdd-HHMMSS>-record/boot.trace` 和 `boot.blob`（`KC_LOGROOT` 可以改 `logs/`）。
-  `logs/` 被 gitignore，`*.trace`、`*.blob`、`*.part` 不管放在哪裡也都被 gitignore。**不要 commit，也不要 `git add -f`。**
+- 位置：`~/icuda-card-logs/<worktree>/card-fault-<YYYYmmdd-HHMMSS>-record/boot.trace` 和 `boot.blob`。
+  `ICUDA_CARD_LOGS` 可改根目錄，`KC_LOGROOT` 可改此腳本的完整 log 目錄。`*.trace`、`*.blob`、`*.part` 不管放在哪裡也都被 gitignore。**不要 commit，也不要 `git add -f`。**
 - 預估大小：oracle 的 5090 開機大約 46 萬個 operation。iCuda 的開機數量級相同，每行約 60 bytes，
   所以 trace 大約 20 到 60 MB；blob 大約 2 到 10 MB，其中 VBIOS 一次讀 1 MB。遠低於 4096 MB 的上限。
   實際數字寫在 VERDICT 行和 trace 最後一行的註解裡。
@@ -100,7 +100,7 @@ gate 的指令（`make test` 裡的 `run.sh` 跑 `test_dev`；有 divergence 或
 和 `make test` 就失敗。設了 `ICUDA_TRACE` 卻找不到 `<prefix>.trace` 也算失敗，不再是 skip）：
 
 ```sh
-ICUDA_TRACE=$PWD/logs/card-fault-20261121-142141-record/boot \
+ICUDA_TRACE=$HOME/icuda-card-logs/icuda-trace/card-fault-20261121-142141-record/boot \
 ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 make -j2 test
 ```
 
@@ -108,7 +108,7 @@ ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 
 
 ```sh
 nice -n 19 make -j2 drv-tests
-ICUDA_TRACE=$PWD/logs/card-fault-20261121-142141-record/boot \
+ICUDA_TRACE=$HOME/icuda-card-logs/icuda-trace/card-fault-20261121-142141-record/boot \
 ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 bash libicuda/test/drv/run.sh build
 ```
 
@@ -116,7 +116,7 @@ ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 
 
 ```sh
 TINYNV_SOCKET= TINYNV_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware \
-  build/drv/test_dev logs/card-fault-20261121-142141-record/boot
+  build/drv/test_dev "$HOME/icuda-card-logs/icuda-trace/card-fault-20261121-142141-record/boot"
 ```
 
 `run.sh` 認得 libicuda 錄的 trace（header 有 `# icuda-record v1`），只跑一次，並且用錄製時的旋鈕跑：`test_dev`

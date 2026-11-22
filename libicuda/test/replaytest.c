@@ -509,6 +509,26 @@ static void c_timed_narrow(void) {
   CHECK(timed_diverged("no recorded config read of 0x4") == 1 && v == 0xffffffffu, "a timed read after a config write diverges (%#x)", v);
   r_close();
 }
+
+// A held config value is not valid after an overlapping write, nor when the driver read a different width.
+static void c_timed_overlap(void) {
+  uint32_t v = 0;
+  icd_replay_stats_t s;
+  CHECK(r_open(put("# icuda-record: live\ncfgr 0x4 2 0x7\ncfgw 0x5 1 0x1\n", NULL, 0)) == 0, "opens");
+  icd_cfg_rd(D, 0x4, 2, &v);
+  icd_cfg_wr(D, 0x5, 1, 1);
+  icd_cfg_rd_timed(D, 0x4, 2, &v);
+  CHECK(icd_replay_stats(D, &s) == 0 && s.divergences == 1 && s.timed_held == 0,
+        "overlapping write invalidates held value (divergences %zu, timed held %zu)", s.divergences, s.timed_held);
+  r_close();
+  CHECK(r_open(put("# icuda-record: live\ncfgr 0x4 4 0x7\n", NULL, 0)) == 0, "opens");
+  icd_cfg_rd(D, 0x4, 2, &v);
+  icd_cfg_rd_timed(D, 0x4, 4, &v);
+  CHECK(icd_replay_stats(D, &s) == 0 && s.divergences >= 1 && s.timed_held == 0,
+        "a mismatched ordinary read does not establish a held value (divergences %zu, timed held %zu)", s.divergences, s.timed_held);
+  r_close();
+}
+
 #endif
 #endif
 
@@ -553,6 +573,7 @@ static const tcase_t CASES[] = {
   {"timed_early", NT(c_timed_early), NEWONLY, "a timed check mid-poll"},
   {"timed_steal", NT(c_timed_steal), NEWONLY, "a timed check before an ordinary one"},
   {"timed_narrow", NT(c_timed_narrow), NEWONLY, "the timed rule's bounds"},
+  {"timed_overlap", NT(c_timed_overlap), NEWONLY, "overlapping writes and mismatched read widths"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

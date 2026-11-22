@@ -124,7 +124,7 @@ means no offline test reaches them.
 **Uncovered.** The replay trace for the boot is not in this tree, so test_dev skips. The recorder that makes one now
 exists (`src/pci_record.c`, `ICUDA_RECORD`; the card run is `kill-client.sh --record-boot`, docs/boot-trace.zh-TW.md),
 and its round trip runs offline on mock_tg (`make test-record`): test_dev replays a recorded open there with 0
-divergences. The card's trace was recorded on 2026-11-21 (kept under logs/, never committed): with ICUDA_TRACE set,
+divergences. The card's trace was recorded on 2026-11-21 (kept under ~/icuda-card-logs/icuda-trace/, never committed): with ICUDA_TRACE set,
 test_dev replays it from the first register read through `tinynv_gsp_init_queues` with 0 divergences (42995 of 70882
 operations; the rest is exec, sensors and the exit teardown, which test_dev does not drive), after the start-up wait's
 wall-clock PCI_COMMAND check was declared timed (`icd_cfg_rd_timed`, docs/boot-trace.zh-TW.md). Without ICUDA_TRACE,
