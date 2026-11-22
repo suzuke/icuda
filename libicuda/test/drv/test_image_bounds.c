@@ -672,6 +672,27 @@ static void reloc_records(void) {
   end();
 }
 
+// tinygrad-stable 33cd373 tinygrad/runtime/ops_nv.py:278-280 independently applies types 0x38/0x39 as
+// little-endian 32-bit low/high halves at r_offset + 4. This synthetic test pins those bytes and their neighbours;
+// it does not claim NVIDIA documentation or a real cubin using these relocations was found.
+static void cuda_half_relocations(void) {
+  begin("cuda_half_relocations");
+  uint8_t bytes[32], want[32];
+  memset(bytes, 0xa5, sizeof bytes);
+  memset(want, 0xa5, sizeof want);
+  const uint8_t lo[] = {0x30, 0xde, 0xbc, 0x9a}, hi[] = {0x78, 0x56, 0x34, 0x12};
+  memcpy(want + 4, lo, sizeof lo);
+  memcpy(want + 20, hi, sizeof hi);
+  tinynv_reloc_t rel[] = {{.at = 0, .target = 0x10, .type = 0x38, .addend = 0x20},
+                           {.at = 16, .target = 0x10, .type = 0x39, .addend = 0x20}};
+  tinynv_image_t im = {.bytes = bytes, .len = sizeof bytes, .nrelocs = 2, .relocs = rel};
+  CHECK(tinynv_image_relocate(&im, 0x123456789abcde00ull) == 0, "CUDA halves relocate");
+  CHECK(!memcmp(bytes, want, sizeof bytes), "each half writes four bytes at +4 and preserves all neighbours");
+  im.len = 7; im.nrelocs = 1;
+  CHECK(tinynv_image_relocate(&im, 0) != 0, "a half outside the image is refused");
+  end();
+}
+
 // 11. REPEATED REFUSED LOADS DO NOT GROW THE HEAP (audit L13; module D's fuzz_cubin found it as a leak of up to the
 // 256 MiB layout bound per cuModuleLoadData). Every refusal in the relocation loop used to return with the laid-out
 // block, the section addresses and the relocations collected so far still allocated, and neither caller can free the
@@ -765,6 +786,7 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
   {"gaps_are_zero", gaps_are_zero},
   {"one_section_per_role", one_section_per_role}, {"rel_implicit_addend", rel_implicit_addend},
   {"reloc_records", reloc_records},
+  {"cuda_half_relocations", cuda_half_relocations},
 };
 
 // with an argument, that case alone (so a case that crashes the unfixed code does not hide the ones after it)
