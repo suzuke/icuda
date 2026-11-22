@@ -25,12 +25,12 @@
 //     own opt-in, which the clear checks again), else exit 2 before anything runs: a supervisor that could not clear
 //     after a crash must not start icudad. icudad's argv must not carry --upstream: the supervisor appends
 //     "--upstream SOCK" itself, so icudad and the clear can never be pointed at two different servers.
-//   2 clear first (unless --no-clear-first): the clear runs once before icudad starts, whatever it returns. It covers a
+//   2 clear first (unless --no-clear-first): the clear must verify before icudad starts. It covers a
 //     supervisor that was itself killed with icudad (launchd's SIGKILL of the job's process group after ExitTimeOut, a
 //     user's kill -9), which left nobody to clear; and the dext turns bus mastering on at its own start
 //     (TinyGPUDriver.cpp:57-60). If a stop arrives during this clear, exit 0 only when the clear verified; otherwise 3.
-//   3 icudad: posix_spawn, default signal actions, an empty mask, the same process group (so launchd's cleanup of the
-//     job's group reaches it), stdio as the supervisor's.
+//   3 icudad: posix_spawn, default signal actions, an empty mask, the same process group and stdio as the supervisor's.
+//     It watches its parent; if the supervisor exits, it stops serving and clears its own still-open session.
 //   4 a stop (SIGTERM, SIGINT, SIGHUP, SIGQUIT and the other catchable signals icudad itself treats as a stop) is passed
 //     on to icudad as the same signal; icudad then clears, reads back and exits 0, or stays WEDGED retrying. THE STOP
 //     GRACE: --grace-s after the first stop (default 100), if icudad still runs, the supervisor SIGKILLs it and runs the
@@ -50,7 +50,7 @@
 //     passed on: there is nobody left to pass them to, and the clear is the one thing that must finish.
 //
 // EXIT STATUS: 0 icudad exited 0 (its own verified clear); 1 icudad ended otherwise, and the clear read bus mastering
-// back off; 3 icudad ended otherwise, and the clear did NOT confirm it off (its status and reason are on the line
+// back off; 3 a clear did NOT confirm it off (including the clear before starting icudad; reason on the line
 // before); 2 usage or a refused setup (nothing started); 4 icudad could not be started (the clear first still ran).
 // Every exit but 0 makes launchd start the pair again after ThrottleInterval.
 #include "../common/tg.h"
@@ -164,12 +164,13 @@ static int spawn(pid_t *pid, char *const argv[]) {
   posix_spawnattr_destroy(&at);
   return rc;
 }
-// watch pid's exit on the kqueue; 0 watched, 1 already gone (reap it with waitpid)
+// A failed registration does not prove the child exited. Fall back to bounded waitpid polling while still handling signals.
 static int watch_exit(pid_t pid) {
   struct kevent ch;
   EV_SET(&ch, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
   if (kevent(g_kq, &ch, 1, NULL, 0, NULL) == 0) return 0;
-  return 1;   // ESRCH: it exited before the watch was set
+  if (errno != ESRCH) say("cannot watch pid %d exit (%s); polling waitpid", (int)pid, strerror(errno));
+  return 1;
 }
 static void describe(int st, char *out, size_t n) {
   if (WIFEXITED(st)) snprintf(out, n, "exited %d", WEXITSTATUS(st));
@@ -180,7 +181,7 @@ static void describe(int st, char *out, size_t n) {
 // first one) and, with fwd, passed on to pid; with fwd the wait then returns 2, so the caller can start its grace.
 // 1 exited (*st filled), 0 the deadline passed, 2 a stop came (fwd only).
 static int g_stop_seen;   // a stop came while nothing could take it (the clear running)
-static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int *sig, int *st) {
+static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int poll_exit, int *sig, int *st) {
   for (;;) {
     pid_t w = waitpid(pid, st, WNOHANG);
     if (w == pid) return 1;
@@ -191,6 +192,11 @@ static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int *sig, int *s
       uint64_t left = deadline_ms - now;
       ts.tv_sec = (time_t)(left / 1000);
       ts.tv_nsec = (long)(left % 1000) * 1000000L;
+      tp = &ts;
+    }
+    if (poll_exit && (!tp || ts.tv_sec || ts.tv_nsec > 100000000L)) {
+      ts.tv_sec = 0;
+      ts.tv_nsec = 100000000L;
       tp = &ts;
     }
     struct kevent ev[8];
@@ -222,13 +228,13 @@ static int run_clear(const char *why, uint64_t t_seen) {
   pid_t pid;
   int rc = spawn(&pid, argv);
   if (rc) { say("CLEAR NOT RUN: %s could not be started (%s), after %s. Operator: run it by hand now: %s --sock %s", g_bmclear, strerror(rc), why, g_bmclear, g_sock); return -1; }
-  say("one-shot clear started (pid %d) %llu ms after %s: %s --sock %s --deadline-ms %s", (int)pid, (unsigned long long)(t0 - t_seen), why, g_bmclear,
+  say("one-shot clear started (pid %d) %llu ms after observing %s: %s --sock %s --deadline-ms %s", (int)pid, (unsigned long long)(t0 - t_seen), why, g_bmclear,
       g_sock, dl);
-  watch_exit(pid);
+  int poll_exit = watch_exit(pid);
   // the clear's own alarm: deadline + 2 x 5 s calls + 3 s (icudad/bmclear.c); 1.5 s more here
   uint64_t bound = t0 + g_clear_deadline_ms + 2 * 5000 + 3000 + 1500;
   int st = 0, sig = 0;
-  if (!wait_child(pid, bound, 0, &sig, &st)) {
+  if (!wait_child(pid, bound, 0, poll_exit, &sig, &st)) {
     say("the clear (pid %d) still runs past its own hard bound: SIGKILL", (int)pid);
     kill(pid, SIGKILL);
     waitpid(pid, &st, 0);
@@ -257,8 +263,10 @@ int main(int argc, char **argv) {
     else usage();
   }
   if (iarg < 0 || iarg >= argc || !g_bmclear || !*g_bmclear || real == (g_sock != NULL)) usage();
-  for (int i = iarg; i < argc; i++)
+  for (int i = iarg; i < argc; i++) {
     if (!strcmp(argv[i], "--upstream")) { say("refusing: icudad's arguments carry --upstream; the supervisor adds it (one socket for icudad and the clear)"); return 2; }
+    if (!strcmp(argv[i], "--supervisor-pid")) { say("refusing: icudad's arguments carry --supervisor-pid; the supervisor adds it"); return 2; }
+  }
   if (getenv("ICUDAD_UPSTREAM")) { say("refusing: ICUDAD_UPSTREAM is set; the supervisor gives icudad its upstream"); return 2; }
   char rpath[1024];
   if (real) {
@@ -295,24 +303,28 @@ int main(int argc, char **argv) {
       say("%s came before icudad started: not starting it; exiting 0 (a stop)", sname(g_stop_seen));
       return 0;
     }
+    if (first_clear != 0) { say("first clear did NOT confirm bus master off: not starting icudad; exiting 3"); return 3; }
   }
-  // icudad's argv: as given, then --upstream SOCK
+  // icudad watches this exact parent and clears its own upstream if the supervisor disappears.
   int n = argc - iarg;
-  char **iv = calloc((size_t)n + 3, sizeof(char *));
+  char **iv = calloc((size_t)n + 5, sizeof(char *));
   if (!iv) { say("out of memory"); return 2; }
   for (int i = 0; i < n; i++) iv[i] = argv[iarg + i];
   iv[n] = "--upstream";
   iv[n + 1] = (char *)g_sock;
+  char parent[32];
+  snprintf(parent, sizeof(parent), "%d", (int)getpid());
+  iv[n + 2] = "--supervisor-pid";
+  iv[n + 3] = parent;
   pid_t ip;
   int rc = spawn(&ip, iv);
   if (rc) { say("icudad %s could not be started: %s", iv[0], strerror(rc)); return 4; }
   say("icudad started, pid %d", (int)ip);
-  int already = watch_exit(ip);
+  int poll_exit = watch_exit(ip);
   int st = 0, sig = 0, exited = 0;
-  if (already) exited = waitpid(ip, &st, 0) == ip;
   uint64_t t_stop = 0;
   while (!exited) {
-    int r = wait_child(ip, t_stop ? t_stop + grace_s * 1000u : 0, 1, &sig, &st);
+    int r = wait_child(ip, t_stop ? t_stop + grace_s * 1000u : 0, 1, poll_exit, &sig, &st);
     if (r == 1) break;
     if (r == 2) {
       if (!t_stop) { t_stop = now_ms(); say("first stop (%s): icudad has %lu s to clear and exit 0, then it is SIGKILLed and the one-shot clear runs", sname(sig), grace_s); }

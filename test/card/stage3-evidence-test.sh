@@ -17,12 +17,13 @@ printf '%s\n' 'bad timestamp kernel[0]: DART exception' >> "$D/stream"
 split=$(bash "$E" split "$D/stream" '2026-11-22 10:00:04' 2>/dev/null); rc=$?
 check '[ "$rc" != 0 ] && [ "$split" = "1 1 1" ]' "unknown fault timestamps fail closed ($rc: $split)"
 printf '%s\n' 'VERDICT: ABORT - do not touch the GPU [new DART error data]' > "$D/preflight"
-bash "$E" preflight "$D/preflight" 1 >/dev/null; rc=$?
-check '[ "$rc" = 0 ]' "exact DART-only abort with a prior fault is expected"
-bash "$E" preflight "$D/preflight" 0 >/dev/null; rc=$?
-check '[ "$rc" != 0 ]' "DART-only abort without a prior fault remains a failure"
+bash "$E" preflight "$D/preflight" >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "a pre-kill DART fault never excuses a preflight abort"
+printf '%s\n' 'VERDICT: OK to proceed (one GPU step at a time)' > "$D/preflight"
+bash "$E" preflight "$D/preflight" >/dev/null; rc=$?
+check '[ "$rc" = 0 ]' "a clean preflight is accepted"
 printf '%s\n' 'VERDICT: ABORT - do not touch the GPU [new DART error data; another failure]' > "$D/preflight"
-bash "$E" preflight "$D/preflight" 1 >/dev/null; rc=$?
+bash "$E" preflight "$D/preflight" >/dev/null; rc=$?
 check '[ "$rc" != 0 ]' "a second preflight failure is never forgiven"
 mark=$(TZ=UTC bash "$E" kill-mark 1000000499); rc=$?
 check '[ "$rc" = 0 ] && [ "$mark" = "1970-01-12 13:46:40" ]' "mark starts at the second containing the kill, not the following second"

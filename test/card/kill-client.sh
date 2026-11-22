@@ -88,7 +88,7 @@
 #     (nothing of icudad's is left); the direct read, preflight, the kernel's lines. 7 PASS needs: the supervisor's verified clear,
 #     no DART fault line in the stream from the kill's second nor in log show from it, the read, preflight, the server's
 #     pid, no tinynv-bmclear; INCONCLUSIVE when the kill did not reach icudad or bus mastering was off at the clear.
-#     Fault lines before the mark are reported, not gated on.
+#     Fault lines before the kill also fail: they cannot have been caused by the later kill.
 #
 # NEVER BLIND: on anything unexpected (icudad WEDGED, a step past its deadline, icudad still up after SIGTERM, a gate
 # before the kill not met, an interrupt) nothing is killed or closed: the operator steps are printed with the pids and
@@ -453,7 +453,7 @@ STAGE 3 (--kill-icudad) differs:
 $([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timestamps at the kill's second; then
   + $(q "${KSHOW3_CMD[@]}") > \$D/kern-show-after.log")
   6 no SIGTERM; the direct read, preflight, the kernel's lines as above
-  7 PASS: verified clear within a 5000 ms kill-to-supervisor-exit upper bound, no DART fault line after the mark (lines before it are expected: reported),
+  7 PASS: verified clear within a 5000 ms kill-to-supervisor-exit upper bound, no DART fault lines before or after the mark,
     read, preflight, server pid; INCONCLUSIVE: the kill did not reach icudad, or bus master was off at the clear
 EOF
   exit 0
@@ -879,7 +879,7 @@ else
     if [ "$KICUDAD" = 1 ]; then
       alive "$SPID" || why="${why:+$why; }the supervisor (pid $SPID) is gone"
       [ "$(ps -o ppid= -p "$IPID" 2>/dev/null | tr -d ' ')" = "$SPID" ] || why="${why:+$why; }icudad (pid $IPID) is not the supervisor's child"
-      case "$(ps -ww -o command= -p "$IPID" 2>/dev/null)" in "$B/icudad --card --confirm-start --listen $LISTEN --upstream $SOCK") ;;
+      case "$(ps -ww -o command= -p "$IPID" 2>/dev/null)" in "$B/icudad --card --confirm-start --listen $LISTEN --upstream $SOCK --supervisor-pid $SPID") ;;
         *) why="${why:+$why; }pid $IPID is not this run's icudad" ;; esac
     fi
     pair_check
@@ -940,9 +940,9 @@ if [ "$KICUDAD" = 1 ]; then
   build_cmds
   sleep 1
   grep -E "icuda-supervise\[[0-9]+\]: (one-shot clear|icudad \(pid|icudad started, pid)|icuda-bmclear\[" "$D/icudad.log" | sed '1,/icudad started, pid/d' | sed 's/^/  /' | cut -c1-240 | block
-  SUPLINE=$(grep -E "icuda-supervise\[[0-9]+\]: one-shot clear started \(pid [0-9]+\) [0-9]+ ms after icudad \(pid $IPID\)" "$D/icudad.log" | head -1)
-  DIED=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*after icudad (pid [0-9]*) \(died of [A-Z]*\).*/\1/p')
-  START_MS=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*one-shot clear started (pid [0-9]*) \([0-9]*\) ms after.*/\1/p')
+  SUPLINE=$(grep -E "icuda-supervise\[[0-9]+\]: one-shot clear started \(pid [0-9]+\) [0-9]+ ms after observing icudad \(pid $IPID\)" "$D/icudad.log" | head -1)
+  DIED=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*after observing icudad (pid [0-9]*) \(died of [A-Z]*\).*/\1/p')
+  START_MS=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*one-shot clear started (pid [0-9]*) \([0-9]*\) ms after observing.*/\1/p')
   CPIDX=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*one-shot clear started (pid \([0-9]*\)).*/\1/p')
   SERVED=$(grep -E "icuda-bmclear\[${CPIDX:-x}\]: served: PCI_COMMAND read 0x[0-9a-f]+" "$D/icudad.log" | head -1)
   AT_KILL=$(printf '%s\n' "$SERVED" | sed -n 's/.*served: PCI_COMMAND read \(0x[0-9a-f]*\).*/\1/p')
@@ -950,7 +950,7 @@ if [ "$KICUDAD" = 1 ]; then
   BM_AT_KILL=no; [ -n "$AT_KILL" ] && [ $(( AT_KILL & 4 )) != 0 ] && BM_AT_KILL=yes
   SUP_OK=no
   [ "$SRC" = 1 ] && grep -q "icudad (pid $IPID) died of SIGKILL.*; the one-shot clear read bus master back off: exiting 1" "$D/icudad.log" && [ -n "$CLEARED" ] && SUP_OK=yes
-  say "5 the supervisor (pid $STOPPED_SPID) exited $SRC; icudad $DIED; the clear started ${START_MS:-?} ms after, read ${AT_KILL:-?}; verified: $SUP_OK"
+  say "5 the supervisor (pid $STOPPED_SPID) exited $SRC; icudad $DIED; the clear started ${START_MS:-?} ms after observation, read ${AT_KILL:-?}; verified: $SUP_OK"
   [ "$SUP_OK" = yes ] || say "!!!!! the supervisor's clear did NOT verify bus master off: run the one-shot clear now: $ONESHOT !!!!!"
   # the client lost its server: let it end, else SIGKILL it (its only socket was icudad's)
   i=0; while alive "$CPID" && [ $i -lt 300 ]; do sleep 0.05; i=$((i + 1)); done
@@ -972,7 +972,7 @@ if [ "$KICUDAD" = 1 ]; then
   say "preflight after: $(q "${PREFLIGHT_CMD[@]}")"
   "${PREFLIGHT_CMD[@]}" > "$D/preflight-after.txt" 2>&1
   grep -E 'DART|VERDICT' "$D/preflight-after.txt" | sed 's/^ */  preflight: /' | block
-  PRE_OK=no; tail -1 "$D/preflight-after.txt" | grep -q "VERDICT: OK" && PRE_OK=yes
+  PRE_OK=no; bash "$HERE/test/card/stage3-evidence.sh" preflight "$D/preflight-after.txt" && PRE_OK=yes
   KBEFORE=not-run KAFTER=not-run
   if [ "$KERNLOG" = 1 ]; then
     sleep 2
@@ -991,11 +991,6 @@ if [ "$KICUDAD" = 1 ]; then
       KAFTER="unknown (the kernel log reader died)"
     fi
   fi
-  # The preflight can retain DART error data from an observed pre-clear fault. No other abort is forgiven.
-  if [ "$PRE_OK" = no ] && [ "$KAFTER" = 0 ] && bash "$HERE/test/card/stage3-evidence.sh" preflight "$D/preflight-after.txt" "$KBEFORE"; then
-    PRE_OK=yes
-    say "preflight: only new DART error data, accounted for by the observed pre-clear fault"
-  fi
   THIRD=no; grep -q "icudad: client 3 connected" "$D/icudad.log" && THIRD=yes
   BMSEEN=$(pgrep -fl "$BMCLEAR_PAT" 2>/dev/null)
   after_record; PID_OK=$([ $? = 0 ] && echo yes || echo no)
@@ -1005,6 +1000,7 @@ if [ "$KICUDAD" = 1 ]; then
   [ "$SUP_OK" != yes ] || [ "$TIME_OK" = yes ] || fails="$fails; kill-to-verified-clear exceeded 5000 ms or could not be measured"
   [ "$READ_OK" = yes ] || fails="$fails; the independent read does not show bit 2 clear"
   [ "$PRE_OK" = yes ] || fails="$fails; preflight afterwards did not say VERDICT: OK"
+  [ "$KBEFORE" = 0 ] || [ "$KBEFORE" = not-run ] || fails="$fails; the kernel logged $KBEFORE DART fault line(s) before the kill"
   [ "$KAFTER" = 0 ] || [ "$KAFTER" = not-run ] || fails="$fails; the kernel logged $KAFTER DART fault line(s) after the clear"
   [ "$PID_OK" = yes ] || fails="$fails; the TinyGPU server's pid changed"
   [ -z "$BMSEEN" ] || fails="$fails; a tinynv-bmclear runs: $BMSEEN"
@@ -1012,20 +1008,20 @@ if [ "$KICUDAD" = 1 ]; then
   {
     echo "==== result: $STAGE ===="
     echo "  kill reached icudad:                     $([ "$KILLED" = 1 ] && echo "yes (kill exit $KRC); icudad ${DIED:-?}" || echo no)"
-    echo "  the supervisor's clear:                  started ${START_MS:-?} ms after the death; ${CLEARED:+$(printf '%s\n' "$CLEARED" | sed 's/.*exit 0: //')}"
+    echo "  the supervisor's clear:                  started ${START_MS:-?} ms after the death was observed; ${CLEARED:+$(printf '%s\n' "$CLEARED" | sed 's/.*exit 0: //')}"
     echo "  the supervisor:                          exit $SRC, verified: $SUP_OK"
     echo "  kill-to-verified-clear upper bound: ${CLEAR_MS:-unknown} ms (limit 5000 ms): $TIME_OK"
     echo "  bus master on at the clear's first read: $BM_AT_KILL (${AT_KILL:-?})"
     echo "  independent read (robench, direct):      exit $rrc, PCI_COMMAND ${AFTER:-unread}, bit 2 clear: $READ_OK"
     echo "  preflight afterwards:                    VERDICT OK: $PRE_OK"
-    echo "  kernel DART fault lines:                 before the kill's second $KBEFORE (expected), from it $KAFTER"
+    echo "  kernel DART fault lines:                 before the kill's second $KBEFORE, from it $KAFTER"
     echo "  TinyGPU server pid:                      before $PID0, unchanged: $PID_OK"
     echo "  client exit status:                      $crc (SIGKILLed by this script: $CKILLED)"
   } | block
   if [ -n "$fails" ]; then VERDICT_LINE="VERDICT: FAIL (${fails#; })"; rc=1
   elif [ "$KRC" != 0 ] || [ "$DIED" != "died of SIGKILL" ]; then VERDICT_LINE="VERDICT: INCONCLUSIVE (icudad did not die of the SIGKILL: kill exit $KRC, ${DIED:-unknown}): rerun"; rc=2
   elif [ "$BM_AT_KILL" != yes ]; then VERDICT_LINE="VERDICT: INCONCLUSIVE (bus master was OFF when the supervisor's clear read it (${AT_KILL:-?}): not tested against a mastering card): rerun"; rc=2
-  else VERDICT_LINE="VERDICT: PASS (icudad died of SIGKILL mid-decode with bus mastering on; the supervisor's one-shot clear read it back off; no DART fault after the clear)"; rc=0
+  else VERDICT_LINE="VERDICT: PASS (icudad died of SIGKILL mid-decode with bus mastering on; the supervisor's one-shot clear read it back off; no observed DART fault during the run)"; rc=0
   fi
   say "$VERDICT_LINE"
   rmdir "$LDIR" 2>/dev/null

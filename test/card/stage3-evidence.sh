@@ -26,9 +26,8 @@ case ${1:-} in
     ' "$2"
     ;;
   preflight)
-    [ $# = 3 ] || exit 2
-    case $3 in ''|*[!0-9]*) exit 2 ;; esac
-    [ "$3" -gt 0 ] && [ "$(tail -1 "$2")" = 'VERDICT: ABORT - do not touch the GPU [new DART error data]' ]
+    [ $# = 2 ] || exit 2
+    tail -1 "$2" | grep -q '^VERDICT: OK'
     ;;
   latency)
     [ $# = 3 ] || exit 2

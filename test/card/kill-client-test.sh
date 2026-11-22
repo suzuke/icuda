@@ -733,10 +733,10 @@ run_script s3k ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_FAKE_MODE=dma -- --owner-
 L=$(logdir s3k)
 check '[ $rc = 0 ] && has "$D/s3k.out" "VERDICT: PASS"' "PASS (got $rc)"
 check 'has "$D/s3k.out" "kernel DART fault lines: 0 before the kill.s second, 0 from that second in the stream, 0 in log show since 20" && [ -f "$L/kern-show-after.log" ]' "the split and the second reading ran: 0 and 0"
-check 'has "$D/s3k.out" "kernel DART fault lines:                 before the kill.s second 0 (expected), from it 0"' "the result shows both counts"
+check 'has "$D/s3k.out" "kernel DART fault lines:                 before the kill.s second 0, from it 0"' "the result shows both counts"
 check 'has "$D/s3k.out" "icuda-bmclear\[[0-9]*\]: served: PCI_COMMAND read 0x0006"' "the supervisor's clear lines after icudad's start are shown"
 
-# A fake log reader provides a timestamped earlier fault; the preflight's DART-only abort is accounted for.
+# A fault during ordinary operation cannot be attributed to a later kill.
 cat > "$D/fake-kernel-log" <<'FAKELOG'
 #!/bin/bash
 if [ "$1" = stream ]; then
@@ -749,8 +749,11 @@ chmod +x "$D/fake-kernel-log"
 start_mock s3dart
 make_preflight s3dart ok-then-abort
 run_script s3dart ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/fake-kernel-log" KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
-check '[ $rc = 0 ] && has "$D/s3dart.out" "VERDICT: PASS" && has "$D/s3dart.out" "only new DART error data, accounted for"' "an observed earlier fault explains the DART-only preflight abort (rc $rc)"
+check '[ $rc = 1 ] && has "$D/s3dart.out" "VERDICT: FAIL"' "an earlier fault and DART-only preflight abort fail the run (rc $rc)"
 check 'has "$D/s3dart.out" "kernel DART fault lines: 1 before the kill.s second, 0 from that second"' "the fake kernel fault is classified before the mark"
+start_mock s3dartclean
+run_script s3dartclean ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/fake-kernel-log" KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+check '[ $rc = 1 ] && has "$D/s3dartclean.out" "DART fault line(s) before the kill"' "an earlier fault fails even when preflight is OK (rc $rc)"
 env TMPDIR="$REALTMP" KC_KERNLOG_CMD="$D/fake-kernel-log" bash "$SCRIPT" --dry-run > "$D/s3-real-knob.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/s3-real-knob.out" "refusing: test-only override(s) KC_KERNLOG_CMD="' "a fake kernel reader is refused on the real socket"
 

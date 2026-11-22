@@ -163,8 +163,8 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ICUDA_BMCLEAR_REAL_OK=1 test/car
 **如果機器上裝了 icudad 的 LaunchAgent，先不要跑**：preflight 那一步看到 `icuda-supervise` 或 `icuda-bmclear` 在執行就會拒絕。
 
 **過程中看什麼：** icudad 死掉到清除完成之間，kernel 可能出現 DART 錯誤行；腳本保守地將 kill 同秒起的錯誤都判為失敗。
-mock 排練中，清除在 icudad 死後
-0 ms 就開始，整個清除不到 10 ms。真卡上要等伺服器先結束 icudad 的 session，才會開始服務清除，這段時間還沒量過，
+mock 排練中，supervisor 觀察到 icudad 死亡後 0 ms 開始派送清除，整個清除不到 10 ms；這不包含觀察死亡之前的延遲。
+真卡上要等伺服器先結束 icudad 的 session，才會開始服務清除，這段時間還沒量過，
 就是這次要量的數字。畫面凍結的處理方式和前面一樣。
 
 **怎麼讀結果：**
@@ -173,11 +173,10 @@ mock 排練中，清除在 icudad 死後
   從送出 SIGKILL 前到 supervisor 驗證清除並退出的單調時鐘時間上界不超過 5 秒；無法量測或超時均判 FAIL。
   此上界包含排程、腳本的 `sync` 和等待，不代表實際寫入恰好花了這麼久；
   清除第一次讀到的 PCI_COMMAND 有 bit 2（`bus master on at the clear's first read: yes`）；直接讀卡 bit 2 已清；preflight OK；
-  TinyGPU 的 pid 沒變；**送出 kill 所在的整秒起**沒有任何 DART 錯誤行。這個保守界線可能把 kill 之前同一秒的錯誤算入，
+  TinyGPU 的 pid 沒變；整段期間沒有任何 DART 錯誤行。這個保守界線可能把 kill 之前同一秒的錯誤算入，
   但不會忽略清除後的錯誤。腳本依每筆 kernel 錯誤的時間戳和該時間點分類，
-  並從同一時間點另外跑一次 `log show`（`kern-show-after.log`）；錯誤行時間戳無法解析時判 FAIL。若 preflight 只因
-  `new DART error data` 中止，而且記錄中有該時間點之前的 DART 錯誤且之後無錯誤，這個單一原因列為預期內。
-  結果區塊的 `the supervisor's clear: started N ms after the death` 和清除本身花的時間，就是這次要帶回來的數字。
+  並從同一時間點另外跑一次 `log show`（`kern-show-after.log`）；錯誤行時間戳無法解析或 preflight 中止時判 FAIL。
+  結果區塊的 `started N ms after the death was observed` 只量到觀察死亡後的派送時間；要評估整段延遲，使用 kill 到驗證清除的單調時鐘上界。
 - **INCONCLUSIVE（exit 2）：重跑。** 用戶端在 kill 前自己結束（腳本會對 supervisor 送 SIGTERM 正常收掉）、icudad 不是死於
   SIGKILL，或清除讀到的 bus master 是關的（沒有測到正在 DMA 的卡）。
 - **FAIL（exit 1）**：括號裡寫原因。如果看到 `!!!!! the supervisor's clear did NOT verify bus master off`，**立刻**跑它印出的那一行：

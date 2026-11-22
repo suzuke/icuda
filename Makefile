@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec \
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec $(B)/icuda-supervise-watchfail \
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
@@ -145,6 +145,11 @@ $(B)/icuda-bmclear: icudad/bmclear.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $
 	$(CC) $(CFLAGS) -o $@ icudad/bmclear.c $(CONN) $(COMMON)
 $(B)/icuda-supervise: icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ icudad/supervise.c $(COMMON)
+
+$(B)/supervise-watchfail.o: icudad/supervise.c $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -Dkevent=icuda_test_kevent -c $< -o $@
+$(B)/icuda-supervise-watchfail: $(B)/supervise-watchfail.o test/supervise-kevent-fail.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ $(B)/supervise-watchfail.o test/supervise-kevent-fail.c $(COMMON)
 # the clear against mock_tg (normal, bmstuck, server gone, slow, queued behind another client, ...)
 test-bmclear: all
 	bash test/bmclear-test.sh $(B)

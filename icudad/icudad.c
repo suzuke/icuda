@@ -384,6 +384,35 @@ static void on_signal(int sig) {
   if (g_ctl[1] >= 0) (void)!write(g_ctl[1], "x", 1);
   errno = e;
 }
+// If the supervisor itself dies, stop accepting work and use the ordinary drain/verified-clear path on this session.
+// Registration happens before connecting upstream, with getppid checked on both sides of it to close the spawn race.
+static void *watch_supervisor(void *arg) {
+  int kq = (int)(intptr_t)arg;
+  struct kevent ev;
+  int n;
+  do n = kevent(kq, NULL, 0, &ev, 1, NULL); while (n < 0 && errno == EINTR);
+  if (n == 1) say("supervisor exited; stopping and clearing the current session");
+  else say("supervisor watch failed (%s); stopping and clearing the current session", strerror(errno));
+  close(kq);
+  on_signal(SIGTERM);
+  return NULL;
+}
+static int start_supervisor_watch(pid_t parent) {
+  if (getppid() != parent) { say("supervisor is already gone; not connecting upstream"); return -1; }
+  int kq = kqueue();
+  if (kq < 0) return -1;
+  struct kevent ch;
+  EV_SET(&ch, (uintptr_t)parent, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+  if (fcntl(kq, F_SETFD, FD_CLOEXEC) || kevent(kq, &ch, 1, NULL, 0, NULL) || getppid() != parent) {
+    close(kq);
+    return -1;
+  }
+  pthread_t thread;
+  int rc = pthread_create(&thread, NULL, watch_supervisor, (void *)(intptr_t)kq);
+  if (rc) { close(kq); errno = rc; return -1; }
+  pthread_detach(thread);
+  return 0;
+}
 static void on_trap_sys(int sig, siginfo_t *si, void *uc) {
   (void)uc;
   if (si && si->si_pid != 0 && si->si_pid != getpid()) { on_signal(sig); return; }   // kill() from another process
@@ -1438,12 +1467,20 @@ static void usage(void) {
 
 int main(int argc, char **argv) {
   const char *lpath = getenv("ICUDAD_LISTEN"), *upath = getenv("ICUDAD_UPSTREAM");
+  pid_t supervisor = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--listen") && i + 1 < argc) lpath = argv[++i];
     else if (!strcmp(argv[i], "--upstream") && i + 1 < argc) upath = argv[++i];
     else if (!strcmp(argv[i], "--readonly")) g_readonly = 1;
     else if (!strcmp(argv[i], "--card")) g_card = 1;
     else if (!strcmp(argv[i], "--confirm-start")) g_confirm_start = 1;
+    else if (!strcmp(argv[i], "--supervisor-pid") && i + 1 < argc) {
+      char *end;
+      errno = 0;
+      long n = strtol(argv[++i], &end, 10);
+      if (errno || *end || n <= 1 || n > INT_MAX) usage();
+      supervisor = (pid_t)n;
+    }
     else usage();
   }
   if (!lpath || !*lpath || !upath || !*upath) usage();
@@ -1492,11 +1529,16 @@ int main(int argc, char **argv) {
   sa.sa_flags = SA_SIGINFO;
   sigaction(SIGTRAP, &sa, NULL);
   sigaction(SIGSYS, &sa, NULL);
+  if (supervisor && start_supervisor_watch(supervisor)) {
+    say("cannot watch supervisor %d: refusing to connect upstream", (int)supervisor);
+    return 1;
+  }
   if (g_real_ok && g_readonly) say("readonly: upstream %s is the real server's socket; allowed by --readonly and " TG_REAL_READONLY_ENV "=1", upath);
   if (g_real_ok && g_card)
     say("card: upstream %s is the real server's socket; allowed by --card and " TG_REAL_CARD_ENV "=1: the full protocol is "
         "forwarded (bus mastering, DMA), and every client's end is drained, cleared and read back", upath);
   if ((g_kq = kqueue()) < 0 || fcntl(g_kq, F_SETFD, FD_CLOEXEC) || kq_watch(g_wake[0], 1)) { say("kqueue: %s", strerror(errno)); return 1; }
+  if (g_term) { say("stop requested before connecting upstream"); return 1; }
   if (up_connect()) return 1;
   // nothing has been sent on the upstream yet if listening fails: a session that carried no request has nothing to clear
   if ((g_lis = tg_listen(lpath, 16)) < 0) return 1;

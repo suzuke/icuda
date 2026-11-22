@@ -15,12 +15,13 @@ must come at once.
   10 s late at best, and never if it does not start.
 - So the job is `icuda-supervise`. It is icudad's parent, already waiting on `kevent(EVFILT_PROC, NOTE_EXIT)`, and
   it spawns `icuda-bmclear` the moment icudad is gone by anything but exit 0. In the mock rehearsal the clear
-  starts 0 ms after the death, and the whole clear takes about 7 ms.
+  starts 0 ms after the watcher observes the death, and the whole clear takes about 7 ms. This dispatch figure excludes
+  any delay before observation; the stage-3 kill-to-verified-clear upper bound includes it.
 - One rule, fail-safe: clear after every exit but 0. icudad exits 0 only after its own verified clear (or in
   `--readonly`, which maps no DMA). No list of exit codes has to be kept in step.
-- **The clear first.** The supervisor runs the clear once before it starts icudad. That covers a supervisor
-  killed together with icudad (launchd's SIGKILL of the job's process group, a user's `kill -9`), which left
-  nobody to clear.
+- **The clear first.** The supervisor runs and verifies the clear before starting icudad; if it fails, no child starts.
+  Supervised icudad watches its parent and, if it dies, stops and attempts to clear its current session. If both die or
+  the orphan wedges, the next startup clear is recovery, not a guarantee of a timely clear.
 - **The stop grace.** A stop is passed on to icudad. If icudad still runs `--grace-s` (100 s) after the first
   stop (WEDGED, with the server not answering), the supervisor SIGKILLs it and runs the clear. This is icudad's
   documented operator choice (b), made automatically, because the alternative is worse: launchd's SIGKILL after
