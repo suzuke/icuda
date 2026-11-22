@@ -147,6 +147,10 @@ void icd_dev_init(icd_dev_t *d, const struct icd_dev_ops *ops, void *ctx, const 
   atomic_init(&d->claimed, 0);
 }
 
+void icd_dev_discard(icd_dev_t *d) {
+  if (d && !icd_foreign(d)) live_update(d->serial, -1);
+}
+
 void icd_set_timeout(icd_dev_t *d, uint32_t ms) {
   if (d) d->timeout_ms = ms < 1 ? 1 : ms > 600000 ? 600000 : ms;
 }
@@ -404,6 +408,6 @@ int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg) {
 void icd_close(icd_dev_t *d) {
   if (!d) return;
   if (g_td_dev == d) { g_td_fn = NULL; g_td_dev = NULL; }
-  if (!icd_foreign(d)) live_update(d->serial, -1);   // a forked child's copy was never counted there
+  icd_dev_discard(d);   // a forked child's copy was never counted there
   d->ops->close(d);
 }

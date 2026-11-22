@@ -127,7 +127,7 @@ int icd_open_null(unsigned flags, icd_dev_t **out) {
   cfg_defaults(n);
   for (int b = 0; b < 2; b++) {
     void *p = mmap(NULL, g_bar_size[b], PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (p == MAP_FAILED) { nul_close(&n->dev); return icd_fail(ICD_EFULL, "null: no memory for bar %d", b); }
+    if (p == MAP_FAILED) { icd_close(&n->dev); return icd_fail(ICD_EFULL, "null: no memory for bar %d", b); }
     n->bar[b] = p;
   }
   *out = &n->dev;

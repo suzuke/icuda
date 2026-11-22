@@ -3,6 +3,12 @@
 #include "exec_internal.h"
 
 
+static int poison_copy_command(tinynv_exec_t *ex) {
+  char reason[200];
+  snprintf(reason, sizeof reason, "%s", tinynv_last_error());
+  return exi_poison(ex, "the copy batch could not be built (%s)", reason);
+}
+
 int tinynv_exec_copy(tinynv_exec_t *ex, uint64_t dst_va, uint64_t src_va, uint64_t bytes) {
   if (exi_refuse(ex)) return -1;   // D-H5
   if (!bytes) return 0;
@@ -14,8 +20,8 @@ int tinynv_exec_copy(tinynv_exec_t *ex, uint64_t dst_va, uint64_t src_va, uint64
   // of compute to its completion stamp, against <=245 us for the same 993 KB transfer issued cold in d2h_bench. If
   // start-tail is most of the difference the copy engine is late to begin; if end-start is, the transfer itself runs
   // slower here than on the bench, which would point at where the staging buffer lives rather than at scheduling.
-  if (ex->profile && tinynv_cmd_copy_timestamp(&c, ex->sem.va + SEM_TS_CSTART, ex->reserved + 1)) return -1;
-  if (tinynv_cmd_copy(&c, dst_va, src_va, bytes)) return -1;
+  if (ex->profile && tinynv_cmd_copy_timestamp(&c, ex->sem.va + SEM_TS_CSTART, ex->reserved + 1)) return poison_copy_command(ex);
+  if (tinynv_cmd_copy(&c, dst_va, src_va, bytes)) return poison_copy_command(ex);
   return exi_run(ex, &ex->g->gsp.copy_q, &c, va);
 }
 
@@ -330,6 +336,12 @@ int tinynv_exec_ce_route_init(tinynv_exec_t *ex) {
                     CE_CHECK_BYTES);
     if (!bad) bad = exi_ce_wait(ex, ex->ce_reserved, 2.0);
     if (!bad) mismatch = memcmp(src, dst, CE_CHECK_BYTES) != 0;
+  }
+  // A failed health probe during either wait means the device is lost, not an optional routing failure.
+  if (bad && tinynv_gpu_lost(ex->g) && !ex->poisoned) {
+    char reason[200];
+    snprintf(reason, sizeof reason, "%s", tinynv_last_error());
+    exi_poison(ex, "the gpu was lost during copy-channel bring-up (%s)", reason);
   }
   // A submission that failed is not a channel to fall back from: the submit path is stopped for the whole gpu (submit.c;
   // the failed batch's entry and pointer may be in the ring) and the exec is poisoned, so the boot fails here.

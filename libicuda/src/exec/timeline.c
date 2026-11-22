@@ -45,9 +45,8 @@ int exi_refuse(tinynv_exec_t *ex) {
   // the submit path latched itself broken (submit.c): whoever called it, the exec cannot hand anything over again
   if (ex->g && ex->g->submit_broken && !ex->poisoned) exi_poison(ex, "the submit path failed (%s)", ex->g->submit_why);
   if (ex->batch_open && !ex->poisoned) {
-    char why[200];
-    snprintf(why, sizeof why, "%s", tinynv_last_error());
-    exi_poison(ex, "a batch was begun and never handed over (%s)", why);
+    // This backstop knows the batch was abandoned, but not which prior error caused it.
+    exi_poison(ex, "a batch was begun and never handed over");
   }
   return ex->poisoned ? exi_poison(ex, "%s", ex->poison_why) : 0;
 }

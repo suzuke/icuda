@@ -305,10 +305,11 @@ int icd_open_tinygpu(const char *path, icd_dev_t **out) {
   if (!t) return icd_fail(ICD_EFULL, "tinygpu: out of memory");
   icd_dev_init(&t->dev, &tgb_ops, t, "tinygpu", ICD_CAP_LIVE);
   int fd = connect_guarded(path, t->dev.timeout_ms);
-  if (fd < 0) { free(t); return ICD_EINVAL; }
+  if (fd < 0) { icd_dev_discard(&t->dev); free(t); return ICD_EINVAL; }
   t->slot = icd_session_fd_add(fd);
   if (t->slot < 0) {
     close(fd);
+    icd_dev_discard(&t->dev);
     free(t);
     return icd_fail(ICD_EFULL, "tinygpu: too many sessions in this process");
   }

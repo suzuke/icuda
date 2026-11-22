@@ -548,6 +548,20 @@ void tinynv_image_free(tinynv_image_t *im) {
 // place() appends it as zeroes after the PROGBITS sections.
 int tinynv_cubin_global(const tinynv_cubin_t *c, const char *name, uint64_t *image_off, uint64_t *size) {
   if (!c->sections || !c->img || !name) return tinynv_fail("cubin: no section table, or no name to look for");
+  // A name must identify one object across all symbol tables; returning the first silently chooses an arbitrary global.
+  int objects = 0;
+  for (int i = 0; i < c->nsections; i++) {
+    const tinynv_section_t *symtab = &c->sections[i];
+    if (symtab->type != SHT_SYMTAB) continue;
+    const uint8_t *bytes = sec_bytes(c, symtab);
+    if (!bytes) return tinynv_fail("cubin: symbol table %s is not inside the %zu byte file", symtab->sname, c->len);
+    for (uint64_t off = 0; off + 24 <= symtab->size; off += 24) {
+      const uint8_t *sym = bytes + off;
+      const char *n = strtab_name(c, symtab, sym);
+      if (n && !strcmp(n, name) && (sym[4] & 0xf) == 1 && ++objects > 1)
+        return tinynv_fail("cubin: duplicate data objects named '%s'", name);
+    }
+  }
   for (int i = 0; i < c->nsections; i++) {
     const tinynv_section_t *symtab = &c->sections[i];
     if (symtab->type != SHT_SYMTAB) continue;

@@ -731,8 +731,29 @@ static void refused_load_leak(void) {
   end();
 }
 
+static void duplicate_globals(void) {
+  begin("duplicate_globals");
+  memset(file, 0, sizeof file);
+  memcpy(file + 0x200, "\0duplicate\0", 11);
+  uint8_t *a = file + 0x300 + 24, *b = a + 24;
+  a[0] = b[0] = 1; a[4] = b[4] = 1; a[6] = b[6] = 1; a[16] = b[16] = 4;
+  tinynv_section_t sections[] = {
+    {.sname = "", .type = 0},
+    {.sname = ".nv.global.init", .type = PROGBITS, .off = 0x100, .size = 64},
+    {.sname = ".strtab", .type = STRTAB, .off = 0x200, .size = 11},
+    {.sname = ".symtab", .type = SYMTAB, .off = 0x300, .size = 48, .link = 2},
+  };
+  tinynv_cubin_t c = {.img = file, .len = sizeof file, .nsections = 4, .sections = sections};
+  uint64_t off = 0, size = 0;
+  CHECK(tinynv_cubin_global(&c, "duplicate", &off, &size) == 0 && size == 4, "one object is found");
+  sections[3].size = 72;
+  CHECK(tinynv_cubin_global(&c, "duplicate", &off, &size) != 0 && strstr(tinynv_last_error(), "duplicate"),
+        "duplicate object names are refused: %s", tinynv_last_error());
+  end();
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
-  {"control", control}, {"place_wrap", place_wrap}, {"grow_hang", grow_hang}, {"reloc_wrap", reloc_wrap},
+  {"control", control}, {"duplicate_globals", duplicate_globals}, {"place_wrap", place_wrap}, {"grow_hang", grow_hang}, {"reloc_wrap", reloc_wrap},
   {"section_outside_file", section_outside_file}, {"rela_outside_file", rela_outside_file},
   {"symtab_outside_file", symtab_outside_file}, {"reloc_past_image", reloc_past_image},
   {"strtab_outside_file", strtab_outside_file}, {"global_wrap", global_wrap}, {"bad_align", bad_align},

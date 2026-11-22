@@ -170,6 +170,13 @@ int main(void) {
     CHECK(ex->batch_open == 0, "nospace: %d batch(es) counted open", ex->batch_open);
     after_poison(ex, "nospace", "region holds");
   }
+  { // An abandoned batch does not establish which earlier thread-local error caused it.
+    tinynv_exec_t *ex = fresh();
+    tinynv_fail("unrelated stale sentinel");
+    ex->batch_open = 1;
+    CHECK(tinynv_exec_idle(ex) == -1 && ex->poisoned, "abandoned: the exec must be poisoned");
+    CHECK(!strstr(ex->poison_why, "unrelated stale sentinel"), "abandoned: unrelated error was quoted as its cause: %s", ex->poison_why);
+  }
   { // the control: nothing failed, nothing is poisoned
     tinynv_exec_t *ex = fresh();
     launch(ex, 0xA000);

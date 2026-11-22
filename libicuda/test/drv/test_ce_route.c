@@ -609,6 +609,18 @@ int main(void) {
     ce_submit_fail = 0;
     gpu->submit_broken = 0;
   }
+  { // A lost device during the bind wait must poison the exec, not fall back as if routing were optional.
+    tinynv_exec_t *ex = fresh(0);
+    gpu->gsp.ce_ready = 1;
+    gpu->lost.dev = ex->sem.dma.view.dev;
+    atomic_store(&gpu->lost.kind, ICD_LOST_CARD);
+    ce_hold = 2;
+    setenv("TINYNV_CE_ROUTE", "1", 1);
+    int rc = tinynv_exec_ce_route_init(ex);
+    CHECK(rc == -1 && ex->poisoned && !ex->ce_route, "lost in CE bring-up: rc %d, poison %d, route %d", rc, ex->poisoned, ex->ce_route);
+    atomic_store(&gpu->lost.kind, 0);
+    gpu->lost.dev = NULL;
+  }
   unsetenv("TINYNV_CE_ROUTE");
   printf(fails ? "%d of %d checks failed\n" : "ce route: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;

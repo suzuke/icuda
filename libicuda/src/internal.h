@@ -19,6 +19,8 @@ int icd_latch(icd_dev_t *d, int st, const char *fmt, ...) __attribute__((format(
 void icd_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // Fill the common head of a device (gen, owner, timeout from ICUDA_TIMEOUT_MS) and register the fork handlers once.
 void icd_dev_init(icd_dev_t *d, const struct icd_dev_ops *ops, void *ctx, const char *name, unsigned caps);
+// Undo a successful icd_dev_init when a backend open fails before it can use icd_close.
+void icd_dev_discard(icd_dev_t *d);
 // 1 in a forked child of the opener (or with the pid changed some other way): nothing of the session may be touched
 int icd_foreign(icd_dev_t *d);
 // The session descriptors a forked child must not keep (closed in the child by the atfork handler). Returns a slot
