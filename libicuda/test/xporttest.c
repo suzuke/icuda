@@ -41,6 +41,15 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef XPORT_OLD
+// Linked only into xporttest's null backend. All mappings pass through unless a case arms one BAR failure.
+static int g_fail_null_map;
+void *icd_test_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+  if (g_fail_null_map && --g_fail_null_map == 0) { errno = ENOMEM; return MAP_FAILED; }
+  return mmap(addr, len, prot, flags, fd, off);
+}
+#endif
+
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 
@@ -1078,6 +1087,20 @@ static void c_open_failed_count(void) {
   CHECK(icd_sole_session() == alive->serial, "a failed connect must not count as another live session");
   icd_close(alive);
 }
+static void null_map_failed_count(int bar) {
+  icd_dev_t *alive = NULL, *failed = NULL;
+  CHECK(icd_open_null(0, &alive) == ICD_OK, "control session opened");
+  if (!alive) return;
+  g_fail_null_map = bar + 1;
+  int rc = icd_open_null(0, &failed);
+  g_fail_null_map = 0;
+  CHECK(rc == ICD_EFULL && !failed, "BAR %d mapping failure refuses open", bar);
+  CHECK(icd_sole_session() == alive->serial, "BAR %d failure leaves the original session sole", bar);
+  if (failed) icd_close(failed);
+  icd_close(alive);
+}
+static void c_null_map0_failed_count(void) { null_map_failed_count(0); }
+static void c_null_map1_failed_count(void) { null_map_failed_count(1); }
 static void c_open_full_count(void) {
   icd_dev_t *alive = NULL, *failed = NULL;
   if (start_mock(NULL)) { CHECK(0, "mock opened"); return; }
@@ -1390,6 +1413,8 @@ static const tcase_t CASES[] = {
   {"host_handler", N(c_host_handler), NEWONLY, "gap 16: macuda's handler is in tinynv.c", 0},
   {"open_guard", N(c_open_guard), NEWONLY, "the guard, TINYNV_SOCKET, fd >= 3, exe_path.h", 0},
   {"open_failed_count", N(c_open_failed_count), NEWONLY, "a failed connect does not leak a live session", 0},
+  {"null_map0_failed_count", N(c_null_map0_failed_count), NEWONLY, "failed BAR0 map releases the live session", 0},
+  {"null_map1_failed_count", N(c_null_map1_failed_count), NEWONLY, "failed BAR1 map releases the live session", 0},
   {"open_full_count", N(c_open_full_count), NEWONLY, "a full session registry does not leak a live session", 0},
   {"null_mapped", N(c_null_mapped), NEWONLY, "the mapped path", 0},
   {"null_rpc", N(c_null_rpc), NEWONLY, "the same through ops", 0},

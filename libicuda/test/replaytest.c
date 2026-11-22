@@ -598,6 +598,49 @@ static void c_record_publish(void) {
   }
 }
 
+// Both processes start before either finishes: the loser must neither truncate nor publish the winner's parts.
+static void c_record_competing_writer(void) {
+  char prefix[400], trace[450], blob[450];
+  snprintf(prefix, sizeof(prefix), "%s/competing", g_dir);
+  snprintf(trace, sizeof(trace), "%s.trace", prefix);
+  snprintf(blob, sizeof(blob), "%s.blob", prefix);
+  int ready[2];
+  CHECK(pipe(ready) == 0, "create writer synchronization pipe");
+  if (fails) return;
+  pid_t child = fork();
+  CHECK(child >= 0, "start competing writer");
+  if (child < 0) { close(ready[0]); close(ready[1]); return; }
+  if (!child) {
+    close(ready[1]);
+    char byte;
+    if (read(ready[0], &byte, 1) != 1) _exit(2);
+    close(ready[0]);
+    icd_dev_t *other = NULL;
+    if (icd_open_null(0, &other) != ICD_OK) _exit(3);
+    int rc = icd_record_start(other, prefix, "competing writer");
+    icd_close(other);
+    _exit(rc == ICD_OK ? 1 : 0);
+  }
+  close(ready[0]);
+  icd_dev_t *dev = NULL;
+  int opened = icd_open_null(0, &dev) == ICD_OK;
+  CHECK(opened, "open first writer's null device");
+  int started = opened && icd_record_start(dev, prefix, "first writer") == ICD_OK;
+  CHECK(started, "first writer creates its parts");
+  uint32_t id = 0;
+  if (started) CHECK(icd_cfg_rd(dev, 0, 4, &id) == ICD_OK, "first writer records a config read");
+  CHECK(write(ready[1], "x", 1) == 1, "release competing writer");
+  close(ready[1]);
+  int status = 0;
+  CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+        "competing writer is refused while the first owns its parts");
+  if (started) CHECK(icd_record_finish() == ICD_OK, "first writer can still publish");
+  if (dev) icd_close(dev);
+  CHECK(access(trace, F_OK) == 0 && access(blob, F_OK) == 0, "first writer publishes both files");
+  CHECK(icd_replay_selftest(prefix, NULL) == 0, "published recording remains valid");
+  unlink(trace); unlink(blob);
+}
+
 #endif
 #endif
 
@@ -645,6 +688,7 @@ static const tcase_t CASES[] = {
   {"timed_overlap", NT(c_timed_overlap), NEWONLY, "overlapping writes and mismatched read widths"},
   {"self_skip_policy", NT(c_self_skip_policy), NEWONLY, "self-recorded replay skips require bounded evidence"},
   {"record_publish", NT(c_record_publish), NEWONLY, "recording publication refuses collisions"},
+  {"record_competing_writer", NT(c_record_competing_writer), NEWONLY, "simultaneous writers cannot clobber parts"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

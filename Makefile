@@ -179,8 +179,11 @@ $(B)/bootrec: test/card/bootrec.c $(B)/libicuda.a | $(B)
 $(B)/conntest: test/conntest.c common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/conntest.c common/tgc.c $(CONN) $(COMMON) -lpthread
 
-$(B)/xporttest: libicuda/test/xporttest.c $(ICD) $(ICD_H) common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
-	$(CC) $(CFLAGS) -o $@ libicuda/test/xporttest.c $(ICD) common/tgc.c $(CONN) $(COMMON) -lpthread
+# Only the test binary's null backend redirects mmap, so it can deterministically fail either BAR mapping.
+$(B)/xport-null.o: libicuda/src/pci_null.c $(ICD_H) | $(B)
+	$(CC) $(CFLAGS) -Dmmap=icd_test_mmap -c $< -o $@
+$(B)/xporttest: libicuda/test/xporttest.c $(ICD) $(ICD_H) $(B)/xport-null.o common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ libicuda/test/xporttest.c $(filter-out libicuda/src/pci_null.c,$(ICD)) $(B)/xport-null.o common/tgc.c $(CONN) $(COMMON) -lpthread
 
 $(B)/replaytest: libicuda/test/replaytest.c libicuda/test/self-replay-check.h $(ICD) $(ICD_H) common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ libicuda/test/replaytest.c $(ICD) common/tgc.c $(CONN) $(COMMON) -lpthread
