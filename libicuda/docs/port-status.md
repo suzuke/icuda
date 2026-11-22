@@ -184,6 +184,8 @@ The port is merged with these left to modules C and D (they do not weaken the tr
   modules A/B).
 - `tinynv_device_cc` (tinynv.c:463) makes 2 BAR0 reads with the fp8 knob set (no device state change).
 
+**2026-11-22 follow-up:** the CE lost-wait, failed-open sole-session count, stale abandoned-batch cause, and duplicate global-object name issues below are fixed and have offline regression coverage. The torn PTE item remains deferred as noted below.
+
 ### Module D, open after the third verification (2026-11-20; all six items confirmed)
 - Low, copy.c:321/331: a gpu lost during the CE bring-up self-check wait falls back to the graphics queue and the exec open returns 0 on a lost gpu (contradicts the comment at copy.c:284). Safe today because raw_stage refuses on a lost gpu (submit.c:325); make the wait's health check poison.
 - Low, err.c sole-session count: open paths that fail after icd_dev_init without icd_close (pci_tinygpu.c:308 and :313, pci_null.c:130) leave the count raised, so later lone sessions lose their cause for the life of the process (never a wrong cause). Call icd_close, or undo the count, on those paths.
@@ -234,6 +236,7 @@ fuzz_pt's low throughput, worked around in the harness, not fixed in tlsf.c).
 
 ### Module C, open after the third verification (2026-11-20; items 1, 2, 4-7 confirmed, 3 confirmed for whole all-ones words)
 - Low-medium, fail-closed but misreported (R1): icd_mapped_rd (icuda_pci.h:232-236) reads an 8-byte entry as two 32-bit loads, so a card lost between them gives low=real, high=0xffffffff; entry_read (pt.c:66) latches only on a whole all-ones word, and level_down refuses at the M3 check (pt.c:240) with "corrupted or foreign entry" while the session stays OK (220 of 1,944 torn cases). Latch LOST when either half reads all ones, or re-read the word. Separately, a one-time corruption of a single read (no lost card) can make an unmap clear a root entry and return success.
+- Torn 8-byte PTE read: deferred: no offline reproduction (3 synthetic shapes passed unfixed).
 - Low (R2, pre-existing): tinynv_cubin_global takes the first of two OBJECT symbols with the same name (image.c:557-583); refuse duplicates. None of the 245 real ELFs has one.
 - R_CUDA 0x38/0x39 (ABS32_LO/HI) widths rest on memory of NVIDIA's numbering; REL refuses them and no real cubin uses them (all 34,042 relocations are type 2).
 - Image bytes differ from macuda's for 531 of 608 real images: REL implicit addends, all in .rel.debug_frame (constant-bank REL addends are all zero), so kernel code and banks are unchanged.
