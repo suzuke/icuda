@@ -279,7 +279,11 @@ test-readonly: all
 # test/card/kill-client.sh (the card fault test, roadmap 1a step 3) end to end on mocks: mock_tg at a fake
 # ${TMPDIR}tinygpu.sock, card_fakeclient in place of macuda's client, stubs for macuda's preflight and the process
 # checks. Nothing here touches the real server's socket, TinyGPU.app or a macuda GPU tool.
+test-own-isolation: $(B)/icudad $(B)/mock_tg $(B)/owntest
+	bash test/own-isolation.sh $(B)
+
 test-card-mock: all
+	bash test/card/stage3-evidence-test.sh
 	bash test/card/kill-client-test.sh $(B)
 
 # the recorder's round trip (docs/boot-trace.zh-TW.md): mock_tg through icudad, recorded, replayed (part of `make test`)

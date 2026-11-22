@@ -169,7 +169,7 @@ REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
-for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_KERNLOG; do
+for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_KERNLOG KC_KERNLOG_CMD; do
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
@@ -334,6 +334,11 @@ build_cmds() {
   KERNLOG_CMD=(/usr/bin/log stream --style syslog --predicate "$KPRED")
   KSHOW_CMD=(/usr/bin/log show --style syslog --start "${KSTART:-<run start>}" --predicate "$KPRED")
   KSHOW3_CMD=(/usr/bin/log show --style syslog --start "${KMARK:-<the clear + 1 s>}" --predicate "$KPRED")
+  if [ -n "${KC_KERNLOG_CMD:-}" ]; then
+    KERNLOG_CMD=("$KC_KERNLOG_CMD" stream)
+    KSHOW_CMD=("$KC_KERNLOG_CMD" show "${KSTART:-}")
+    KSHOW3_CMD=("$KC_KERNLOG_CMD" show-after "${KMARK:-}")
+  fi
 }
 build_cmds
 # Counted on the KERNEL's lines only: `log` logs its own invocation, predicate and all, which matches both the
@@ -445,7 +450,7 @@ STAGE 3 (--kill-icudad) differs:
   4 the stage 2 gates, plus the supervisor alive and icudad its child; then kill -KILL <icudad pid> (not the client)
   5 the supervisor's clear: it must exit 1 with "one-shot clear exited 0 ... bus master read back OFF"; the clear's
     first read is the bus master state after the kill; the client exits by itself or is SIGKILLed after 15 s
-$([ "$KERNLOG" = 1 ] && echo "    the kernel stream's line count is marked 1 s after the clear; then
+$([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timestamps at the clear's mark; then
   + $(q "${KSHOW3_CMD[@]}") > \$D/kern-show-after.log")
   6 no SIGTERM; the direct read, preflight, the kernel's lines as above
   7 PASS: the supervisor's verified clear, no DART fault line after the mark (lines before it are expected: reported),
@@ -928,7 +933,6 @@ if [ "$KICUDAD" = 1 ]; then
   KMARK=$(date -r $(( (TC + 1000) / 1000 )) '+%Y-%m-%d %H:%M:%S')
   build_cmds
   sleep 1
-  KCUT=0; [ "$KERNLOG" = 1 ] && KCUT=$(wc -l < "$D/kern-stream.log" | tr -d ' ')
   grep -E "icuda-supervise\[[0-9]+\]: (one-shot clear|icudad \(pid|icudad started, pid)|icuda-bmclear\[" "$D/icudad.log" | sed '1,/icudad started, pid/d' | sed 's/^/  /' | cut -c1-240 | block
   SUPLINE=$(grep -E "icuda-supervise\[[0-9]+\]: one-shot clear started \(pid [0-9]+\) [0-9]+ ms after icudad \(pid $IPID\)" "$D/icudad.log" | head -1)
   DIED=$(printf '%s\n' "$SUPLINE" | sed -n 's/.*after icudad (pid [0-9]*) \(died of [A-Z]*\).*/\1/p')
@@ -970,15 +974,21 @@ if [ "$KICUDAD" = 1 ]; then
       stop_kernlog
       "${KSHOW3_CMD[@]}" > "$D/kern-show-after.log" 2>&1
       src3=$?
-      KBEFORE=$(head -n "$KCUT" "$D/kern-stream.log" | grep -E 'kernel\[0\]' | grep -cE -- "$FAULT_RE")
-      ka=$(tail -n +"$(( KCUT + 1 ))" "$D/kern-stream.log" | grep -E 'kernel\[0\]' | grep -cE -- "$FAULT_RE")
+      KBEFORE=0; ka=0; ku=0
+      split=$(bash "$HERE/test/card/stage3-evidence.sh" split "$D/kern-stream.log" "$KMARK" "$D/kern-stream-after.log"); split_rc=$?
+      read -r KBEFORE ka ku <<< "$split"
       kv=$(faults "$D/kern-show-after.log" | wc -l | tr -d ' ')
       say "kernel DART fault lines: $KBEFORE before the mark (icudad's death to the clear + 1 s: expected), after it $ka in the stream, $kv in log show since $KMARK (exit $src3)"
-      if [ "$src3" != 0 ]; then KAFTER="unknown (log show failed)"; elif [ "$ka" -ge "$kv" ]; then KAFTER=$ka; else KAFTER=$kv; fi
-      { tail -n +"$(( KCUT + 1 ))" "$D/kern-stream.log" | grep -E 'kernel\[0\]' | grep -E -- "$FAULT_RE"; faults "$D/kern-show-after.log"; } | head -5 | sed 's/^/  kernel after the clear: /' | cut -c1-200 | block
+      if [ "$src3" != 0 ]; then KAFTER="unknown (log show failed)"; elif [ "$split_rc" != 0 ]; then KAFTER="unknown (fault timestamp missing or invalid)"; elif [ "$ka" -ge "$kv" ]; then KAFTER=$ka; else KAFTER=$kv; fi
+      { cat "$D/kern-stream-after.log"; faults "$D/kern-show-after.log"; } | head -5 | sed 's/^/  kernel after the clear: /' | cut -c1-200 | block
     else
       KAFTER="unknown (the kernel log reader died)"
     fi
+  fi
+  # The preflight can retain DART error data from an observed pre-clear fault. No other abort is forgiven.
+  if [ "$PRE_OK" = no ] && [ "$KAFTER" = 0 ] && bash "$HERE/test/card/stage3-evidence.sh" preflight "$D/preflight-after.txt" "$KBEFORE"; then
+    PRE_OK=yes
+    say "preflight: only new DART error data, accounted for by the observed pre-clear fault"
   fi
   THIRD=no; grep -q "icudad: client 3 connected" "$D/icudad.log" && THIRD=yes
   BMSEEN=$(pgrep -fl "$BMCLEAR_PAT" 2>/dev/null)

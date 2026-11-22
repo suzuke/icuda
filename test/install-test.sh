@@ -81,5 +81,13 @@ check '[ ! -e "$D/launchctl.calls" ]' "still no launchctl call"
 echo "6: the source has no launchctl invocation at all (only in the text it prints)"
 check '! grep -vE "^[[:space:]]*#" "$INST" | grep -vE "^  launchctl|launchctl bootout gui|To stop it" | grep -q "launchctl"' "launchctl appears only in printed instructions"
 
+echo "7: pre-existing socket parent permissions and sed-unsafe path"
+mkdir -p "$D/keep"
+chmod 755 "$D/keep"
+inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --listen "$D/keep/icudad.sock" --label local.icuda.keep; rc=$?
+check '[ $rc = 0 ] && [ "$(stat -f %Lp "$D/keep")" = 755 ]' "an existing socket parent keeps its mode (rc $rc)"
+inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --prefix "$D/bad\\prefix" --agents-dir "$D/bad-agents"; rc=$?
+check '[ $rc = 2 ] && [ ! -e "$D/bad-agents" ] && [ ! -e "$D/bad\\prefix" ]' "a backslash in a path is refused before writing (rc $rc)"
+
 echo "test-install: $checks checks run, $fails failed (logs in $D)"
 [ $fails = 0 ] && [ $checks -gt 0 ]

@@ -1,0 +1,28 @@
+#!/bin/bash
+# Offline stage-3 evidence checks: out-of-order log delivery and exact preflight reasons.
+set -u
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+E="$HERE/test/card/stage3-evidence.sh"
+D=$(mktemp -d /tmp/icuda-stage3-evidence.XXXXXX)
+checks=0 fails=0
+check() { checks=$((checks + 1)); if ! eval "$1"; then fails=$((fails + 1)); echo "FAIL: $2"; fi; }
+cat > "$D/stream" <<'LOG'
+2026-11-22 10:00:02.123 kernel[0]: DART exception (late delivery)
+2026-11-22 10:00:05.123 kernel[0]: InvalidPTE (after mark)
+2026-11-22 10:00:01.123 other[1]: DART exception (not kernel)
+LOG
+split=$(bash "$E" split "$D/stream" '2026-11-22 10:00:04' 2>/dev/null); rc=$?
+check '[ "$rc" = 0 ] && [ "$split" = "1 1 0" ]' "classify by event time, not delivery order ($rc: $split)"
+printf '%s\n' 'bad timestamp kernel[0]: DART exception' >> "$D/stream"
+split=$(bash "$E" split "$D/stream" '2026-11-22 10:00:04' 2>/dev/null); rc=$?
+check '[ "$rc" != 0 ] && [ "$split" = "1 1 1" ]' "unknown fault timestamps fail closed ($rc: $split)"
+printf '%s\n' 'VERDICT: ABORT - do not touch the GPU [new DART error data]' > "$D/preflight"
+bash "$E" preflight "$D/preflight" 1 >/dev/null; rc=$?
+check '[ "$rc" = 0 ]' "exact DART-only abort with a prior fault is expected"
+bash "$E" preflight "$D/preflight" 0 >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "DART-only abort without a prior fault remains a failure"
+printf '%s\n' 'VERDICT: ABORT - do not touch the GPU [new DART error data; another failure]' > "$D/preflight"
+bash "$E" preflight "$D/preflight" 1 >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "a second preflight failure is never forgiven"
+printf 'stage3-evidence-test: %s checks run, %s failed\n' "$checks" "$fails"
+[ "$checks" -gt 0 ] && [ "$fails" = 0 ]

@@ -170,8 +170,9 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ICUDA_BMCLEAR_REAL_OK=1 test/car
 
 - **PASS（exit 0）**：icudad 死於 SIGKILL；supervisor 以 1 退出，log 有 `one-shot clear exited 0 ... bus master read back OFF`；
   清除第一次讀到的 PCI_COMMAND 有 bit 2（`bus master on at the clear's first read: yes`）；直接讀卡 bit 2 已清；preflight OK；
-  TinyGPU 的 pid 沒變；**清除完成 1 秒之後**沒有任何 DART 錯誤行。腳本在清除後 1 秒記下 `kern-stream.log` 的行數，
-  並從同一時間點另外跑一次 `log show`（`kern-show-after.log`）。這個時間點之前的錯誤行只會列出數字，不算失敗。
+  TinyGPU 的 pid 沒變；**清除完成 1 秒之後**沒有任何 DART 錯誤行。腳本依每筆 kernel 錯誤的時間戳和該時間點分類，
+  並從同一時間點另外跑一次 `log show`（`kern-show-after.log`）；錯誤行時間戳無法解析時判 FAIL。若 preflight 只因
+  `new DART error data` 中止，而且記錄中有該時間點之前的 DART 錯誤且之後無錯誤，這個單一原因列為預期內。
   結果區塊的 `the supervisor's clear: started N ms after the death` 和清除本身花的時間，就是這次要帶回來的數字。
 - **INCONCLUSIVE（exit 2）：重跑。** 用戶端在 kill 前自己結束（腳本會對 supervisor 送 SIGTERM 正常收掉）、icudad 不是死於
   SIGKILL，或清除讀到的 bus master 是關的（沒有測到正在 DMA 的卡）。

@@ -22,18 +22,17 @@ The icudad changes in d530a75:
 
 On c24e929, `make -B && make test && make test-asan && make test-tsan && make test-card-mock && make test-red-own` all passed. `make analyze` failed on one dead store in supervise.c. It is fixed in the last commit: analyze is clean, and test-own-crash passes (42 checks).
 
-## Incomplete (known issues, from review)
+## Offline follow-up after rebasing onto main
 
-1. **Stage 3 verdict vs preflight.** macuda's preflight ABORTs on DART error data that has latched ("new DART error data"). Stage 3 expects faults before the clear, so on the card it would always FAIL on "preflight afterwards". Fix: when that reason is the only one and fault lines were seen before the mark, report it instead of gating on it. Then add a rehearsal case with an `ok-then-abort` preflight and a fake kernel stream (a test-only knob such as `KC_KERNLOG_CMD`).
-2. **Stage 3 splits kern-stream.log by line count**, taken 1 s after the clear. `log stream` delivers lines late, so a fault from before the clear can be counted as "after". Fix: split on each line's own timestamp, compared with `KMARK`.
-3. **install.sh permissions and paths.** It runs `chmod 700` on the listen socket's parent even when that directory already existed. Fix: only chmod a directory it created. It should also reject `\` in paths (sed). Add a test for both.
-4. **owntest isolation across worktrees** (the coordinator's report: 28 of 160 checks failed with "the mock started" while another worktree ran owntest). Not investigated beyond reading the code. Paths are per run (/tmp/icuda-p0.XXXXXX), and the shm names and sockets are per pid; no shared name was found. The 5 s `tgc_wait_path` under heavy parallel load (test-asan) is a suspect. Next step: run two `build/owntest build` at the same time, with no other load, and read which case fails first. Then add that concurrency check.
-5. **Minor.** kill-client.sh's `WORST_S` does not count the confirm after a recycle; the 120 s default still covers it. The recycle defer cap is 64. The real client maps 14 buffers (card logs), so a deferred session leaves enough room.
+- Stage 3 classifies kernel faults by their event timestamps, fails closed on unparseable fault timestamps, and accepts a preflight abort only when its sole reason is `new DART error data` and a pre-mark fault was observed. Offline synthetic evidence and a mock rehearsal cover the rules.
+- The installer leaves an existing socket directory's permissions unchanged and refuses backslashes in paths; `test-install` checks both. The plist retains `ProcessType Interactive`.
+- The reported cross-worktree owntest collision did not reproduce: concurrent ownership and trace worktrees passed 345 and 299 checks. `make test-own-isolation` repeats two independent runs; no root cause is claimed.
+- `WORST_S` still omits the confirm after a recycle; the default 120 s covers it. Gate and card evidence must be reported separately.
 
 ## Next steps
 
-1. Items 1-3 above, then the whole chain again.
-2. Item 4: reproduce, fix, and add a two-owntests-at-once check.
+1. Run the clean-tree gate and the offline mock rehearsals.
+2. The earlier isolation failure remains unexplained; retain the two-run check and investigate if it recurs.
 3. On the card, with the owner present: re-run stages 1 and 2 on this branch first. The recycle path changed (pre-connect and confirm), and both stages passed only on the old one.
 4. Stage 3 (`--kill-icudad`) only by the owner's decision, after items 1-2. It triggers the dext bug on purpose.
 5. Before any install, the owner decides on the two opt-ins baked into the plist (`ICUDAD_REAL_CARD_OK=1`, `ICUDA_BMCLEAR_REAL_OK=1`) and on the automatic SIGKILL-then-clear at the end of the 100 s grace. Do not install a LaunchAgent before then. Its preflight pattern makes card tests refuse while it runs.

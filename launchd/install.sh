@@ -40,7 +40,7 @@ case $LISTEN in /*) ;; *) die "--listen must be an absolute path (got '$LISTEN')
 case $LOG in /*) ;; *) die "--log must be an absolute path (got '$LOG')" ;; esac
 case $LABEL in *[!A-Za-z0-9._-]*|'') die "--label: letters, digits, '.', '_' and '-' only (got '$LABEL')" ;; esac
 for v in "$PREFIX" "$AGENTS" "$LISTEN" "$LOG"; do
-  case $v in *'&'*|*'<'*|*'>'*|*'@'*|*'|'*) die "refusing a path with &, <, >, @ or | in it: '$v'" ;; esac
+  case $v in *'&'*|*'<'*|*'>'*|*'@'*|*'|'*|*\\*) die "refusing a path with &, <, >, @, | or backslash in it: '$v'" ;; esac
 done
 [ "${#LISTEN}" -le 103 ] || die "--listen is ${#LISTEN} bytes; a unix socket address holds 103"
 REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
@@ -50,8 +50,15 @@ PLIST=$AGENTS/$LABEL.plist
 [ ! -e "$PLIST" ] || die "$PLIST exists already (it may be loaded): launchctl bootout gui/$(id -u)/$LABEL, remove it, then run this again"
 DEST=$PREFIX/libexec/icuda
 
-mkdir -p "$DEST" "$AGENTS" "$(dirname "$LISTEN")" "$(dirname "$LOG")" || die "cannot create the directories"
-chmod 700 "$(dirname "$LISTEN")" 2>/dev/null
+# Only a directory we create for the socket may have its mode changed. mkdir without -p tells us who created it.
+LISTEN_DIR=$(dirname "$LISTEN")
+mkdir -p "$(dirname "$LISTEN_DIR")" || die "cannot create the socket parent"
+if mkdir "$LISTEN_DIR" 2>/dev/null; then
+  chmod 700 "$LISTEN_DIR" || die "cannot protect $LISTEN_DIR"
+elif [ ! -d "$LISTEN_DIR" ]; then
+  die "cannot create $LISTEN_DIR"
+fi
+mkdir -p "$DEST" "$AGENTS" "$(dirname "$LOG")" || die "cannot create the directories"
 for x in icudad icuda-supervise icuda-bmclear; do install -m 0755 "$BUILD/$x" "$DEST/$x" || die "cannot copy $x to $DEST"; done
 TMP=$(mktemp "$AGENTS/.$LABEL.XXXXXX") || die "mktemp in $AGENTS"
 sed -e "s|@LABEL@|$LABEL|g" -e "s|@SUPERVISE@|$DEST/icuda-supervise|g" -e "s|@BMCLEAR@|$DEST/icuda-bmclear|g" \
