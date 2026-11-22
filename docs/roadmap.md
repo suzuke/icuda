@@ -61,3 +61,5 @@ Phase 1, ownership, first part (branch feat/ownership, 2026-11-20): done on mock
   - any process served while icudad is not running (between a crash and the clear, or at a server restart);
   - a dead connection holding the slot.
 - **Card**: stage 3 (`--kill-icudad`, docs/card-fault-test.zh-TW.md) is the owner's decision. It triggers the dext bug on purpose, so DART faults are expected between icudad's death and the clear. Not run yet. Also not done: spawning and supervising the TinyGPU server itself (row 1's other half).
+
+**Card fault test stages 1 and 2 re-run on the new recycle path, 2026-11-22, owner present** (main 0b1dde8; logs ~/icuda-card-logs/icuda-stage/card-fault-20261122-220910-nokill and -220928): both PASS. Stage 2 killed the client mid-decode with bus mastering on (0x0007); icudad cleared to 0x0003 and read it back. The upstream session 2 connected before session 1 closed and was confirmed in 2.5 ms with bus master read back off. Independent read 0x0003, DART fault lines 0, TinyGPU server pid 57296 unchanged. Stage 3 stays deferred: a killed supervisor leaves the clear to the next start (ownership-status.md, next step 6).
