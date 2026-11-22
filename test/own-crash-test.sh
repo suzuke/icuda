@@ -138,6 +138,9 @@ sup first -- "$B/icudad" --listen "$D/first.i.sock"
 wait_for "$D/first.sup.log" "icudad started, pid" 5000
 C=$(line_of "$D/first.sup.log" "one-shot clear exited 0"); S=$(line_of "$D/first.sup.log" "icudad started")
 check '[ -n "$C" ] && [ -n "$S" ] && [ "$C" -lt "$S" ] && has "$D/first.mock.log" "PCI_COMMAND=0x0002 after CFG_WRITE"' "cleared (0x0006 -> 0x0002) before icudad started"
+# The supervisor's spawn log is not readiness: the child can still have default SIGTERM handling, especially under ASan.
+for _ in $(seq 1 300); do [ -S "$D/first.i.sock" ] && break; sleep 0.01; done
+check '[ -S "$D/first.i.sock" ]' "icudad is ready to handle a stop"
 kill -TERM $SPID; wait_exit $SPID 10000
 check '[ $ST = 0 ]' "and a stop then exits 0 (got $ST)"
 kill $MPID; wait $MPID 2>/dev/null
