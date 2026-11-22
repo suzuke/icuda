@@ -12,6 +12,9 @@
 #else
 #include "../include/icuda_pci.h"
 #include "../include/icuda_replay.h"
+#ifndef REPLAY_PREV
+#include "../include/icuda_record.h"
+#endif
 #endif
 #include <errno.h>
 #include <fcntl.h>
@@ -529,6 +532,53 @@ static void c_timed_overlap(void) {
   r_close();
 }
 
+
+// Publication collisions are created in our private test directory, with a null device and no socket.
+static int marker(const char *path) {
+  FILE *f = fopen(path, "w");
+  if (!f) return 0;
+  int ok = fputs("foreign marker", f) >= 0;
+  return fclose(f) == 0 && ok;
+}
+static int marker_intact(const char *path) {
+  char buf[32] = {0};
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  return n == strlen("foreign marker") && !strcmp(buf, "foreign marker");
+}
+static void c_record_publish(void) {
+  static const char *exts[] = {".trace.part", ".blob.part", ".blob", ".trace"};
+  for (int i = 0; i < 4; i++) {
+    char prefix[400], collision[450], tpart[450], bpart[450], trace[450], blob[450];
+    snprintf(prefix, sizeof(prefix), "%s/publication-%d", g_dir, i);
+    snprintf(collision, sizeof(collision), "%s%s", prefix, exts[i]);
+    snprintf(tpart, sizeof(tpart), "%s.trace.part", prefix);
+    snprintf(bpart, sizeof(bpart), "%s.blob.part", prefix);
+    snprintf(trace, sizeof(trace), "%s.trace", prefix);
+    snprintf(blob, sizeof(blob), "%s.blob", prefix);
+    icd_dev_t *dev = NULL;
+    CHECK(icd_open_null(0, &dev) == ICD_OK, "open null backend");
+    if (!dev) continue;
+    if (i < 2) {
+      CHECK(marker(collision), "create pre-existing part");
+      int rc = icd_record_start(dev, prefix, NULL);
+      CHECK(rc != ICD_OK, "existing %s is refused", exts[i]);
+      CHECK(marker_intact(collision), "existing %s is unchanged", exts[i]);
+      icd_close(dev);
+    } else {
+      CHECK(icd_record_start(dev, prefix, NULL) == ICD_OK, "start recorder");
+      CHECK(marker(collision), "create competing final file");
+      CHECK(icd_record_finish() != ICD_OK, "competing %s makes finish fail", exts[i]);
+      CHECK(marker_intact(collision), "competing %s is unchanged", exts[i]);
+      if (i == 3) CHECK(access(blob, F_OK) != 0, "our published blob is removed after trace collision");
+      icd_close(dev);
+    }
+    unlink(tpart); unlink(bpart); unlink(trace); unlink(blob);
+  }
+}
+
 #endif
 #endif
 
@@ -574,6 +624,7 @@ static const tcase_t CASES[] = {
   {"timed_steal", NT(c_timed_steal), NEWONLY, "a timed check before an ordinary one"},
   {"timed_narrow", NT(c_timed_narrow), NEWONLY, "the timed rule's bounds"},
   {"timed_overlap", NT(c_timed_overlap), NEWONLY, "overlapping writes and mismatched read widths"},
+  {"record_publish", NT(c_record_publish), NEWONLY, "recording publication refuses collisions"},
   {"fuzz", N(c_fuzz), NEWONLY, "gap 23"},
 };
 #define NCASES ((int)(sizeof(CASES) / sizeof(CASES[0])))

@@ -15,6 +15,7 @@
 #include "../include/icuda_replay.h"
 #include "internal.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -341,17 +342,26 @@ int icd_record_start(icd_dev_t *d, const char *prefix, const char *note) {
     return icd_fail(ICD_EINVAL, "record: the prefix is too long");
   if (!access(R.tfin, F_OK) || !access(R.bfin, F_OK))
     return icd_fail(ICD_EINVAL, "record: %s.trace or .blob exists already; a recording never replaces one", prefix);
-  // private: a trace holds what the card answered and every byte the driver read from host memory
-  mode_t old = umask(077);
-  R.trace = fopen(R.tpart, "w");
-  R.blob = fopen(R.bpart, "wb");
-  umask(old);
+  // Exclusive creation preserves a previous or concurrent recording, including its unfinished parts.
+  // Track ownership separately: a failed second open must not remove somebody else's blob part.
+  int tfd = open(R.tpart, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  int bfd = -1, own_trace = tfd >= 0, own_blob = 0;
+  if (tfd >= 0) {
+    bfd = open(R.bpart, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    own_blob = bfd >= 0;
+  }
+  if (tfd >= 0 && bfd >= 0) {
+    R.trace = fdopen(tfd, "w");
+    if (R.trace) tfd = -1;
+    R.blob = fdopen(bfd, "wb");
+    if (R.blob) bfd = -1;
+  }
   if (!R.trace || !R.blob) {
     int e = errno;
-    if (R.trace) fclose(R.trace);
-    if (R.blob) fclose(R.blob);
-    unlink(R.tpart);
-    unlink(R.bpart);
+    if (R.trace) fclose(R.trace); else if (tfd >= 0) close(tfd);
+    if (R.blob) fclose(R.blob); else if (bfd >= 0) close(bfd);
+    if (own_trace) unlink(R.tpart);
+    if (own_blob) unlink(R.bpart);
     memset(&R, 0, sizeof(R));
     return icd_fail(ICD_EINVAL, "record: cannot create %s.trace.part / .blob.part: %s", prefix, strerror(e));
   }
@@ -403,13 +413,26 @@ int icd_record_finish(void) {
     int bad = fclose(R.trace) != 0;
     bad |= fclose(R.blob) != 0;
     R.trace = R.blob = NULL;
-    // the blob first: a .trace under its final name always has its blob beside it
-    if (bad || rename(R.bpart, R.bfin) || rename(R.tpart, R.tfin)) {
-      R.active = 1;
-      stop("closing or renaming the trace failed: %s", strerror(errno));
-      unlink(R.bfin);
+    // Publish without replacing any destination. Keep both parts until the trace is linked: the trace is the
+    // completion marker, and the blob's part lets us identify our own published blob if the trace link fails.
+    int blob_published = 0;
+    if (!bad && link(R.bpart, R.bfin) == 0) blob_published = 1;
+    else bad = 1;
+    if (!bad && link(R.tpart, R.tfin)) bad = 1;
+    if (bad) {
+      int e = errno;
+      if (blob_published) {
+        struct stat part, final;
+        if (!lstat(R.bpart, &part) && !lstat(R.bfin, &final) && part.st_dev == final.st_dev && part.st_ino == final.st_ino)
+          unlink(R.bfin);   // only the blob this recorder published
+      }
+      stop("closing or publishing the trace failed: %s", strerror(e));
       rc = icd_fail(ICD_EINVAL, "record: %s", R.why);
     } else {
+      int b_unlink = unlink(R.bpart);
+      int t_unlink = unlink(R.tpart);
+      if (b_unlink || t_unlink)
+        icd_say("record: finished, but a .part link could not be removed");
       R.active = 0;
       R.finished = 1;
       icd_say("record: finished: %s and %s (%zu lines, %llu blob bytes)", R.tfin, R.bfin, R.nops, (unsigned long long)R.blob_off);

@@ -168,7 +168,7 @@ open session (its ops swapped, its context kept: one latch, one serial) and writ
 replay's format. DMA views are handed out unmapped while it records, so host memory the device wrote and the driver reads
 through a view (GSP-RM's queues) is recorded too; that half never crosses the socket, so icudad could not record it.
 `tinynv_init` starts it under `ICUDA_RECORD=<prefix>`. It is bounded (`ICUDA_RECORD_MAX_MB`, the replay's own bounds) and
-stops cleanly past a bound. The trace is renamed from `.part` only at the finish: close, or exit in the opener, never
+stops cleanly past a bound. The trace is published without replacement from `.part` only at the finish: close, or exit in the opener, never
 after the crash handler. A trace it wrote says `# icuda-record: live` when the session was live, and the replay then
 opens with `ICD_CAP_LIVE`, so the driver takes the branches it took on the card. In such a trace alone, a config read of
 a place and value already held may be stepped over, because the start-up wait's PCI_COMMAND check runs on wall time.

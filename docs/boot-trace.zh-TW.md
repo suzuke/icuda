@@ -31,8 +31,8 @@ macuda 留下的錄製工具（`cuda-shim/libtinynv/tools/nv_trace.py`）是在 
   超過上限、寫檔失敗，或者遇到 replay 還原不了的 DMA buffer（page 不是一段連續的），錄製就**停止**：
   刪掉 `.part` 檔，印一行原因，session 照常繼續，不錄。
 - 原子性：執行中只有 `<prefix>.trace.part` 和 `.blob.part`。程序正常結束時（atexit，註冊在 teardown 之前，
-  所以 teardown 也錄進去）先 fsync，再把 blob、trace 依序 rename 成正式名稱。crash handler、SIGKILL、斷電
-  若在兩次 rename 之間中斷，可能留下正式名稱的 blob 和 `.trace.part`；沒有正式名稱的 trace 就不會被重播。
+  所以 teardown 也錄進去）先 fsync，再以不覆蓋既有檔案的 link 依序發布 blob、trace，最後移除 `.part`。
+  若在兩次發布之間中斷，可能留下正式名稱的 blob 和 `.trace.part`；沒有正式名稱的 trace 就不會被重播。
 
 **錄什麼：只錄開機。** 用戶端是 `build/bootrec`（`test/card/bootrec.c`）：經由 libicuda 的公開 API 開機
 （`tinynv_mem_info` 觸發 `device_boot`），然後退出，teardown 照常執行（unload、清 bus master）。

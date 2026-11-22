@@ -4,10 +4,10 @@
 //
 // The recorder interposes on an OPEN session (it swaps the device's ops and keeps its context, so the session, its
 // latch, its serial and its backend are the same ones) and writes every op with its result in the format
-// pci_replay.c parses: <prefix>.trace.part and <prefix>.blob.part while it runs, renamed to <prefix>.trace and
+// pci_replay.c parses: <prefix>.trace.part and <prefix>.blob.part while it runs, published without replacement as <prefix>.trace and
 // <prefix>.blob only when the recording is finished (icd_record_finish, icd_close, or the exit of the opener). A crash,
-// a signal or a SIGKILL before finish leaves .part files; interruption between renames can also leave a final blob.
-// The final trace is renamed last, so its presence is the completion marker.
+// a signal or a SIGKILL before finish leaves .part files; interruption between publications can also leave a final blob.
+// The final trace is published last, so its presence is the completion marker.
 //
 // What it changes: timing only. DMA views are handed out unmapped (ptr NULL) so that every host-memory access the
 // driver makes through a view is a call the recorder sees, and copies the same bytes the mapping holds; a split read
@@ -26,7 +26,7 @@
 // Start recording d to <prefix>.trace / <prefix>.blob. note (may be NULL) goes into the header, e.g. the build id.
 // One recording per process. ICD_OK, or ICD_EINVAL / ICD_EFULL with icd_last_error saying why (nothing changed then).
 int icd_record_start(icd_dev_t *d, const char *prefix, const char *note);
-// Finish: flush, sync and rename. ICD_OK when a complete trace now exists under its final name; ICD_EINVAL when there
+// Finish: flush, sync and publish without replacing existing files. ICD_OK when a complete trace now exists under its final name; ICD_EINVAL when there
 // is no recording (never started, stopped at a bound, or finished already). Idempotent. Also runs from icd_close of
 // the recorded device and from atexit in the opener (never in a forked child, never after the crash handler).
 int icd_record_finish(void);
