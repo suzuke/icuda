@@ -84,8 +84,8 @@
 #     whose pid it logs). 4 the gates of stage 2 plus: the supervisor alive and icudad its child; then SIGKILL to icudad,
 #     not the client. 5 the supervisor's clear: it must exit 1 ("read bus master back off"), its clear's first read is
 #     the bus master state at the kill. The client lost its server: it exits by itself, or is SIGKILLed after 15 s (its
-#     only socket was icudad's). The kernel stream's line count is taken 1 s after the clear. 6 no SIGTERM (nothing of
-#     icudad's is left); the direct read, preflight, the kernel's lines. 7 PASS needs: the supervisor's verified clear,
+#     only socket was icudad's). Kernel fault timestamps are compared with the mark 1 s after the clear. 6 no SIGTERM
+#     (nothing of icudad's is left); the direct read, preflight, the kernel's lines. 7 PASS needs: the supervisor's verified clear,
 #     no DART fault line in the stream after the clear's mark nor in log show from it, the read, preflight, the server's
 #     pid, no tinynv-bmclear; INCONCLUSIVE when the kill did not reach icudad or bus mastering was off at the clear.
 #     Fault lines before the mark are reported, not gated on.
@@ -103,7 +103,7 @@
 # KC_LOGROOT (default $ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name), ICUDAD_*_MS (icudad's).
 # TEST-ONLY, refused when the server socket is the real one: KC_PREFLIGHT, KC_SERVER_PGREP, KC_GPU_PGREP,
 # KC_FAKE_CLIENT (run in place of llama-simple-null, KC_FAKE_MODE its argument), KC_FAKE_REPLAY (--record-boot: run in
-# place of test_dev, given the trace's prefix), KC_KERNLOG; and MACUDA or ICUDA_BUILD
+# place of test_dev, given the trace's prefix), KC_KERNLOG, KC_KERNLOG_CMD; and MACUDA or ICUDA_BUILD
 # naming anything but the default (../macuda, build/). Internal: KC_DETACHED, KC_RUN_DIR (the detached run's).
 set -u
 
