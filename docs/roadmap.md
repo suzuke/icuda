@@ -10,7 +10,10 @@ This is the current plan; the dated notes below preserve the project's history. 
 - Card fault stages 1 and 2 passed on the new recycle path. A boot-trace replay is in the offline gate; its boundary and the raw-write limitation are in [replay-scope.md](replay-scope.md).
 - Ownership phase 1 was reviewed; the four must-fix findings were fixed and merged.
 
-### Phase 1 — protection in everyday use: in progress
+### Phase 1 — protection in everyday use: done (declared by the owner 2026-11-23)
+
+Closed with what userspace can do. On the card, client death and icudad death never panicked the machine and the service recovered by itself. Accepted residue: icudad's death still costs one ignored DART event before any userspace clear (stage 3, two runs); removing it needs the dext or server fix reported upstream (tinygpu_releases#3) or D0. A stuck server, a competing session and a dead supervisor are covered on mocks only. Userspace protection layers are frozen: no new layer unless a card-observed failure needs one.
+
 
 - Fast-clear and its mock rehearsal are merged ([fast-clear.md](fast-clear.md)); its three must-fix and one should-fix review findings are fixed and merged. The null-open failure and concurrent recorder publication tests from the earlier review are merged.
 - The owner validated the plist opt-ins and the 100-second stop grace on the card on 2026-11-23: boot, model, client kill and service stop passed (details below). Supervisor-owned server mode and the cold helper were then validated on the card the same afternoon, and stage 3 (icudad SIGKILLed mid-decode) was run twice: no panic either time; the second run passed a reading rule written for it, but the repo rule in test/card/kill-client.sh would still fail it (details below).
@@ -23,7 +26,7 @@ This is the current plan; the dated notes below preserve the project's history. 
 - Owner decisions: whether to rewrite author-email history, and when to go public. Confirm distribution rights for compiled fixtures and dependencies before release.
 - Write a from-zero install guide and walk it on a clean account; fetch firmware and NVIDIA headers by script only (firmware: `toolchain/fetch-firmware.sh`, fdbf98e; headers: not yet).
 - Publish a support matrix for GA106 and the tested Macs and macOS versions.
-- Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test.
+- Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. The soak started 2026-11-23 (90 min, owner present, rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh); result pending.
 
 ### Phase 3 — broaden
 
