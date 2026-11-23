@@ -3,46 +3,12 @@
 R=$(cd "$(dirname "$0")/.." && pwd)
 STATE_DIR=${ICUDA_STATE_DIR:-$HOME/Library/Application Support/icuda}
 DART_STALE=${DART_STALE:-$STATE_DIR/dart-stale}
-DEXT_SEEN=${DEXT_SEEN:-$STATE_DIR/dext-seen}
+DEXT_SEEN=${DEXT_SEEN:-$(dirname "$DART_STALE")/dext-seen}
 # Checks OS-reported state without opening the GPU. Records the first dext instance in dext-seen.
 # An ABORT names every rule that tripped on the verdict line, so a check that aborts and later clears on its own leaves
 # a reason behind rather than only a verdict (B, 2026-09-14: one that did not cost a minute; the next could cost a session).
 abort=0; why=""
 fail() { abort=1; why="${why:+$why; }$1"; }
-echo "== $(date '+%F %T')  preflight =="
-# THE CARD IS DETECTED, NOT NAMED. This gate hardcoded the AORUS enclosure and the 5090's 0x2b85, so on 2026-09-17 it
-# returned ABORT three times running with a healthy 3060 (GA106, 0x2504, Razer Core X V2) sitting on the bus with its
-# link up: the gate was not refusing the card, it could not SEE it, and said "do not touch the GPU" about a card it had
-# never looked at. A gate that cannot see the hardware is worse than no gate, because it is believed. What the rules
-# actually need is that SOME NVIDIA display function is on the bus with its link up - not which one. EGPU_GPU_DEVID pins
-# an expected id when that is wanted; unset, whatever NVIDIA card is plugged in is the card.
-pci=$(system_profiler SPPCIDataType 2>/dev/null)
-# Structured IOKit properties also work on macOS 15, whose profiler omits Link Status.
-ioreg_pci=$(ioreg -a -r -c IOPCIDevice)
-gpu=$(printf '%s' "$ioreg_pci" | python3 "$R/tools/pci-preflight.py")
-# NOT `set -- $gpu`: that overwrites the positional parameters, and $1 is how --selftest is recognised twenty lines
-# below. Doing it that way quietly turned the selftest into an ordinary run that printed a verdict and exited 0 - a
-# self-test that cannot fail, introduced by the very edit that added this detection (2026-09-17).
-DEVID=$(echo "$gpu" | cut -d' ' -f1); LWIDTH=$(echo "$gpu" | cut -d' ' -f2)
-LSPEED=$(echo "$gpu" | cut -d' ' -f3-4); LSTATE=$(echo "$gpu" | cut -d' ' -f5)
-[ -n "$LWIDTH" ] || LWIDTH=?; [ -n "$LSTATE" ] || LSTATE=down
-echo "-- Thunderbolt --"
-system_profiler SPThunderboltDataType 2>/dev/null | awk '/Vendor Name: (Apple|$)/{next} /Device Name|Vendor Name/{print "   "$0}' | grep -v "MacBook\|iMac\|Mac " | head -4
-echo "-- PCI --"
-if [ -z "$DEVID" ]; then echo "   no NVIDIA display function on the PCI bus"; fail "no NVIDIA GPU on the bus"
-else
-  echo "   NVIDIA $DEVID, link $LSTATE, $LWIDTH at $LSPEED"
-  [ "$LSTATE" = up ] || { echo "   $DEVID link NOT up"; fail "PCI link not up"; }
-  [ -z "${EGPU_GPU_DEVID:-}" ] || [ "$EGPU_GPU_DEVID" = "$DEVID" ] || \
-    { echo "   expected EGPU_GPU_DEVID=$EGPU_GPU_DEVID but found $DEVID"; fail "unexpected GPU $DEVID"; }
-fi
-echo "-- IOKit nub --"
-# ioreg spells the device id little-endian, so 0x2504 is <04250000> and 0x2b85 was <852b0000>: built from whichever
-# card was detected above rather than written out for one of them.
-nub=$(printf '%s' "$ioreg_pci" | python3 "$R/tools/pci-preflight.py" --nub)
-# the dart flag is thousands of hex digits and is reported below instead; dumping it here buries every other line
-echo "$nub" | grep -E 'IOPCIResourced|IODEXTMatchCount' | sed 's/^ *[| ]*/   /'
-echo "$nub" | grep -q '"IOPCIResourced" = Yes' || { echo "   IOPCIResourced missing"; fail "IOPCIResourced missing"; }
 # The flag is latched until the device is re-enumerated, so an FLR leaves a reset, usable card still carrying it. A
 # check that then aborts forever says the same thing whatever the truth is. tools/dart-stale.sh snapshots the exact bytes
 # with a reason; a byte-identical flag is the one already accounted for, and anything else aborts as before.
@@ -71,6 +37,38 @@ if [ "${1:-}" = --selftest ]; then
   chb 0 1763500000 unknown; chb 1763400000 1763500000 rebooted; chb 1763500000 1763500000 same-boot
   [ $ok = 1 ] && { echo "preflight --selftest: dart_verdict OK on all 8 combinations (absent+snapshot REFUSES); dext_verdict OK on 4 (a newer instance REFUSES); boot_verdict OK on 3 (wording only)"; exit 0; } || exit 1
 fi
+echo "== $(date '+%F %T')  preflight =="
+# THE CARD IS DETECTED, NOT NAMED. This gate hardcoded the AORUS enclosure and the 5090's 0x2b85, so on 2026-09-17 it
+# returned ABORT three times running with a healthy 3060 (GA106, 0x2504, Razer Core X V2) sitting on the bus with its
+# link up: the gate was not refusing the card, it could not SEE it, and said "do not touch the GPU" about a card it had
+# never looked at. A gate that cannot see the hardware is worse than no gate, because it is believed. What the rules
+# actually need is that SOME NVIDIA display function is on the bus with its link up - not which one. EGPU_GPU_DEVID pins
+# an expected id when that is wanted; unset, whatever NVIDIA card is plugged in is the card.
+pci=$(system_profiler SPPCIDataType 2>/dev/null)
+# Structured IOKit properties also work on macOS 15, whose profiler omits Link Status.
+ioreg_pci=$(ioreg -a -r -c IOPCIDevice)
+gpu=$(printf '%s' "$ioreg_pci" | python3 "$R/tools/pci-preflight.py")
+# --selftest exits before detection, so it never reads OS state or writes a record.
+DEVID=$(echo "$gpu" | cut -d' ' -f1); LWIDTH=$(echo "$gpu" | cut -d' ' -f2)
+LSPEED=$(echo "$gpu" | cut -d' ' -f3-4); LSTATE=$(echo "$gpu" | cut -d' ' -f5)
+[ -n "$LWIDTH" ] || LWIDTH=?; [ -n "$LSTATE" ] || LSTATE=down
+echo "-- Thunderbolt --"
+system_profiler SPThunderboltDataType 2>/dev/null | awk '/Vendor Name: (Apple|$)/{next} /Device Name|Vendor Name/{print "   "$0}' | grep -v "MacBook\|iMac\|Mac " | head -4
+echo "-- PCI --"
+if [ -z "$DEVID" ]; then echo "   no NVIDIA display function on the PCI bus"; fail "no NVIDIA GPU on the bus"
+else
+  echo "   NVIDIA $DEVID, link $LSTATE, $LWIDTH at $LSPEED"
+  [ "$LSTATE" = up ] || { echo "   $DEVID link NOT up"; fail "PCI link not up"; }
+  [ -z "${EGPU_GPU_DEVID:-}" ] || [ "$EGPU_GPU_DEVID" = "$DEVID" ] || \
+    { echo "   expected EGPU_GPU_DEVID=$EGPU_GPU_DEVID but found $DEVID"; fail "unexpected GPU $DEVID"; }
+fi
+echo "-- IOKit nub --"
+# ioreg spells the device id little-endian, so 0x2504 is <04250000> and 0x2b85 was <852b0000>: built from whichever
+# card was detected above rather than written out for one of them.
+nub=$(printf '%s' "$ioreg_pci" | python3 "$R/tools/pci-preflight.py" --nub)
+# the dart flag is thousands of hex digits and is reported below instead; dumping it here buries every other line
+echo "$nub" | grep -E 'IOPCIResourced|IODEXTMatchCount' | sed 's/^ *[| ]*/   /'
+echo "$nub" | grep -q '"IOPCIResourced" = Yes' || { echo "   IOPCIResourced missing"; fail "IOPCIResourced missing"; }
 # FOUR STATES, not two. The property is written by the DART when a fault latches and lives with the NUB: only a
 # re-enumeration removes it. So: present and byte-identical to the snapshot = stale, proceed; present and different = a
 # new fault, refuse; ABSENT while a snapshot exists = the nub was re-enumerated since the snapshot was taken (run 41,
@@ -117,9 +115,13 @@ rec_boot=0; [ -f "$DEXT_SEEN" ] && rec_boot=$(sed -n 's/^boot=//p' "$DEXT_SEEN" 
 case $(dext_verdict "$rec" "$dext_newest") in
   first) if [ -f "$DEXT_SEEN" ]; then echo "   no usable dext instance in $DEXT_SEEN; first sighting will be recorded. Inspect this preflight with the card present before proceeding."
          else echo "   no dext record exists at $DEXT_SEEN; first sighting will be recorded. Inspect this preflight with the card present before proceeding."; fi
-         mkdir -p "$(dirname "$DEXT_SEEN")"
-         printf 'newest=%s\npid=%s\ncount=%s\nwhen=%s\nboot=%s\n' "$dext_newest" "$dext_pid" "$dext_n" "$(date -Iseconds)" "$boot_now" > "$DEXT_SEEN"
-         echo "   dext instances: $dext_n, newest pid $dext_pid started $(date -r "$dext_newest" '+%F %T') - recorded (first sighting)" ;;
+         if mkdir -p "$(dirname "$DEXT_SEEN")" &&
+            printf 'newest=%s\npid=%s\ncount=%s\nwhen=%s\nboot=%s\n' "$dext_newest" "$dext_pid" "$dext_n" "$(date -Iseconds)" "$boot_now" > "$DEXT_SEEN"; then
+           echo "   dext instances: $dext_n, newest pid $dext_pid started $(date -r "$dext_newest" '+%F %T') - recorded (first sighting)"
+         else
+           echo "   cannot record dext instance at $DEXT_SEEN; inspect the state directory permissions"
+           fail "cannot record dext instance"
+         fi ;;
   same)  echo "   dext instances: $dext_n, newest pid $dext_pid started $(date -r "$dext_newest" '+%F %T') - unchanged since the record" ;;
   newer) echo "   dext instances: $dext_n, NEWEST pid $dext_pid started $(date -r "$dext_newest" '+%F %T') is NEWER than the record ($(date -r "$rec" '+%F %T')):"
          case $(boot_verdict "$rec_boot" "$boot_now") in

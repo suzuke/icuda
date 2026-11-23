@@ -10,20 +10,17 @@
 # tinygrad checks only is_file(), so an empty file is enough; it is version-specific (the name carries the TinyGPU commit
 # tinygrad pins), so every pin found is covered.
 #
-# <cache> is tinygrad's: $XDG_CACHE_HOME/tinygrad, else ~/Library/Caches/tinygrad. env.sh points XDG_CACHE_HOME into the
-# tree, so both the tree's cache and the user's default one are checked - a program run with or without env.sh.
+# <cache> is tinygrad's: $XDG_CACHE_HOME/tinygrad, else ~/Library/Caches/tinygrad. Check the caller's explicit cache
+# and the user's default cache, for programs run with or without XDG_CACHE_HOME. iCuda has no tree-private cache.
 #
 #   tools/tinygpu-sentinel.sh check    one line per (cache, commit); exit 1 if any is missing
 #   tools/tinygpu-sentinel.sh create   create the missing ones (empty files); never touches an existing file
-R=$(cd "$(dirname "$0")/.." && pwd)
-
 # Every TinyGPU commit something here pins: the app install.sh downloads, and each tinygrad checkout's ensure_app().
 # Pin from macuda install.sh and tinygrad-stable at the ported revision.
 commits() { echo c0d024f9ff0e1dc8fdf217f255da7101d91e8323; }
-# The caches tinygrad may use: the one in the caller's environment, the tree's (env.sh), and the user's default.
+# The caches tinygrad may use: the caller's explicit cache and the user's default.
 caches() {
   { [ -n "${XDG_CACHE_HOME:-}" ] && echo "$XDG_CACHE_HOME/tinygrad"
-    echo "$R/.cache/tinygrad"
     echo "$HOME/Library/Caches/tinygrad"; } | awk '!seen[$0]++'
 }
 

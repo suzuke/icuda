@@ -295,7 +295,10 @@ test-xport-red: check-macuda-xport
 
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
-	python3 test/preflight-test.py
+	@d=$$(mktemp -d /tmp/icuda-preflight-selftest.XXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+	  env -u DART_STALE -u DEXT_SEEN -u ICUDA_STATE_DIR HOME="$$d" sh tools/preflight.sh --selftest
+	@d=$$(mktemp -d /tmp/icuda-preflight-tests.XXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+	  env -u DART_STALE -u DEXT_SEEN -u ICUDA_STATE_DIR -u PREFLIGHT_TEST_ROOT HOME="$$d" PREFLIGHT_TEST_BUILD="$(abspath $(B))" python3 test/preflight-test.py
 	bash test/owner-server-test.sh $(B)
 	$(B)/cold-test
 	$(B)/cold-reap-test

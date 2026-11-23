@@ -459,7 +459,9 @@ static void upstream_gone(const char *when) {
   else
     say("upstream lost %s (%s). The server ended the session itself, so bus mastering is as that session left it and "
         "icudad can no longer clear it. Operator: when the TinyGPU server is back, run the one-shot bus-master clear "
-        "from the iCuda worktree root: ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real before anything else. Exiting 1", when, why);
+        "ICUDA_BMCLEAR_REAL_OK=1 \"$HOME/.local/libexec/icuda/icuda-bmclear\" --real. With another install prefix, "
+        "use its libexec/icuda/icuda-bmclear; or from the iCuda worktree root run "
+        "ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real. Exiting 1", when, why);
   if (g_listen_path) unlink(g_listen_path);
   _exit(1);
 }

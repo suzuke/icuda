@@ -720,7 +720,7 @@ say "load: $(uptime)"
 say "1 preflight: $(q "${PREFLIGHT_CMD[@]}")"
 "${PREFLIGHT_CMD[@]}" > "$D/preflight-before.txt" 2>&1
 tail -1 "$D/preflight-before.txt" | grep -q "VERDICT: OK" || { tail -3 "$D/preflight-before.txt" | block; die0 "preflight did not say VERDICT: OK (see $D/preflight-before.txt); nothing started"; }
-grep -E 'DART|dext instances' "$D/preflight-before.txt" | sed 's/^ */  preflight: /' | block
+grep -E 'DART|dext instances|no dext record|no usable dext instance' "$D/preflight-before.txt" | sed 's/^ */  preflight: /' | block
 PID0=$(server_pids)
 case "$PID0" in
 '') PID0=; die0 "no TinyGPU server process matches '$SERVER_PAT'" ;;
