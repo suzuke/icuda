@@ -353,6 +353,19 @@ static int owner_socket_unheld(void) {
   if (w == 0 || (w < 0 && errno == EINTR)) { owner_kill_scanner(child); return -1; }
   return !output && eof && w == child && WIFEXITED(st) && WEXITSTATUS(st) == 1 ? 0 : -1;
 }
+// Remove the socket our own (dead or stopped) server bound: only the recorded device and inode, only when lsof
+// reports no holder, and only if the path still names that inode right before unlink. 0: removed; -1: refused.
+static int owner_remove_recorded_socket(owner_t *o, const struct stat *st) {
+  if (!S_ISSOCK(st->st_mode) || !o->sockino || st->st_dev != o->sockdev || st->st_ino != o->sockino) {
+    say("refusing to remove socket: it is not our server's recorded socket"); return -1;
+  }
+  if (owner_socket_unheld()) { say("refusing to remove socket: it is held or its state is unknown"); return -1; }
+  struct stat again;
+  if (lstat(g_sock, &again) || !S_ISSOCK(again.st_mode) || again.st_dev != st->st_dev || again.st_ino != st->st_ino || unlink(g_sock)) {
+    say("refusing to replace changed or inaccessible socket %s", g_sock); return -1;
+  }
+  return 0;
+}
 static int owner_start(owner_t *o) {
   pid_t only = 0; int n = owner_servers(&only);
   if (n != 0) { say("refusing to start server: %s", n < 0 ? "cannot check for existing servers" : "a TinyGPU server process already exists"); return -1; }
@@ -361,11 +374,7 @@ static int owner_start(owner_t *o) {
     if (!S_ISSOCK(st.st_mode) || !o->deaths || !o->sockino || st.st_dev != o->sockdev || st.st_ino != o->sockino) {
       say("refusing to start server: socket path exists and is not our dead server's recorded socket"); return -1;
     }
-    if (owner_socket_unheld()) { say("refusing to remove socket: it is held or its state is unknown"); return -1; }
-    struct stat again;
-    if (lstat(g_sock, &again) || !S_ISSOCK(again.st_mode) || again.st_dev != st.st_dev || again.st_ino != st.st_ino || unlink(g_sock)) {
-      say("refusing to replace changed or inaccessible socket %s", g_sock); return -1;
-    }
+    if (owner_remove_recorded_socket(o, &st)) return -1;
   } else if (errno != ENOENT) { say("refusing: cannot inspect server socket path: %s", strerror(errno)); return -1; }
   int master = -1, slave = -1;
   if (openpty(&master, &slave, NULL, NULL, NULL)) { say("openpty: %s", strerror(errno)); return -1; }
@@ -465,6 +474,14 @@ static int owner_server_stop(owner_t *o, int force) {
     if (rc) { say("owned server could not be reaped: stop NOT verified"); return -1; }
     o->server_dead = 1;
     say("owned server stopped after a verified clear");
+    // TinyGPU leaves its socket file behind on SIGTERM (seen on the card 2026-11-23), and the next start refuses a
+    // socket it did not record. Remove ours now, under the same checks as after a death; never after an integrity
+    // failure (the path may name a foreign listener's socket).
+    struct stat st;
+    if (!force && !lstat(g_sock, &st)) {
+      if (owner_remove_recorded_socket(o, &st)) say("WARNING: the stopped server's socket %s was left in place; the next start will refuse it", g_sock);
+      else say("removed the stopped server's socket");
+    }
   }
   return 0;
 }
@@ -572,7 +589,7 @@ done:
     result = 3;
     say("ALERT: no verified clear; not signalling the server; exiting 3. Operator: keep the server running, verify bus master off through a safe clear before stopping it or starting another session");
   }
-  // Recheck immediately before a graceful stop: TinyGPU unlinks its socket on exit, so after replacement it must be
+  // Recheck immediately before a graceful stop: TinyGPU may unlink its socket on exit, so after replacement it must be
   // SIGKILLed rather than allowed to unlink the foreign listener's pathname.
   if (!unverified && o.server > 0 && !o.server_dead) {
     if (owner_integrity(&o)) { integrity_failed = 1; result = 3; }

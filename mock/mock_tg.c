@@ -93,7 +93,10 @@ static int g_cold_reset; // opt-in offline model: a function reset tears the moc
 static int g_cold_stuck_once, g_cold_ignore_next, g_cold_pre_stuck_once, g_cold_pre_armed;
 #define NODRIVER_MSG "Driver not available. Check: System Report > PCI for GPU, System Settings > Privacy & Security."
 
-static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
+// MOCK_TG_KEEP_SOCK_ON_TERM=1 models the real TinyGPU server, observed on the card 2026-11-23 to leave its socket
+// file behind when stopped with SIGTERM.
+static int g_keep_sock_on_term;
+static void on_term(int sig) { (void)sig; if (g_path && !g_keep_sock_on_term) unlink(g_path); _exit(0); }
 
 static unsigned cmd_now(void) { uint16_t v; memcpy(&v, g_cfg + TG_PCI_COMMAND, 2); return v; }
 static void log_cmd(const char *when) {
@@ -386,6 +389,7 @@ int main(int argc, char **argv) {
   g_cold_reset = getenv("MOCK_TG_COLD_RESET") && !strcmp(getenv("MOCK_TG_COLD_RESET"), "1");
   g_cold_stuck_once = getenv("MOCK_TG_COLD_STUCK_ONCE") && !strcmp(getenv("MOCK_TG_COLD_STUCK_ONCE"), "1");
   g_cold_pre_stuck_once = getenv("MOCK_TG_COLD_PRE_STUCK_ONCE") && !strcmp(getenv("MOCK_TG_COLD_PRE_STUCK_ONCE"), "1");
+  g_keep_sock_on_term = getenv("MOCK_TG_KEEP_SOCK_ON_TERM") && !strcmp(getenv("MOCK_TG_KEEP_SOCK_ON_TERM"), "1");
   g_nodriver_ms = getenv("MOCK_TG_NODRIVER_MS") ? strtoul(getenv("MOCK_TG_NODRIVER_MS"), NULL, 0) : 0;
   if (getenv("MOCK_TG_BAR1_MB")) g_bar_size[1] = (uint64_t)strtoul(getenv("MOCK_TG_BAR1_MB"), NULL, 0) << 20;
   const char *fk = getenv("MOCK_TG_FAULT");

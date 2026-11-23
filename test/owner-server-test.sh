@@ -189,6 +189,22 @@ check '[ "$ST" = 0 ] && [ -n "$C" ] && [ -n "$S" ] && [ "$C" -lt "$S" ] && ! kil
 
 fi
 
+if want keepsock; then
+# The real TinyGPU server leaves its socket file behind on SIGTERM (card, 2026-11-23). After a verified stop the
+# supervisor removes its own recorded socket, so the next start (launchd restart, login) is not refused.
+start_sup keepsock MOCK_TG_KEEP_SOCK_ON_TERM=1
+wait_log "$D/keepsock.log" 'upstream session 1 confirmed in'
+A=$(server_pid "$D/keepsock.log")
+kill -TERM "$SPID"; wait_exit "$SPID"
+check '[ "$ST" = 0 ] && [ -n "$A" ] && ! kill -0 "$A" 2>/dev/null && ! [ -e "$D/keepsock/server.sock" ] && grep -q "removed the stopped server.s socket" "$D/keepsock.log"' 'a verified stop removes the socket a SIGTERMed server left behind'
+mv "$D/keepsock.log" "$D/keepsock-first.log"
+start_sup keepsock MOCK_TG_KEEP_SOCK_ON_TERM=1
+wait_log "$D/keepsock.log" 'upstream session 1 confirmed in'
+check 'grep -q "upstream session 1 confirmed in" "$D/keepsock.log" && ! grep -q "refusing to start server" "$D/keepsock.log"' 'the next start after such a stop is not refused'
+kill -TERM "$SPID"; wait_exit "$SPID"
+check '[ "$ST" = 0 ] && ! [ -e "$D/keepsock/server.sock" ]' 'the second stop also leaves no socket behind'
+fi
+
 if want restart; then
 start_sup restart MOCK_TG_PCI_COMMAND=0x6
 wait_log "$D/restart.log" 'upstream session 1 confirmed in'

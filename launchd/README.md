@@ -86,9 +86,9 @@ already occupies the socket path. It does not probe an existing socket by connec
 connection while a listener is alive. After its own server dies, it may remove only the socket whose device and inode
 it recorded, after `lsof` reports no process holding that pathname and a final inode recheck; lsof errors or timeouts
 refuse recovery. lsof matches the exact bound pathname, so the supervisor requires an absolute canonical socket path
-and passes it verbatim to both the server and lsof. The internally generated `--real` path is canonicalized first. A stale socket on initial startup is left for the operator to investigate and remove when safe. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
+and passes it verbatim to both the server and lsof. The internally generated `--real` path is canonicalized first. A stale socket on initial startup is left for the operator to investigate and remove when safe. The real TinyGPU server leaves its socket file behind when stopped with SIGTERM (seen on the card 2026-11-23), so after a verified stop the supervisor removes its own server's socket under the same checks (recorded device and inode, no lsof holder, inode recheck); it never does so after an integrity failure. If removal is refused it logs a warning, and the next start refuses until the operator removes the file. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
 it logs an alert, asks icudad to clear and exit, and exits nonzero; it never signals the foreign process. It kills its
-own server after a verified clear in this case, because TinyGPU's ordinary exit unlinks the pathname and could otherwise
+own server after a verified clear in this case, because TinyGPU may unlink the pathname on exit and could otherwise
 remove a foreign listener's replacement socket. If the clear cannot be verified, the supervisor exits nonzero for
 operator attention without deliberately signalling its server. A server left running is detected by the next startup;
 its continued survival is not guaranteed if launchd or the operating system terminates the job's processes.
