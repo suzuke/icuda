@@ -28,7 +28,7 @@ must come at once.
   stop (WEDGED, with the server not answering), the supervisor SIGKILLs it and runs the clear. This is icudad's
   documented operator choice (b), made automatically, because the alternative is worse: launchd's SIGKILL after
   `ExitTimeOut` takes the whole group, and then nobody clears.
-- **The timing contract.** grace (100 s) + the clear's hard bound (34.5 s) < `ExitTimeOut` (165 s). The grace is
+- **The timing contract.** grace (100 s) + the clear's hard bound (34.5 s) < `ExitTimeOut` (150 s). The grace is
   also longer than icudad's worst stop with its default deadlines (75 s). `test/install-test.sh` checks both on
   the plist the installer writes.
 
@@ -52,7 +52,7 @@ must come at once.
 | `KeepAlive` | `{SuccessfulExit = false}` | Restarted after any exit but 0. A stop (exit 0) leaves it stopped. |
 | `RunAtLoad` | true | |
 | `ThrottleInterval` | 10 | launchd's default, stated. |
-| `ExitTimeOut` | 165 | Covers the grace, bounded clear, owned-server stop and reap, process checks, and pending snapshots. |
+| `ExitTimeOut` | 150 by default; 270 with server ownership | Covers the stop paths described below. |
 | `ProcessType` | Interactive | |
 | `LimitLoadToSessionType` | Aqua | The GUI session the server lives in. |
 | `StandardInPath`, `StandardOutPath`, `StandardErrorPath` | /dev/null, the log | The supervisor and icudad time-stamp their own lines. |
@@ -78,8 +78,11 @@ child under a PTY, so its output is line-buffered in the job log. The supervisor
 `${DARWIN_USER_TEMP_DIR}icuda-tinygpu-server.lock` while it owns the server. Any future iCuda server starter must use
 that same per-user lock around its process and socket checks and start; there are no other iCuda server starters today.
 
-Before starting, the supervisor refuses if a TinyGPU server process exists anywhere on the machine or the socket
-accepts. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
+Before starting, the supervisor refuses if a TinyGPU server process exists anywhere on the machine or any object
+already occupies the socket path. It does not probe an existing socket by connecting: a full backlog can refuse a
+connection while a listener is alive. After its own server dies, it may remove only the socket whose device and inode
+it recorded, after `lsof` reports no process holding that pathname and a final inode recheck; lsof errors or timeouts
+refuse recovery. A stale socket on initial startup is left for the operator to investigate and remove when safe. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
 it logs an alert, asks icudad to clear and exit, and exits nonzero; it never signals the foreign process. It kills its
 own server after a verified clear in this case, because TinyGPU's ordinary exit unlinks the pathname and could otherwise
 remove a foreign listener's replacement socket. If the clear cannot be verified, the supervisor exits nonzero for
@@ -93,8 +96,10 @@ server death exits nonzero. launchd can restart a failed job at its configured t
 do not prove a clear if the device or server is unavailable. If the server's state or a clear helper's reap is unknown,
 the supervisor refuses to start another session and exits nonzero; icudad's parent watch attempts its own clear if it is
 still alive. On an ordinary stop, icudad clears first, then the server
-is stopped and reaped. The 165 s ExitTimeOut (305 s with the cold helper) includes the 100 s grace, 34.5 s clear bound, 5 s server stop, 2 s reap,
-13 s pending snapshot/reap bound and 8 s for process checks.
+is stopped and reaped. With ownership, ExitTimeOut is 270 s (410 s with the cold helper's 240 s grace). The stop
+test budgets the grace, two 34.5 s clears, a 10 s restart wait, 4 s for two child reaps, 32 s for process scans,
+4 s for the lsof check, 7 s for server TERM/KILL, 13 s for snapshots and at least 10 s margin. It covers server
+death during a stop as well as the normal path. The cold helper's teardown is inside its longer grace.
 
 **Owner switch-over:** with the card idle, stop the manually started server, install the `--own-server` plist and then
 bootstrap it. The installer only writes files and prints commands; it does not perform any of these steps. While this
@@ -109,4 +114,4 @@ The installer accepts `--enable-cold-helper`, which copies `icuda-cold` and pass
 
 The helper checks the chip and WPR2 register without booting GSP-RM. A genuine zero exits immediately; a resident region uses `tinynv_dev_reset_cold_no_master` (libicuda/src/bringup/dev.c), which resets the function, restores its configuration, waits for the power-on firmware and checks that WPR2 is zero. It keeps bus mastering off and verifies that before and after reset: a failed reset must not re-enable a potentially resident firmware's DMA after the old mappings have been released. This is cheaper than booting and unloading GSP-RM. An unreadable register or failed readback is failure, not a cold verdict. WPR2 down is the driver's cold criterion; elapsed time and physical fan response after this reset still need a card test.
 
-The private helper has a 45-second hard deadline (`ICUDAD_COLD_MS`, 1–60000 ms); on expiry icudad SIGKILLs it and waits at most 1.5 seconds for a reap before draining and clearing. If a killed child is still unreaped, a detached reaper waits for it and new helpers are skipped until it is reaped; the cold result remains unconfirmed. An upstream call already in progress can take its existing 30-second deadline before the 30-second drain and three 5-second clear calls; if the upstream cannot be drained or cleared, the existing WEDGED policy holds the session instead of claiming safety. A stop during a client or helper is retained through the helper's teardown. With this option the installer sets the supervisor's grace to 240 s and launchd's `ExitTimeOut` to 300 s (305 s with server ownership); use equivalent bounds for any manually supervised installation. Changing default call, drain or clear deadlines requires reviewing those bounds.
+The private helper has a 45-second hard deadline (`ICUDAD_COLD_MS`, 1–60000 ms); on expiry icudad SIGKILLs it and waits at most 1.5 seconds for a reap before draining and clearing. If a killed child is still unreaped, a detached reaper waits for it and new helpers are skipped until it is reaped; the cold result remains unconfirmed. An upstream call already in progress can take its existing 30-second deadline before the 30-second drain and three 5-second clear calls; if the upstream cannot be drained or cleared, the existing WEDGED policy holds the session instead of claiming safety. A stop during a client or helper is retained through the helper's teardown. With this option the installer sets the supervisor's grace to 240 s and launchd's `ExitTimeOut` to 300 s (410 s with server ownership); use equivalent bounds for any manually supervised installation. Changing default call, drain or clear deadlines requires reviewing those bounds.

@@ -97,7 +97,10 @@ check '[ "$rc" = 0 ] && plutil -lint "$PL" >/dev/null' "the opt-in plist is writ
 check '[ "$(x ProgramArguments.8)" = --server ] && [ "$(x ProgramArguments.9)" = /Applications/TinyGPU.app/Contents/MacOS/TinyGPU ] && [ "$(x ProgramArguments.10)" = --snapshot-dir ] && [ "$(x ProgramArguments.11)" = "$D/logs" ]' "the opt-in names the server and snapshot directory"
 check '[ "$(x ProgramArguments.12)" = -- ] && [ "$(x ProgramArguments.13)" = "$P/libexec/icuda/icudad" ]' "icudad remains the supervised child"
 ETO=$(x ExitTimeOut)
-check '[ $(( GRACE * 1000 + HARD_MS + 5000 + 2000 + 13000 + 8000 )) -lt $(( ETO * 1000 )) ]' "grace, clear, server stop/reap, process checks and snapshots fit ExitTimeOut"
+# Worst stop: grace, two hard clears, server socket wait, two child reaps, process scans,
+# a bounded lsof, server TERM/KILL, snapshots, and at least 10 s margin. Cold helper is inside GRACE.
+OWN_EXTRA=$(( 2 * HARD_MS + 10000 + 2 * 2000 + 32000 + 4000 + 7000 + 13000 + 10000 ))
+check '[ $(( GRACE * 1000 + OWN_EXTRA )) -le $(( ETO * 1000 )) ]' "death during stop: grace, two clears, restart, scans, reaps and snapshots fit with margin"
 check 'grep -q "#define OWNER_SERVER_STOP_MS 5000" "$HERE/icudad/server_owner.inc" && grep -q "#define OWNER_REAP_MS 2000" "$HERE/icudad/server_owner.inc" && grep -q "now_ms() + 11000" "$HERE/icudad/server_owner.inc"' "the checked server and snapshot budgets match the implementation"
 check '[ ! -e "$D/launchctl.calls" ]' "own-server installation does not invoke launchctl"
 
@@ -118,7 +121,7 @@ inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --label local.icud
 PL=$A/local.icuda.both.plist
 GRACE=$(x ProgramArguments.5) ETO=$(x ExitTimeOut)
 check '[ $rc = 0 ] && plutil -lint "$PL" >/dev/null && [ "$(x ProgramArguments.8)" = --server ] && [ "$(x ProgramArguments.18)" = --cold-helper ]' "both options are passed to their respective processes"
-check '[ "$GRACE" = 240 ] && [ "$ETO" = 305 ] && [ $(( GRACE * 1000 + HARD_MS + 5000 + 2000 + 13000 + 8000 )) -lt $(( ETO * 1000 )) ]' "the combined stop budget fits ExitTimeOut"
+check '[ "$GRACE" = 240 ] && [ "$ETO" = 410 ] && [ $(( GRACE * 1000 + OWN_EXTRA )) -le $(( ETO * 1000 )) ]' "the combined stop budget fits ExitTimeOut"
 
 echo "test-install: $checks checks run, $fails failed (logs in $D)"
 [ $fails = 0 ] && [ $checks -gt 0 ]

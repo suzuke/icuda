@@ -254,20 +254,55 @@ static int owner_reap_killed(owner_t *o, pid_t p, int sig, unsigned ms) {
     owner_tick(o, OWNER_TICK_MS);
   }
 }
-static int owner_probe(void) {
-  int err = 0, fd = tg_connect_try(g_sock, 1, &err);
-  if (fd >= 0) { close(fd); return 1; }
-  return err == ENOENT || err == ECONNREFUSED ? 0 : -1;
+// Only a previously observed owned socket may be removed after its server has died. Ask lsof for any holder
+// without connecting: a full listener backlog can make connect fail with ECONNREFUSED. Any diagnostic, timeout,
+// unexpected exit or output is unknown/busy. The cooperating lock and the final inode check narrow the remaining
+// race; an uncooperative process can still race between that check and unlink.
+static int owner_socket_unheld(void) {
+  int p[2]; if (pipe(p)) return -1;
+  pid_t child = fork();
+  if (child < 0) { close(p[0]); close(p[1]); return -1; }
+  if (!child) {
+    close(p[0]); dup2(p[1], STDOUT_FILENO); dup2(p[1], STDERR_FILENO); close(p[1]);
+    execl("/usr/sbin/lsof", "lsof", "-n", "-U", "-a", "-F", "n", "--", g_sock, (char *)NULL);
+    _exit(127);
+  }
+  close(p[1]);
+  if (fcntl(p[0], F_SETFL, O_NONBLOCK)) { close(p[0]); owner_kill_scanner(child); return -1; }
+  uint64_t end = now_ms() + 2000;
+  int output = 0, eof = 0, st = 0; pid_t w = 0;
+  for (;;) {
+    char buf[1024]; ssize_t n = read(p[0], buf, sizeof(buf));
+    if (n > 0) { output = 1; break; }
+    if (n == 0) { eof = 1; break; }
+    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+    if (now_ms() >= end) break;
+    struct pollfd f = {.fd = p[0], .events = POLLIN};
+    if (poll(&f, 1, 100) < 0 && errno != EINTR) break;
+  }
+  close(p[0]);
+  while (now_ms() < end) {
+    w = waitpid(child, &st, WNOHANG);
+    if (w == child || (w < 0 && errno != EINTR)) break;
+    usleep(10000);
+  }
+  if (w == 0 || (w < 0 && errno == EINTR)) { owner_kill_scanner(child); return -1; }
+  return !output && eof && w == child && WIFEXITED(st) && WEXITSTATUS(st) == 1 ? 0 : -1;
 }
 static int owner_start(owner_t *o) {
   pid_t only = 0; int n = owner_servers(&only);
   if (n != 0) { say("refusing to start server: %s", n < 0 ? "cannot check for existing servers" : "a TinyGPU server process already exists"); return -1; }
-  int busy = owner_probe();
-  if (busy != 0) { say("refusing to start server: %s", busy < 0 ? "socket probe failed" : "socket already accepts"); return -1; }
   struct stat st;
   if (!lstat(g_sock, &st)) {
-    if (!S_ISSOCK(st.st_mode) || unlink(g_sock)) { say("refusing to replace non-socket or inaccessible socket %s", g_sock); return -1; }
-  } else if (errno != ENOENT) return -1;
+    if (!S_ISSOCK(st.st_mode) || !o->deaths || !o->sockino || st.st_dev != o->sockdev || st.st_ino != o->sockino) {
+      say("refusing to start server: socket path exists and is not our dead server's recorded socket"); return -1;
+    }
+    if (owner_socket_unheld()) { say("refusing to remove socket: it is held or its state is unknown"); return -1; }
+    struct stat again;
+    if (lstat(g_sock, &again) || !S_ISSOCK(again.st_mode) || again.st_dev != st.st_dev || again.st_ino != st.st_ino || unlink(g_sock)) {
+      say("refusing to replace changed or inaccessible socket %s", g_sock); return -1;
+    }
+  } else if (errno != ENOENT) { say("refusing: cannot inspect server socket path: %s", strerror(errno)); return -1; }
   int master = -1;
   pid_t p = forkpty(&master, NULL, NULL, NULL);
   if (p < 0) { say("forkpty: %s", strerror(errno)); return -1; }
@@ -363,7 +398,7 @@ static int owner_server_stop(owner_t *o, int force) {
     }
     if (rc) { say("owned server could not be reaped: stop NOT verified"); return -1; }
     o->server_dead = 1;
-    say("owned server stopped after icudad's clear");
+    say("owned server stopped after a verified clear");
   }
   if (o->master >= 0) { owner_output(o); close(o->master); o->master = -1; }
   return 0;
@@ -389,12 +424,13 @@ static int owner_main(const char *app, const char *snapdir, unsigned long wait_m
   struct stat dir;
   if (stat(snapdir, &dir) || !S_ISDIR(dir.st_mode)) { say("refusing: snapshot directory is not accessible"); return 2; }
   if (owner_lock(&o)) { say("refusing: cannot acquire card-wide server ownership lock"); return 2; }
-  int result = 3, unverified = 0, first, st = 0, integrity_failed = 0;
+  int result = 3, unverified = 1, first, st = 0, integrity_failed = 0;
   uint64_t stop_at = 0;
   first = owner_boot(&o, iv);
   if (first == -3) { unverified = 1; if (o.server_dead || o.server_unknown) goto server_died; goto done; }
   if (first == -1) goto done;
   if (first == -2) goto server_died;
+  unverified = 0;
   if (o.sig && !o.daemon) { result = 0; goto done; }
   unverified = 1;
 watch_daemon:
@@ -445,7 +481,7 @@ server_died:
     unverified = 1;
     goto done;
   }
-  unverified = 0;  // the old server has already ended its session; do not clear through a replacement before confirming it
+  unverified = 1;  // no replacement has established a verified clear yet
   o.deaths++;
   say("owned server death %u: taking DART snapshots at once and after 5 s", o.deaths);
   owner_snap(&o, 0); owner_snap(&o, 5);
@@ -463,12 +499,15 @@ server_died:
   if (first == -3) { unverified = 1; if (o.server_dead || o.server_unknown) goto server_died; goto done; }
   if (first == -2) goto server_died;
   if (first != 0) goto done;
+  unverified = 0;
   if (o.sig && !o.daemon) { result = 0; goto done; }
   stop_at = 0; integrity_failed = 0; unverified = 1;
   goto watch_daemon;
 done:
-  if (unverified && !o.server_dead)
-    say("ALERT: no verified clear; not signalling the server; exiting 3 for operator attention");
+  if (unverified && o.server > 0 && !o.server_dead) {
+    result = 3;
+    say("ALERT: no verified clear; not signalling the server; exiting 3. Operator: keep the server running, verify bus master off through a safe clear before stopping it or starting another session");
+  }
   // Recheck immediately before a graceful stop: TinyGPU unlinks its socket on exit, so after replacement it must be
   // SIGKILLed rather than allowed to unlink the foreign listener's pathname.
   if (!unverified && o.server > 0 && !o.server_dead) {

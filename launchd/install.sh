@@ -75,7 +75,7 @@ fi
 TMP=$(mktemp "$AGENTS/.$LABEL.XXXXXX") || die "mktemp in $AGENTS"
 SERVERARGS=
 if [ "$OWN_SERVER" = 1 ]; then
-  if [ "$COLD" = 1 ]; then EXITTIMEOUT=305; else EXITTIMEOUT=165; fi
+  if [ "$COLD" = 1 ]; then EXITTIMEOUT=410; else EXITTIMEOUT=270; fi
   SERVERARGS="<string>--server</string><string>/Applications/TinyGPU.app/Contents/MacOS/TinyGPU</string><string>--snapshot-dir</string><string>$(dirname "$LOG")</string>"
 fi
 sed -e "s|@LABEL@|$LABEL|g" -e "s|@SUPERVISE@|$DEST/icuda-supervise|g" -e "s|@BMCLEAR@|$DEST/icuda-bmclear|g" \

@@ -35,7 +35,7 @@ start_sup() {
   mkdir -p "$D/$name"
   env ICUDA_OWNER_TEST_LOCK="$D/$name.lock" ICUDA_OWNER_TEST_IOREG="$D/ioreg" "$@" \
     "$SUP" --server "$B/FakeTinyGPU" --snapshot-dir "$D/$name" --server-wait-ms 800 \
-    --bmclear "$B/icuda-bmclear" --sock "$D/$name/server.sock" --grace-s 2 --clear-deadline-ms 1200 -- \
+    --bmclear "${OWNER_CLEAR:-$B/icuda-bmclear}" --sock "$D/$name/server.sock" --grace-s 2 --clear-deadline-ms 1200 -- \
     "$B/icudad" --confirm-start --listen "$D/$name/icudad.sock" 2>"$D/$name.log" & SPID=$!; PIDS+=("$SPID")
 }
 cat > "$D/ioreg" <<'IOREG'
@@ -88,15 +88,34 @@ python3 -u -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(s
 wait_log "$D/accept.foreign" ready
 start_sup accept
 wait_exit "$SPID" 200
-check '[ "$ST" = 3 ] && grep -q "socket already accepts" "$D/accept.log" && kill -0 "$F" 2>/dev/null' 'accepting-socket guard refuses and leaves listener alive'
+check '[ "$ST" = 3 ] && grep -q "socket path exists" "$D/accept.log" && kill -0 "$F" 2>/dev/null' 'accepting-socket guard refuses and leaves listener alive'
 kill -TERM "$F"; wait "$F" 2>/dev/null || :
 
+fi
+
+if want backlog; then
+mkdir -p "$D/backlog"
+python3 -u -c 'import socket,sys,time
+s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.listen(1)
+a=socket.socket(socket.AF_UNIX);a.connect(sys.argv[1])
+b=socket.socket(socket.AF_UNIX)
+try: b.connect(sys.argv[1]); print("not-full",flush=True); sys.exit(1)
+except ConnectionRefusedError: print("ready",flush=True)
+time.sleep(30)' "$D/backlog/server.sock" >"$D/backlog-foreign.log" 2>&1 & F=$!; PIDS+=("$F")
+wait_log "$D/backlog-foreign.log" ready
+I=$(stat -f %i "$D/backlog/server.sock")
+start_sup backlog
+wait_exit "$SPID" 200
+check '[ "$ST" = 3 ] && ! grep -q "owned server started" "$D/backlog.log" && kill -0 "$F" 2>/dev/null && [ "$(stat -f %i "$D/backlog/server.sock")" = "$I" ]' 'full-backlog foreign listener is refused with inode unchanged'
+kill -TERM "$F"; wait "$F" 2>/dev/null || :
 fi
 
 if want timeout; then
 start_sup timeout ICUDA_OWNER_FAKE_NO_SOCKET=1
 wait_exit "$SPID" 200
 check '[ "$ST" = 3 ] && grep -q "socket did not appear" "$D/timeout.log" && ! grep -q "icudad started" "$D/timeout.log"' 'missing socket times out without starting icudad'
+S1=$(server_pid "$D/timeout.log")
+[ -n "$S1" ] && stop_private_server "$S1" "$D/timeout/server.sock"
 
 fi
 
@@ -210,8 +229,48 @@ fi
 if want uncleared; then
 start_sup uncleared MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=bmstuck
 wait_exit "$SPID" 200
-check '[ "$ST" = 3 ] && grep -q "owned-server clear NOT verified" "$D/uncleared.log" && ! grep -q "icudad started" "$D/uncleared.log"' 'failed initial clear prevents icudad startup'
+S1=$(server_pid "$D/uncleared.log")
+check '[ "$ST" = 3 ] && grep -q "owned-server clear NOT verified" "$D/uncleared.log" && ! grep -q "icudad started" "$D/uncleared.log" && [ -n "$S1" ] && kill -0 "$S1" 2>/dev/null && ! grep -q "owned server stopped after" "$D/uncleared.log" && ! grep -q "fake-owned-server: received stop signal" "$D/uncleared.log"' 'failed initial clear leaves owned server alive and unsignalled'
+[ -n "$S1" ] && stop_private_server "$S1" "$D/uncleared/server.sock"
 
+fi
+
+if want clear-start; then
+printf '#!/no-such-q9-interpreter\n' > "$D/bad-clear"
+chmod +x "$D/bad-clear"
+OWNER_CLEAR="$D/bad-clear" start_sup clear-start
+wait_exit "$SPID" 200
+S1=$(server_pid "$D/clear-start.log")
+check '[ "$ST" = 3 ] && grep -q "clear could not start" "$D/clear-start.log" && [ -n "$S1" ] && kill -0 "$S1" 2>/dev/null && ! grep -q "owned server stopped after" "$D/clear-start.log" && ! grep -q "fake-owned-server: received stop signal" "$D/clear-start.log"' 'clear spawn failure leaves owned server alive and unsignalled'
+[ -n "$S1" ] && stop_private_server "$S1" "$D/clear-start/server.sock"
+fi
+
+if want clear-timeout; then
+printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$D/slow-clear"
+chmod +x "$D/slow-clear"
+OWNER_CLEAR="$D/slow-clear" start_sup clear-timeout
+wait_exit "$SPID" 1200
+S1=$(server_pid "$D/clear-timeout.log")
+check '[ "$ST" = 3 ] && grep -q "clear timed out" "$D/clear-timeout.log" && [ -n "$S1" ] && kill -0 "$S1" 2>/dev/null && ! grep -q "owned server stopped after" "$D/clear-timeout.log" && ! grep -q "fake-owned-server: received stop signal" "$D/clear-timeout.log"' 'clear timeout leaves owned server alive and unsignalled'
+[ -n "$S1" ] && stop_private_server "$S1" "$D/clear-timeout/server.sock"
+fi
+
+if want clear-restart; then
+cat > "$D/restart-clear" <<CLEAR
+#!/bin/sh
+if [ -e "$D/clear-ran" ]; then exit 1; fi
+: > "$D/clear-ran"
+exec "$B/icuda-bmclear" "\$@"
+CLEAR
+chmod +x "$D/restart-clear"
+OWNER_CLEAR="$D/restart-clear" start_sup clear-restart
+wait_log "$D/clear-restart.log" 'upstream session 1 confirmed in'
+S1=$(server_pid "$D/clear-restart.log")
+[ -n "$S1" ] && [ "$(ps -o ppid= -p "$S1" | tr -d ' ')" = "$SPID" ] && kill -KILL "$S1"
+wait_exit "$SPID" 1000
+S2=$(server_pid "$D/clear-restart.log")
+check '[ "$ST" = 3 ] && [ -n "$S2" ] && [ "$S1" != "$S2" ] && grep -q "owned-server clear NOT verified" "$D/clear-restart.log" && kill -0 "$S2" 2>/dev/null && ! grep -q "owned server stopped after" "$D/clear-restart.log" && ! grep -q "fake-owned-server: received stop signal" "$D/clear-restart.log"' 'failed clear after restart leaves replacement alive and unsignalled'
+[ -n "$S2" ] && stop_private_server "$S2" "$D/clear-restart/server.sock"
 fi
 
 if want unreaped-server; then
