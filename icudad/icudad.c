@@ -1625,7 +1625,7 @@ static void usage(void) {
                   "  deadlines (ms, from the environment): ICUDAD_UP_TIMEOUT_MS ICUDAD_DRAIN_MS ICUDAD_CLEAR_MS ICUDAD_CLIENT_MS\n"
                   "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS ICUDAD_CONFIRM_MS; ICUDAD_RECYCLE_DEFER_MAX (a count)\n"
                   "  --confirm-start: the first session is confirmed by a clear before any client (as after a recycle)\n"
-                  "  --cold-helper PATH: after each client, run this helper before serving another (default off)\n"
+                  "  --cold-helper PATH: after each client (and once at start with --confirm-start), run this helper before serving another (default off)\n"
                   "  ICUDAD_COLD_MS: helper deadline in ms (default 45000, maximum 60000)\n"
                   "  ICUDAD_STATS=1: a statistics line per client (requests by command, reply times); ICUDAD_STATS_MS=N: also per N ms\n");
   exit(2);
@@ -1722,6 +1722,15 @@ int main(int argc, char **argv) {
       g_readonly ? " (readonly: CFG_READ, MAP_BAR, MMIO_READ only)" : "", (unsigned long long)g_up_ms, (unsigned long long)g_drain_ms,
       (unsigned long long)g_clear_ms, (unsigned long long)g_client_ms);
   if (g_confirm_start) confirm_session("at start, --confirm-start");
+  // The helper also runs once at start, on the session just confirmed: an icudad that died together with its client
+  // (stage 3 on the card, 2026-11-23) leaves GSP-RM resident with nobody to bring the card cold until the next client.
+  // Only with --confirm-start (the session is known to be served and bus mastering read back off). A stop that is
+  // already pending skips it (the loop below clears and exits); one that arrives during it is kept through the
+  // helper's teardown, as after a client.
+  if (g_cold_helper && g_confirm_start && !g_term) {
+    say("running the cold helper once at start, before the first client");
+    cold_after_client();   // a stop kept through it exits in its teardown; otherwise the loop's own stop path clears
+  }
 
   for (;;) {
     if (g_term) {

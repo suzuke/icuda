@@ -372,7 +372,10 @@ static int owner_start(owner_t *o) {
   struct stat st;
   if (!lstat(g_sock, &st)) {
     if (!S_ISSOCK(st.st_mode) || !o->deaths || !o->sockino || st.st_dev != o->sockdev || st.st_ino != o->sockino) {
-      say("refusing to start server: socket path exists and is not our dead server's recorded socket"); return -1;
+      say("refusing to start server: socket path exists and is not our dead server's recorded socket. Operator: if no TinyGPU "
+          "server runs (pgrep -fl 'TinyGPU server') and no process holds it (lsof -U | grep tinygpu.sock, under both its "
+          "/var and /private/var spellings), remove %s and start the job again", g_sock);
+      return -1;
     }
     if (owner_remove_recorded_socket(o, &st)) return -1;
   } else if (errno != ENOENT) { say("refusing: cannot inspect server socket path: %s", strerror(errno)); return -1; }
