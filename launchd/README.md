@@ -73,7 +73,10 @@ binaries and prints the `launchctl bootstrap` command. Without that flag it writ
 
 The default installer still expects the manually started server. `--own-server` instead writes a plist that asks
 `icuda-supervise` to launch `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server SOCK`. The server is its direct
-child under a PTY, so its output is line-buffered in the job log. The supervisor gives its socket 10 s to appear
+child under a PTY, so its output is line-buffered in the job log. Before starting the server, the supervisor starts
+a detached PTY logger in its own session; it holds and drains the master into the job log even after an unverified
+supervisor exit, and exits once the server closes the slave. If the log cannot be written, it keeps draining so the
+server does not lose its PTY. A failed logger setup refuses to start the server. The supervisor gives its socket 10 s to appear
 (plus at most one bounded process check), verifies a clear, and only then starts `icudad --confirm-start`. It retains an exclusive `flock` on
 `${DARWIN_USER_TEMP_DIR}icuda-tinygpu-server.lock` while it owns the server. Any future iCuda server starter must use
 that same per-user lock around its process and socket checks and start; there are no other iCuda server starters today.
@@ -82,7 +85,8 @@ Before starting, the supervisor refuses if a TinyGPU server process exists anywh
 already occupies the socket path. It does not probe an existing socket by connecting: a full backlog can refuse a
 connection while a listener is alive. After its own server dies, it may remove only the socket whose device and inode
 it recorded, after `lsof` reports no process holding that pathname and a final inode recheck; lsof errors or timeouts
-refuse recovery. A stale socket on initial startup is left for the operator to investigate and remove when safe. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
+refuse recovery. lsof matches the exact bound pathname, so the supervisor requires an absolute canonical socket path
+and passes it verbatim to both the server and lsof. The internally generated `--real` path is canonicalized first. A stale socket on initial startup is left for the operator to investigate and remove when safe. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
 it logs an alert, asks icudad to clear and exit, and exits nonzero; it never signals the foreign process. It kills its
 own server after a verified clear in this case, because TinyGPU's ordinary exit unlinks the pathname and could otherwise
 remove a foreign listener's replacement socket. If the clear cannot be verified, the supervisor exits nonzero for
@@ -98,7 +102,7 @@ the supervisor refuses to start another session and exits nonzero; icudad's pare
 still alive. On an ordinary stop, icudad clears first, then the server
 is stopped and reaped. With ownership, ExitTimeOut is 270 s (410 s with the cold helper's 240 s grace). The stop
 test budgets the grace, two 34.5 s clears, a 10 s restart wait, 4 s for two child reaps, 32 s for process scans,
-4 s for the lsof check, 7 s for server TERM/KILL, 13 s for snapshots and at least 10 s margin. It covers server
+4 s for the lsof check, 4 s for logger startup/reap, 7 s for server TERM/KILL, 13 s for snapshots and at least 10 s margin. It covers server
 death during a stop as well as the normal path. The cold helper's teardown is inside its longer grace.
 
 **Owner switch-over:** with the card idle, stop the manually started server, install the `--own-server` plist and then

@@ -16,7 +16,7 @@
 typedef struct {
   const char *app, *snapdir;
   unsigned long wait_ms, grace_s;
-  int lockfd, master, sig, server_dead, server_unknown, server_status, helper_unreaped, snap_failed;
+  int lockfd, sig, server_dead, server_unknown, server_status, helper_unreaped, snap_failed;
   pid_t server, daemon, snaps[8];
   unsigned nsnaps, deaths;
   dev_t sockdev;
@@ -107,18 +107,83 @@ static int owner_lock(owner_t *o) {
   return 0;
 }
 
-static void owner_output(owner_t *o) {
-  if (o->master < 0) return;
-  char buf[4096]; ssize_t n;
-  for (int batch = 0; batch < 4 && (n = read(o->master, buf, sizeof(buf))) > 0; batch++) {
-    size_t off = 0;
-    while (off < (size_t)n) {
-      ssize_t m = write(STDERR_FILENO, buf + off, (size_t)n - off);
-      if (m > 0) off += (size_t)m;
-      else if (m < 0 && errno == EINTR) continue;
-      else break;
+// Resolve the existing parent because the socket itself usually does not exist yet. Existing paths are also
+// resolved in full to reject a final-component symlink. lsof matches the exact bound name, not the inode.
+static int owner_canonical_socket(const char *path, char *out, size_t outsz) {
+  char parent[PATH_MAX], resolved[PATH_MAX], full[PATH_MAX];
+  const char *slash = strrchr(path, '/');
+  if (path[0] != '/' || !slash || !slash[1] || !strcmp(slash + 1, ".") || !strcmp(slash + 1, "..")) return -1;
+  size_t n = (size_t)(slash - path);
+  if (n >= sizeof(parent)) return -1;
+  if (!n) strcpy(parent, "/"); else { memcpy(parent, path, n); parent[n] = 0; }
+  if (!realpath(parent, resolved)) return -1;
+  if (snprintf(full, sizeof(full), "%s%s%s", resolved, !strcmp(resolved, "/") ? "" : "/", slash + 1) >= (int)sizeof(full)) return -1;
+  struct stat st;
+  if (!lstat(path, &st)) {
+    char actual[PATH_MAX];
+    if (!realpath(path, actual) || strcmp(actual, full)) return -1;
+  } else if (errno != ENOENT) return -1;
+  if (snprintf(out, outsz, "%s", full) >= (int)outsz) return -1;
+  return 0;
+}
+
+// Start the PTY reader before the server exists. It owns a new session and keeps only the PTY and log
+// descriptors; in particular it must not hold the ownership flock. The parent keeps the slave open during
+// the handshake, so the logger cannot mistake startup for the end of the server. A failed setup starts no server.
+static int owner_logger_start(int master) {
+#ifdef ICUDAD_OWNER_TEST
+  if (getenv("ICUDA_OWNER_TEST_LOGGER_FAIL")) return -1;
+#endif
+  int ready[2]; if (pipe(ready)) return -1;
+  pid_t stage = fork();
+  if (stage < 0) { close(ready[0]); close(ready[1]); return -1; }
+  if (!stage) {
+    close(ready[0]);
+    if (setsid() < 0) _exit(1);
+    pid_t logger = fork();
+    if (logger < 0) _exit(1);
+    if (logger) _exit(0);
+    int m = fcntl(master, F_DUPFD, 10), logfd = fcntl(STDERR_FILENO, F_DUPFD, 10), ack = fcntl(ready[1], F_DUPFD, 10);
+    if (m < 0 || logfd < 0 || ack < 0 || dup2(m, 3) < 0 || dup2(logfd, 4) < 0 || dup2(ack, 5) < 0) _exit(1);
+    long limit = sysconf(_SC_OPEN_MAX);
+    if (limit < 0) limit = 65536;
+    for (int fd = 6; fd < limit; fd++) close(fd);
+    close(0); close(1); close(2);
+    signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
+    dprintf(4, "owned-server PTY logger %d started\n", (int)getpid());
+    if (write(5, "R", 1) != 1) _exit(1);
+    close(5);
+    for (;;) {
+      char buf[4096]; ssize_t n = read(3, buf, sizeof(buf));
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      size_t off = 0;
+      while (off < (size_t)n) {
+        ssize_t w = write(4, buf + off, (size_t)n - off);
+        if (w > 0) off += (size_t)w;
+        else if (w < 0 && errno == EINTR) continue;
+        else break; // Keep draining even if the log is unavailable: the server must not lose its PTY.
+      }
     }
+    dprintf(4, "owned-server PTY logger %d ended\n", (int)getpid());
+    _exit(0);
   }
+  close(ready[1]);
+  uint64_t end = now_ms() + 2000; int st = 0; pid_t w = 0;
+  while (now_ms() < end) {
+    w = waitpid(stage, &st, WNOHANG);
+    if (w == stage || (w < 0 && errno != EINTR)) break;
+    usleep(10000);
+  }
+  if (w != stage) { if (w == 0 || errno == EINTR) owner_kill_scanner(stage); close(ready[0]); return -1; }
+  if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) { close(ready[0]); return -1; }
+  uint64_t now = now_ms();
+  int ms = now < end ? (int)(end - now) : 0;
+  struct pollfd pfd = {.fd = ready[0], .events = POLLIN};
+  int n; do n = poll(&pfd, 1, ms); while (n < 0 && errno == EINTR && now_ms() < end);
+  char c = 0; ssize_t nr = n > 0 ? read(ready[0], &c, 1) : -1;
+  close(ready[0]);
+  return nr == 1 && c == 'R' ? 0 : -1;
 }
 static void owner_reap_snaps(owner_t *o) {
   for (unsigned i = 0; i < o->nsnaps; i++) if (o->snaps[i] > 0) {
@@ -131,14 +196,13 @@ static void owner_reap_snaps(owner_t *o) {
   }
 }
 // Signals are queued on the supervisor's existing kqueue. 100 ms polling also detects server exit even if kevent
-// process registration is unavailable and drains its pty without blocking the server's line-buffered output.
+// process registration is unavailable. The detached logger drains the server PTY independently.
 static void owner_tick(owner_t *o, unsigned ms) {
-  owner_output(o); owner_reap_snaps(o);
+  owner_reap_snaps(o);
   struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
   struct kevent ev[16];
   int n = kevent(g_kq, NULL, 0, ev, 16, &t);
   for (int i = 0; i < n; i++) if (ev[i].filter == EVFILT_SIGNAL && !o->sig) o->sig = (int)ev[i].ident;
-  owner_output(o);
 }
 static int owner_server_alive(owner_t *o) {
   if (o->server <= 0 || o->server_dead || o->server_unknown) return 0;
@@ -157,7 +221,6 @@ static int owner_server_alive(owner_t *o) {
   o->server_dead = 1;
   char d[96]; describe(o->server_status, d, sizeof(d));
   say("owned server (pid %d) %s", (int)o->server, d);
-  owner_output(o);
   return 0;
 }
 // Store only the DART property, not the full I/O registry. A failed ioreg is a failed snapshot, not "absent".
@@ -254,7 +317,8 @@ static int owner_reap_killed(owner_t *o, pid_t p, int sig, unsigned ms) {
     owner_tick(o, OWNER_TICK_MS);
   }
 }
-// Only a previously observed owned socket may be removed after its server has died. Ask lsof for any holder
+// Only a previously observed owned socket may be removed after its server has died. lsof matches the exact
+// bound path, which is canonical and passed verbatim to both the server and lsof. Ask lsof for any holder
 // without connecting: a full listener backlog can make connect fail with ECONNREFUSED. Any diagnostic, timeout,
 // unexpected exit or output is unknown/busy. The cooperating lock and the final inode check narrow the remaining
 // race; an uncooperative process can still race between that check and unlink.
@@ -303,21 +367,23 @@ static int owner_start(owner_t *o) {
       say("refusing to replace changed or inaccessible socket %s", g_sock); return -1;
     }
   } else if (errno != ENOENT) { say("refusing: cannot inspect server socket path: %s", strerror(errno)); return -1; }
-  int master = -1;
-  pid_t p = forkpty(&master, NULL, NULL, NULL);
-  if (p < 0) { say("forkpty: %s", strerror(errno)); return -1; }
+  int master = -1, slave = -1;
+  if (openpty(&master, &slave, NULL, NULL, NULL)) { say("openpty: %s", strerror(errno)); return -1; }
+  if (owner_logger_start(master)) {
+    say("refusing to start server: detached PTY logger could not start"); close(master); close(slave); return -1;
+  }
+  pid_t p = fork();
+  if (p < 0) { say("server fork: %s", strerror(errno)); close(master); close(slave); return -1; }
   if (!p) {
+    close(master);
+    if (login_tty(slave)) _exit(127);
     for (int i = 1; i < NSIG; i++) if (i != SIGKILL && i != SIGSTOP) signal(i, SIG_DFL);
-    // If the supervisor must exit without a verified clear, closing its PTY must not deliberately stop the server.
     signal(SIGHUP, SIG_IGN);
     sigset_t empty; sigemptyset(&empty); sigprocmask(SIG_SETMASK, &empty, NULL);
     execl(o->app, o->app, "server", g_sock, (char *)NULL); _exit(127);
   }
-  o->server = p; o->server_dead = 0; o->server_unknown = 0; o->master = master;
-  int flags = fcntl(master, F_GETFL);
-  if (flags < 0 || fcntl(master, F_SETFL, flags | O_NONBLOCK) || fcntl(master, F_SETFD, FD_CLOEXEC)) {
-    say("cannot configure the server PTY: %s", strerror(errno)); close(master); o->master = -1; return -1;
-  }
+  close(master); close(slave);
+  o->server = p; o->server_dead = 0; o->server_unknown = 0;
   say("owned server started, pid %d; waiting at most %lu ms for %s", (int)p, o->wait_ms, g_sock);
   uint64_t end = now_ms() + o->wait_ms;
   while (now_ms() < end) {
@@ -400,7 +466,6 @@ static int owner_server_stop(owner_t *o, int force) {
     o->server_dead = 1;
     say("owned server stopped after a verified clear");
   }
-  if (o->master >= 0) { owner_output(o); close(o->master); o->master = -1; }
   return 0;
 }
 
@@ -417,7 +482,7 @@ static int owner_boot(owner_t *o, char **iv) {
   return 0;
 }
 static int owner_main(const char *app, const char *snapdir, unsigned long wait_ms, unsigned long grace_s, char **iv) {
-  owner_t o = {.app = app, .snapdir = snapdir, .wait_ms = wait_ms, .grace_s = grace_s, .lockfd = -1, .master = -1};
+  owner_t o = {.app = app, .snapdir = snapdir, .wait_ms = wait_ms, .grace_s = grace_s, .lockfd = -1};
 #ifdef ICUDAD_OWNER_TEST
   if (tg_is_real_socket(g_sock)) { say("test owner refuses real socket"); return 2; }
 #endif
@@ -490,7 +555,6 @@ server_died:
     if (owner_reap_killed(&o, o.daemon, SIGKILL, OWNER_REAP_MS)) goto done;
     o.daemon = 0;
   }
-  if (o.master >= 0) { close(o.master); o.master = -1; }
   // Even if stop was requested, one recovery is needed to clear what the dead server left behind.
   if (o.helper_unreaped) { say("clear helper is unreaped: not starting another session"); goto done; }
   if (o.deaths > OWNER_RESTARTS) { say("owned server restart limit reached; exiting for attention"); goto done; }

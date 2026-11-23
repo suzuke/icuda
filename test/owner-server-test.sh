@@ -2,7 +2,7 @@
 # Private fake-server ownership tests. Never names the user's TinyGPU socket or app.
 set -u
 B=$(cd "${1:?build directory}" && pwd)
-D=$(mktemp -d /tmp/icuda-owner-server.XXXXXX)
+D=$(cd "$(mktemp -d /tmp/icuda-owner-server.XXXXXX)" && pwd -P)
 SELECT=${2:-all}
 SUP=${ICUDA_OWNER_TEST_BIN:-$B/icuda-supervise-owner-test}
 want() { [ "$SELECT" = all ] || [ "$SELECT" = "$1" ]; }
@@ -15,6 +15,9 @@ cleanup() {
   for p in "${PIDS[@]}"; do case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"--snapshot-dir $D/"*) kill -STOP "$p" 2>/dev/null ;; esac; done
   for f in "$D"/*.log; do [ -f "$f" ] || continue; while read -r p; do PIDS+=("$p"); done < <(sed -n -E 's/.*(owned server|icudad) started, pid ([0-9]+).*/\2/p' "$f"); done
   for p in "${PIDS[@]}"; do case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"$D"*) kill -KILL "$p" 2>/dev/null ;; esac; done
+  for f in "$D"/*.held-pids; do [ -f "$f" ] || continue; while read -r p; do
+    if [ "$(ps -o comm= -p "$p" 2>/dev/null | tr -d ' ')" = sleep ] && lsof -n -p "$p" 2>/dev/null | grep -Fq "$D/"; then kill -KILL "$p" 2>/dev/null || :; fi
+  done < "$f"; done
   for p in "${PIDS[@]}"; do wait "$p" 2>/dev/null || :; done
 }
 trap cleanup EXIT
@@ -108,6 +111,55 @@ start_sup backlog
 wait_exit "$SPID" 200
 check '[ "$ST" = 3 ] && ! grep -q "owned server started" "$D/backlog.log" && kill -0 "$F" 2>/dev/null && [ "$(stat -f %i "$D/backlog/server.sock")" = "$I" ]' 'full-backlog foreign listener is refused with inode unchanged'
 kill -TERM "$F"; wait "$F" 2>/dev/null || :
+fi
+
+if want canonical; then
+mkdir -p "$D/canonical/dir"
+ln -s "$D/canonical/dir" "$D/canonical/link"
+index=0
+for path in "$D/canonical/dir/../dir/server.sock" "$D/canonical/link/server.sock"; do
+  index=$((index + 1))
+  env ICUDA_OWNER_TEST_LOCK="$D/canonical.lock" ICUDA_OWNER_TEST_IOREG="$D/ioreg" "$SUP" --server "$B/FakeTinyGPU" \
+    --snapshot-dir "$D/canonical" --server-wait-ms 800 --bmclear "$B/icuda-bmclear" --sock "$path" -- \
+    "$B/icudad" --confirm-start --listen "$D/canonical/icudad.sock" 2>"$D/canonical-$index.log" & P=$!; PIDS+=("$P")
+  wait_exit "$P" 250
+  check '[ "$ST" = 2 ] && grep -q "canonical" "$D/canonical-$index.log" && ! grep -q "owned server started" "$D/canonical-$index.log"' 'noncanonical socket path is refused before starting a server'
+  if [ "$ST" = 124 ]; then kill -KILL "$P" 2>/dev/null || :; wait "$P" 2>/dev/null || :; fi
+  S1=$(server_pid "$D/canonical-$index.log")
+  [ -n "$S1" ] && stop_private_server "$S1" "$path"
+done
+fi
+
+if want held; then
+printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$D/held-clear"
+chmod +x "$D/held-clear"
+OWNER_CLEAR="$D/held-clear" start_sup held ICUDA_OWNER_HELD_PIDFILE="$D/held.held-pids"
+wait_log "$D/held.log" 'owned server socket ready'
+I=$(stat -f %i "$D/held/server.sock" 2>/dev/null || :)
+wait_exit "$SPID" 800
+H=$(head -1 "$D/held.held-pids" 2>/dev/null || :)
+check '[ "$ST" = 3 ] && [ -n "$I" ] && [ "$(stat -f %i "$D/held/server.sock" 2>/dev/null)" = "$I" ] && [ "$(grep -c "owned server started" "$D/held.log")" = 1 ] && grep -q "refusing to remove socket: it is held" "$D/held.log" && [ -n "$H" ] && kill -0 "$H" 2>/dev/null' 'a child holding the dead server listener prevents unlink and replacement'
+for H in $(cat "$D/held.held-pids" 2>/dev/null); do
+  if [ "$(ps -o comm= -p "$H" 2>/dev/null | tr -d ' ')" = sleep ] && lsof -n -p "$H" 2>/dev/null | grep -Fq "$D/held/server.sock"; then kill -KILL "$H" 2>/dev/null || :; fi
+done
+fi
+
+if want pty-survival; then
+start_sup pty-survival MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=bmstuck ICUDA_OWNER_WRITE_TRIGGER="$D/pty.trigger"
+wait_exit "$SPID" 300
+S1=$(server_pid "$D/pty-survival.log")
+: > "$D/pty.trigger"
+wait_log "$D/pty-survival.log" 'fake-owned-server: output after supervisor exit' || :
+check '[ "$ST" = 3 ] && [ -n "$S1" ] && kill -0 "$S1" 2>/dev/null && grep -q "fake-owned-server: output after supervisor exit" "$D/pty-survival.log"' 'server stdout remains usable and reaches the log after supervisor exit 3'
+[ -n "$S1" ] && stop_private_server "$S1" "$D/pty-survival/server.sock"
+wait_log "$D/pty-survival.log" 'PTY logger .* ended' || :
+check 'grep -q "PTY logger .* ended" "$D/pty-survival.log"' 'the detached logger exits after the server closes the PTY slave'
+fi
+
+if want logger-fail; then
+start_sup logger-fail ICUDA_OWNER_TEST_LOGGER_FAIL=1
+wait_exit "$SPID" 200
+check '[ "$ST" = 3 ] && grep -q "detached PTY logger could not start" "$D/logger-fail.log" && ! grep -q "owned server started" "$D/logger-fail.log" && ! [ -e "$D/logger-fail/server.sock" ]' 'logger setup failure refuses before starting a server'
 fi
 
 if want timeout; then

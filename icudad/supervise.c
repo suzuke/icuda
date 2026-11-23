@@ -313,6 +313,15 @@ int main(int argc, char **argv) {
     g_sock = rpath;
   }
   if (!*g_sock) usage();
+  char owner_sock[PATH_MAX];
+  if (server_app) {
+    if (owner_canonical_socket(g_sock, owner_sock, sizeof(owner_sock)) || (!real && strcmp(g_sock, owner_sock))) {
+      say("refusing: owned server socket path must be absolute and canonical, with an existing canonical parent"); return 2;
+    }
+    // --real is generated from confstr, whose /var spelling can be a symlink on macOS; give the server and lsof
+    // the same canonical spelling while the existing real-socket checks still recognize it.
+    g_sock = owner_sock;
+  }
   if (server_app && (!clear_first || !snapshot_dir || snapshot_dir[0] != '/' || server_app[0] != '/' || access(server_app, X_OK))) {
     say("refusing: --server requires an executable absolute app, --snapshot-dir ABSOLUTE, and clear-first"); return 2;
   }

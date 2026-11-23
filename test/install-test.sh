@@ -98,8 +98,8 @@ check '[ "$(x ProgramArguments.8)" = --server ] && [ "$(x ProgramArguments.9)" =
 check '[ "$(x ProgramArguments.12)" = -- ] && [ "$(x ProgramArguments.13)" = "$P/libexec/icuda/icudad" ]' "icudad remains the supervised child"
 ETO=$(x ExitTimeOut)
 # Worst stop: grace, two hard clears, server socket wait, two child reaps, process scans,
-# a bounded lsof, server TERM/KILL, snapshots, and at least 10 s margin. Cold helper is inside GRACE.
-OWN_EXTRA=$(( 2 * HARD_MS + 10000 + 2 * 2000 + 32000 + 4000 + 7000 + 13000 + 10000 ))
+# bounded lsof and logger setup, server TERM/KILL, snapshots, and at least 10 s margin. Cold helper is inside GRACE.
+OWN_EXTRA=$(( 2 * HARD_MS + 10000 + 2 * 2000 + 32000 + 4000 + 4000 + 7000 + 13000 + 10000 ))
 check '[ $(( GRACE * 1000 + OWN_EXTRA )) -le $(( ETO * 1000 )) ]' "death during stop: grace, two clears, restart, scans, reaps and snapshots fit with margin"
 check 'grep -q "#define OWNER_SERVER_STOP_MS 5000" "$HERE/icudad/server_owner.inc" && grep -q "#define OWNER_REAP_MS 2000" "$HERE/icudad/server_owner.inc" && grep -q "now_ms() + 11000" "$HERE/icudad/server_owner.inc"' "the checked server and snapshot budgets match the implementation"
 check '[ ! -e "$D/launchctl.calls" ]' "own-server installation does not invoke launchctl"
