@@ -89,5 +89,16 @@ check '[ $rc = 0 ] && [ "$(stat -f %Lp "$D/keep")" = 755 ]' "an existing socket 
 inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --prefix "$D/bad\\prefix" --agents-dir "$D/bad-agents"; rc=$?
 check '[ $rc = 2 ] && [ ! -e "$D/bad-agents" ] && [ ! -e "$D/bad\\prefix" ]' "a backslash in a path is refused before writing (rc $rc)"
 
+echo "8: server ownership is an explicit opt-in, with a stop budget covering the owned server"
+inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --own-server --label local.icuda.own; rc=$?
+PL=$A/local.icuda.own.plist
+check '[ "$rc" = 0 ] && plutil -lint "$PL" >/dev/null' "the opt-in plist is written and valid"
+check '[ "$(x ProgramArguments.8)" = --server ] && [ "$(x ProgramArguments.9)" = /Applications/TinyGPU.app/Contents/MacOS/TinyGPU ] && [ "$(x ProgramArguments.10)" = --snapshot-dir ] && [ "$(x ProgramArguments.11)" = "$D/logs" ]' "the opt-in names the server and snapshot directory"
+check '[ "$(x ProgramArguments.12)" = -- ] && [ "$(x ProgramArguments.13)" = "$P/libexec/icuda/icudad" ]' "icudad remains the supervised child"
+ETO=$(x ExitTimeOut)
+check '[ $(( GRACE * 1000 + HARD_MS + 5000 + 2000 + 13000 + 8000 )) -lt $(( ETO * 1000 )) ]' "grace, clear, server stop/reap, process checks and snapshots fit ExitTimeOut"
+check 'grep -q "#define OWNER_SERVER_STOP_MS 5000" "$HERE/icudad/server_owner.inc" && grep -q "#define OWNER_REAP_MS 2000" "$HERE/icudad/server_owner.inc" && grep -q "now_ms() + 11000" "$HERE/icudad/server_owner.inc"' "the checked server and snapshot budgets match the implementation"
+check '[ ! -e "$D/launchctl.calls" ]' "own-server installation does not invoke launchctl"
+
 echo "test-install: $checks checks run, $fails failed (logs in $D)"
 [ $fails = 0 ] && [ $checks -gt 0 ]

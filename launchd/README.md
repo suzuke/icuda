@@ -28,7 +28,7 @@ must come at once.
   stop (WEDGED, with the server not answering), the supervisor SIGKILLs it and runs the clear. This is icudad's
   documented operator choice (b), made automatically, because the alternative is worse: launchd's SIGKILL after
   `ExitTimeOut` takes the whole group, and then nobody clears.
-- **The timing contract.** grace (100 s) + the clear's hard bound (34.5 s) < `ExitTimeOut` (150 s). The grace is
+- **The timing contract.** grace (100 s) + the clear's hard bound (34.5 s) < `ExitTimeOut` (165 s). The grace is
   also longer than icudad's worst stop with its default deadlines (75 s). `test/install-test.sh` checks both on
   the plist the installer writes.
 
@@ -52,7 +52,7 @@ must come at once.
 | `KeepAlive` | `{SuccessfulExit = false}` | Restarted after any exit but 0. A stop (exit 0) leaves it stopped. |
 | `RunAtLoad` | true | |
 | `ThrottleInterval` | 10 | launchd's default, stated. |
-| `ExitTimeOut` | 150 | ≥ 90 as the task asks. Covers the grace and the clear (above). |
+| `ExitTimeOut` | 165 | Covers the grace, bounded clear, owned-server stop and reap, process checks, and pending snapshots. |
 | `ProcessType` | Interactive | |
 | `LimitLoadToSessionType` | Aqua | The GUI session the server lives in. |
 | `StandardInPath`, `StandardOutPath`, `StandardErrorPath` | /dev/null, the log | The supervisor and icudad time-stamp their own lines. |
@@ -68,3 +68,37 @@ Not set, on purpose:
 `launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix DIR` writes the plist, copies the
 binaries and prints the `launchctl bootstrap` command. Without that flag it writes nothing. It never runs
 `launchctl`. Load the job only with the owner present and the card in view.
+
+## Optional server ownership
+
+The default installer still expects the manually started server. `--own-server` instead writes a plist that asks
+`icuda-supervise` to launch `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU server SOCK`. The server is its direct
+child under a PTY, so its output is line-buffered in the job log. The supervisor gives its socket 10 s to appear
+(plus at most one bounded process check), verifies a clear, and only then starts `icudad --confirm-start`. It retains an exclusive `flock` on
+`${DARWIN_USER_TEMP_DIR}icuda-tinygpu-server.lock` while it owns the server. Any future iCuda server starter must use
+that same per-user lock around its process and socket checks and start; there are no other iCuda server starters today.
+
+Before starting, the supervisor refuses if a TinyGPU server process exists anywhere on the machine or the socket
+accepts. Once started, it checks the process set and the socket's device and inode. On a duplicate or changed socket,
+it logs an alert, asks icudad to clear and exit, and exits nonzero; it never signals the foreign process. It kills its
+own server after a verified clear in this case, because TinyGPU's ordinary exit unlinks the pathname and could otherwise
+remove a foreign listener's replacement socket. If the clear cannot be verified, the supervisor exits nonzero for
+operator attention without deliberately signalling its server. A server left running is detected by the next startup;
+its continued survival is not guaranteed if launchd or the operating system terminates the job's processes.
+
+On server death, it logs the status, starts two private `ioreg -l -w0` snapshots in the configured log directory at
+once and after five seconds, kills and reaps the icudad child whose upstream disappeared, restarts the server immediately,
+and requires another verified clear before starting a new icudad. It permits one restart per supervisor run; a second
+server death exits nonzero. launchd can restart a failed job at its configured throttle interval. Snapshot and restart
+do not prove a clear if the device or server is unavailable. If the server's state or a clear helper's reap is unknown,
+the supervisor refuses to start another session and exits nonzero; icudad's parent watch attempts its own clear if it is
+still alive. On an ordinary stop, icudad clears first, then the server
+is stopped and reaped. The 165 s ExitTimeOut includes the 100 s grace, 34.5 s clear bound, 5 s server stop, 2 s reap,
+13 s pending snapshot/reap bound and 8 s for process checks.
+
+**Owner switch-over:** with the card idle, stop the manually started server, install the `--own-server` plist and then
+bootstrap it. The installer only writes files and prints commands; it does not perform any of these steps. While this
+job is active, do not run macuda programs directly or `tools/tinygpu-server.sh`; use icudad's socket. The lock only
+coordinates cooperating starters. An uncooperative program can race between the checks and its own bind, and detection
+afterwards does not prevent a momentary duplicate. The private mock reproduction is documented in the queue 7 report.
+Actual dext access from a LaunchAgent child and restart-to-clear latency remain to be checked on the card by the owner.

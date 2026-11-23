@@ -3,7 +3,8 @@
 // server's socket, then exits so that launchd starts the pair again.
 //
 //   icuda-supervise --bmclear PATH (--sock PATH | --real) [--grace-s N] [--clear-deadline-ms N] [--no-clear-first]
-//                   -- ICUDAD [ICUDAD ARGS...]
+//                   [--server APP --snapshot-dir DIR [--server-wait-ms N]] -- ICUDAD [ICUDAD ARGS...]
+// Optional server ownership is implemented in server_owner.inc and documented in launchd/README.md.
 //
 // WHY A PARENT AND NOT launchd ALONE. launchd has no "run this when the job exits abnormally" hook (launchd.plist(5):
 // KeepAlive only restarts, throttled to once every ThrottleInterval, 10 s by default). The clear must come at once:
@@ -16,8 +17,7 @@
 // WHAT IT IS, kept small: one thread, no socket of its own (the clear's connection is the clear's), no signal handler
 // (signals are read from a kqueue, EVFILT_SIGNAL, with their delivery ignored), nothing in its descriptors reaches its
 // children (POSIX_SPAWN_CLOEXEC_DEFAULT; stdin /dev/null, stdout and stderr shared, which launchd points at the log).
-// It never signals anything but its own two children (icudad, by the pid posix_spawn gave it; the clear, only past its
-// own hard alarm), never starts a server, never touches TinyGPU.app.
+// In the default mode it never starts a server. The opt-in mode additionally owns and signals its own server child.
 //
 // THE STEPS
 //   1 the socket: --sock PATH, or --real (${DARWIN_USER_TEMP_DIR}tinygpu.sock from confstr, what launchd uses: launchd's
@@ -92,6 +92,7 @@ static uint64_t now_ms(void) {
 }
 static void usage(void) {
   fprintf(stderr, "usage: icuda-supervise --bmclear PATH (--sock PATH | --real) [--grace-s N] [--clear-deadline-ms N] [--no-clear-first]\n"
+                  "                       [--server APP --snapshot-dir DIR [--server-wait-ms N]]\n"
                   "                       -- ICUDAD [ICUDAD ARGS...]   (no --upstream: the supervisor adds it)\n"
                   "  exit: 0 icudad's own clear; 1 icudad died and the clear verified; 3 clear unverified or child unreaped;\n"
                   "        2 usage or refused setup; 4 icudad could not be started\n");
@@ -280,13 +281,20 @@ static int clear_unreaped(pid_t pid) {
   return 3;
 }
 
+#include "server_owner.inc"
+
 int main(int argc, char **argv) {
   int real = 0, clear_first = 1, iarg = -1;
   unsigned long grace_s = 100;
+  const char *server_app = NULL, *snapshot_dir = NULL;
+  unsigned long server_wait_ms = 10000;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--")) { iarg = i + 1; break; }
     if (!strcmp(argv[i], "--real")) real = 1;
     else if (!strcmp(argv[i], "--no-clear-first")) clear_first = 0;
+    else if (!strcmp(argv[i], "--server") && i + 1 < argc) server_app = argv[++i];
+    else if (!strcmp(argv[i], "--snapshot-dir") && i + 1 < argc) snapshot_dir = argv[++i];
+    else if (!strcmp(argv[i], "--server-wait-ms") && i + 1 < argc) server_wait_ms = arg_num("--server-wait-ms", argv[++i], 1, 60000);
     else if (!strcmp(argv[i], "--sock") && i + 1 < argc) g_sock = argv[++i];
     else if (!strcmp(argv[i], "--bmclear") && i + 1 < argc) g_bmclear = argv[++i];
     else if (!strcmp(argv[i], "--grace-s") && i + 1 < argc) grace_s = arg_num("--grace-s", argv[++i], 1, 3600);
@@ -305,6 +313,15 @@ int main(int argc, char **argv) {
     g_sock = rpath;
   }
   if (!*g_sock) usage();
+  if (server_app && (!clear_first || !snapshot_dir || snapshot_dir[0] != '/' || server_app[0] != '/' || access(server_app, X_OK))) {
+    say("refusing: --server requires an executable absolute app, --snapshot-dir ABSOLUTE, and clear-first"); return 2;
+  }
+  if (!server_app && snapshot_dir) usage();
+  if (server_app) {
+    int confirm = 0;
+    for (int i = iarg; i < argc; i++) if (!strcmp(argv[i], "--confirm-start")) confirm = 1;
+    if (!confirm) { say("refusing: --server requires icudad --confirm-start"); return 2; }
+  }
   if (access(g_bmclear, X_OK)) { say("refusing: the clear %s is not executable (%s): icudad is not started without it", g_bmclear, strerror(errno)); return 2; }
   if (access(argv[iarg], X_OK)) { say("refusing: icudad %s is not executable (%s)", argv[iarg], strerror(errno)); return 2; }
   int is_real = tg_is_real_socket(g_sock);
@@ -325,6 +342,19 @@ int main(int argc, char **argv) {
   }
   say("supervising icudad on %s%s; the clear: %s; stop grace %lu s, clear deadline %lu ms", g_sock, is_real ? " (the real server's socket)" : "",
       g_bmclear, grace_s, g_clear_deadline_ms);
+
+  if (server_app) {
+    int n = argc - iarg;
+    char **iv = calloc((size_t)n + 5, sizeof(*iv));
+    if (!iv) return 2;
+    for (int i = 0; i < n; i++) iv[i] = argv[iarg + i];
+    char parent[32]; snprintf(parent, sizeof(parent), "%d", (int)getpid());
+    iv[n] = "--upstream"; iv[n + 1] = (char *)g_sock;
+    iv[n + 2] = "--supervisor-pid"; iv[n + 3] = parent;
+    int result = owner_main(server_app, snapshot_dir, server_wait_ms, grace_s, iv);
+    free(iv);
+    return result;
+  }
 
   if (clear_first) {
     say("clear first, before icudad starts (a supervisor killed with icudad left nobody to clear)");

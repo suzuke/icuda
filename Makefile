@@ -145,24 +145,33 @@ $(B)/owntest: test/owntest.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
 # (icudad/supervise.c) starts icudad and runs the clear the moment icudad is gone by anything but its own exit 0.
 OWN_BIN := $(B)/icuda-bmclear $(B)/icuda-supervise
 all: $(OWN_BIN)
+all: $(B)/icuda-supervise-owner-test $(B)/FakeTinyGPU $(B)/owner-hold-client
 $(B)/icuda-bmclear: icudad/bmclear.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ icudad/bmclear.c $(CONN) $(COMMON)
-$(B)/icuda-supervise: icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
+$(B)/icuda-supervise: icudad/supervise.c icudad/server_owner.inc $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ icudad/supervise.c $(COMMON)
-$(B)/supervise-wait-test: test/supervise-wait-test.c icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
+# Private test build ignores real TinyGPU processes and refuses real sockets; it cannot be installed as the job.
+$(B)/icuda-supervise-owner-test: icudad/supervise.c icudad/server_owner.inc $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -DICUDAD_OWNER_TEST -o $@ icudad/supervise.c $(COMMON)
+$(B)/FakeTinyGPU: test/fake-owned-server.c mock/mock_tg.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ test/fake-owned-server.c $(COMMON)
+$(B)/owner-hold-client: test/owner-hold-client.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ test/owner-hold-client.c common/tgc.c $(COMMON)
+
+$(B)/supervise-wait-test: test/supervise-wait-test.c icudad/supervise.c icudad/server_owner.inc $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -DSUP_REAP_MS=150 -o $@ test/supervise-wait-test.c $(COMMON)
-$(B)/supervise-unreaped-test: test/supervise-unreaped-test.c icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
+$(B)/supervise-unreaped-test: test/supervise-unreaped-test.c icudad/supervise.c icudad/server_owner.inc $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -DSUP_REAP_MS=150 -o $@ test/supervise-unreaped-test.c $(COMMON)
-$(B)/supervise-unreaped-inject.o: icudad/supervise.c $(COMMON_H) | $(B)
+$(B)/supervise-unreaped-inject.o: icudad/supervise.c icudad/server_owner.inc $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -DSUP_REAP_MS=150 -Dkevent=icuda_q5_kevent -Dwaitpid=icuda_q5_waitpid -c $< -o $@
 $(B)/icuda-supervise-unreaped-inject: $(B)/supervise-unreaped-inject.o test/supervise-unreaped-inject.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ $(B)/supervise-unreaped-inject.o test/supervise-unreaped-inject.c $(COMMON)
-$(B)/supervise-status-seed.o: icudad/supervise.c $(COMMON_H) | $(B)
+$(B)/supervise-status-seed.o: icudad/supervise.c icudad/server_owner.inc $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -Dwaitpid=icuda_test_waitpid -c $< -o $@
 $(B)/icuda-supervise-status-seed: $(B)/supervise-status-seed.o test/supervise-status-seed.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ $(B)/supervise-status-seed.o test/supervise-status-seed.c $(COMMON)
 
-$(B)/supervise-watchfail.o: icudad/supervise.c $(COMMON_H) | $(B)
+$(B)/supervise-watchfail.o: icudad/supervise.c icudad/server_owner.inc $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -Dkevent=icuda_test_kevent -c $< -o $@
 $(B)/icuda-supervise-watchfail: $(B)/supervise-watchfail.o test/supervise-kevent-fail.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ $(B)/supervise-watchfail.o test/supervise-kevent-fail.c $(COMMON)
@@ -266,6 +275,7 @@ test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
 
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
+	bash test/owner-server-test.sh $(B)
 	$(B)/supervise-wait-test
 	$(B)/supervise-unreaped-test
 	bash test/supervise-unreaped-integration.sh $(B)
@@ -329,7 +339,7 @@ test-asan:
 	$(MAKE) B=$(BA) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" all
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
-	$(BA)/supervise-wait-test && $(BA)/supervise-unreaped-test && bash test/supervise-unreaped-integration.sh $(BA) && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
+	bash test/owner-server-test.sh $(BA) && $(BA)/supervise-wait-test && $(BA)/supervise-unreaped-test && bash test/supervise-unreaped-integration.sh $(BA) && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/bmclear-test.sh $(BA) && bash test/own-crash-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \

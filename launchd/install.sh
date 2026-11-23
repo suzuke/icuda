@@ -3,7 +3,7 @@
 # Loading is the human's step, printed at the end (launchd/README.md).
 #
 #   launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix DIR
-#                      [--agents-dir DIR] [--listen PATH] [--log PATH] [--build DIR] [--label NAME]
+#                      [--agents-dir DIR] [--listen PATH] [--log PATH] [--build DIR] [--label NAME] [--own-server]
 #
 #   --prefix DIR      the binaries go to DIR/libexec/icuda/ (icudad, icuda-supervise, icuda-bmclear); absolute
 #   --agents-dir DIR  where the plist goes (default ~/Library/LaunchAgents); absolute
@@ -18,11 +18,12 @@
 set -u
 die() { echo "install: $*" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-OK=0 PREFIX= AGENTS="$HOME/Library/LaunchAgents" LISTEN="$HOME/Library/Application Support/icuda/icudad.sock"
+OK=0 OWN_SERVER=0 PREFIX= AGENTS="$HOME/Library/LaunchAgents" LISTEN="$HOME/Library/Application Support/icuda/icudad.sock"
 LOG="$HOME/Library/Logs/icuda/icudad.log" BUILD="$HERE/build" LABEL=local.icuda.icudad
 while [ $# -gt 0 ]; do
   case $1 in
   --i-understand-this-writes-a-launch-agent) OK=1 ;;
+  --own-server) OWN_SERVER=1 ;;
   --prefix) PREFIX=${2-}; shift ;;
   --agents-dir) AGENTS=${2-}; shift ;;
   --listen) LISTEN=${2-}; shift ;;
@@ -61,8 +62,12 @@ fi
 mkdir -p "$DEST" "$AGENTS" "$(dirname "$LOG")" || die "cannot create the directories"
 for x in icudad icuda-supervise icuda-bmclear; do install -m 0755 "$BUILD/$x" "$DEST/$x" || die "cannot copy $x to $DEST"; done
 TMP=$(mktemp "$AGENTS/.$LABEL.XXXXXX") || die "mktemp in $AGENTS"
+SERVERARGS=
+if [ "$OWN_SERVER" = 1 ]; then
+  SERVERARGS="<string>--server</string><string>/Applications/TinyGPU.app/Contents/MacOS/TinyGPU</string><string>--snapshot-dir</string><string>$(dirname "$LOG")</string>"
+fi
 sed -e "s|@LABEL@|$LABEL|g" -e "s|@SUPERVISE@|$DEST/icuda-supervise|g" -e "s|@BMCLEAR@|$DEST/icuda-bmclear|g" \
-    -e "s|@ICUDAD@|$DEST/icudad|g" -e "s|@LISTEN@|$LISTEN|g" -e "s|@LOG@|$LOG|g" "$HERE/launchd/icudad.plist.in" > "$TMP" || { rm -f "$TMP"; die "sed"; }
+    -e "s|@ICUDAD@|$DEST/icudad|g" -e "s|@LISTEN@|$LISTEN|g" -e "s|@LOG@|$LOG|g" -e "s|@SERVERARGS@|$SERVERARGS|g" "$HERE/launchd/icudad.plist.in" > "$TMP" || { rm -f "$TMP"; die "sed"; }
 if grep -q '@[A-Z]*@' "$TMP"; then rm -f "$TMP"; die "a placeholder was left in the plist"; fi
 plutil -lint "$TMP" >/dev/null || { rm -f "$TMP"; die "the plist does not pass plutil -lint"; }
 chmod 644 "$TMP" && mv "$TMP" "$PLIST" || die "cannot write $PLIST"
@@ -73,6 +78,6 @@ install: NOTHING WAS LOADED. To start it (with the owner present, the card in vi
   launchctl bootstrap gui/$(id -u) $(printf '%q' "$PLIST")
   launchctl print gui/$(id -u)/$LABEL | grep -E 'state|pid|last exit'
   tail -f $(printf '%q' "$LOG")
-To stop it: launchctl bootout gui/$(id -u)/$LABEL   (SIGTERM to the supervisor, passed on to icudad; ExitTimeOut 150 s)
+To stop it: launchctl bootout gui/$(id -u)/$LABEL   (SIGTERM to the supervisor, passed on to icudad; ExitTimeOut 165 s)
 Drivers connect to: $LISTEN
 EOF
