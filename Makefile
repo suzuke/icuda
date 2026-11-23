@@ -295,6 +295,7 @@ test-xport-red: check-macuda-xport
 
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
+	python3 test/preflight-test.py
 	bash test/owner-server-test.sh $(B)
 	$(B)/cold-test
 	$(B)/cold-reap-test
@@ -345,7 +346,7 @@ test-readonly: all
 	bash test/readonly-script-test.sh $(B)
 
 # test/card/kill-client.sh (the card fault test, roadmap 1a step 3) end to end on mocks: mock_tg at a fake
-# ${TMPDIR}tinygpu.sock, card_fakeclient in place of macuda's client, stubs for macuda's preflight and the process
+# ${TMPDIR}tinygpu.sock, card_fakeclient in place of macuda's client, stubs for iCuda's preflight and the process
 # checks. Nothing here touches the real server's socket, TinyGPU.app or a macuda GPU tool.
 test-own-isolation: $(B)/icudad $(B)/mock_tg $(B)/owntest
 	bash test/own-isolation.sh $(B)

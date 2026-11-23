@@ -16,9 +16,12 @@ Mac 不會 panic。為了讓結果只能歸功於 icudad，macuda 的三道保�
 如果 icudad 在用戶端還活著時消失，看門狗的 `tinynv-bmclear` 會在 icudad 的 socket 上啟動 TinyGPU.app，
 變成真伺服器之外的第二個伺服器。這個變數讓它啟動不了。macuda 自己的測試也是這樣設定的。
 
-## 指令（在 iCuda 的 `feat/card-fault-test` worktree）
+## 指令（在 iCuda 的 worktree 根目錄）
+
+執行前設定 `KC_MODEL` 為現有模型的絕對路徑；實測模型是 Qwen2.5-0.5B-Instruct q8_0 和 Qwen2.5-7B-Instruct Q4_K_M。
 
 ```sh
+export KC_MODEL=/absolute/path/to/model.gguf
 make
 test/card/kill-client.sh --dry-run          # 兩階段的完整計畫和啟動方式，這一步什麼都不會執行
 ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --no-kill   # 第一階段
@@ -26,7 +29,7 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 ```
 
 這兩個環境變數代表人的同意，腳本自己不會設定。前者只交給 icudad，後者只交給最後直接讀卡的 robench，用戶端和 preflight
-兩個都拿不到。真 socket 上不接受 `MACUDA`、`ICUDA_BUILD` 指到預設以外的地方、任何 `KC_` 測試開關，也不接受 `--foreground`。
+兩個都拿不到。真 socket 的實際執行不接受 `MACUDA`、`ICUDA_BUILD` 指到預設以外的地方、任何 `KC_` 測試開關，也不接受 `--foreground`。`--dry-run` 只印計畫，可以顯示不同的 `MACUDA`。
 
 **啟動方式：腳本會自己脫離。** 檢查通過後，它用 double fork 加 setsid 在獨立的 session 裡重新啟動自己。SIGHUP 忽略，
 stdin 是 `/dev/null`，輸出全部寫進 `<run dir>/run.log`。然後印出 run 目錄、`run.pid` 和一行 watch 指令，立刻返回。
@@ -47,8 +50,8 @@ watch 印出 `NO RUN PID` 時，代表脫離後的 run 在 120 秒內沒有寫�
 1. 從 run.log 找出 pid：`grep -E "icudad pid|client pid|kernel log reader pid" <run dir>/run.log`。
    用 `ps -p <pid>` 看各自還在不在。kernel log reader 還在的話，`kill <它的 pid>`。
 2. **icudad 已經不在**：卡可能還在 bus master，立刻跑一次性清除，然後跳到第 5 步：
-   `../macuda/cuda-shim/build/shim-sm_86/nv/tinynv-bmclear --sock "${TMPDIR%/}/tinygpu.sock" --no-start --timeout 8`
-   （`shim-sm_86` 是現在接的卡；run.log 的 OPERATOR STEPS 印的是當次的確切路徑。exit 0 代表 bus master 已關。）
+   `ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real`
+   （run.log 的 OPERATOR STEPS 印出當次的確切路徑。exit 0 代表 bus master 已關並讀回確認。）
 3. 用戶端還在：讓它跑完（第一階段），或 `kill -KILL <client pid>`（第二階段）。接著在 `<run dir>/icudad.log`
    等到 `teardown of client 2 done`。
 4. `kill -TERM <icudad pid>`，然後看 `<run dir>/icudad.log`：
@@ -57,11 +60,12 @@ watch 印出 `NO RUN PID` 時，代表脫離後的 run 在 120 秒內沒有寫�
 5. icudad 退出後（或第 2 步之後），直接向伺服器讀一次：
    `env -u ICUDAD_REAL_CARD_OK ICUDAD_REAL_READONLY_OK=1 perl -e '$SIG{INT} = $SIG{TERM} = $SIG{HUP} = "IGNORE"; exec { $ARGV[0] } @ARGV' build/robench "${TMPDIR%/}/tinygpu.sock" 1 1`
    exit 0 而且 `pci_command_before` 的 bit 2 是 0 才算清掉。exit 3 代表 bus master 還開著，立刻跑第 2 步的一次性清除，再讀一次。
-6. 跑 macuda 的 `sh ../macuda/tools/preflight.sh`，保留整個 run 目錄。
+6. 跑 iCuda 的 `sh tools/preflight.sh`，保留整個 run 目錄。
+
 
 ## 會發生什麼，要多久
 
-1. 跑 macuda 的 preflight。確認伺服器的 socket 只有伺服器自己拿著、沒有其他 GPU 程式，並記下 TinyGPU 的 pid。
+1. 跑 iCuda 的 preflight。確認伺服器的 socket 只有伺服器自己拿著、沒有其他 GPU 程式，並記下 TinyGPU 的 pid。
 2. 啟動 `icudad --card`。先用 robench 透過 icudad 讀一次 PCI_COMMAND（只讀），icudad 會順便清一次，這時還沒有任何映射。
 3. 透過 icudad 跑 macuda 的 `llama-simple-null`（qwen2.5-0.5b，`-ngl 99`）。第一階段生成 128 個 token 後自己結束；
    第二階段生成 8000 個，開始生成後 1 到 4 秒送 SIGKILL。送之前用 `lsof -a -U -p` 確認三件事：
@@ -91,18 +95,18 @@ watch 印出 `NO RUN PID` 時，代表脫離後的 run 在 120 秒內沒有寫�
 凍結時拔外接盒的線會怎樣沒有測過，先不要拔。重開機後：保留 `logs/card-fault-<時間>/`（腳本在每個關鍵步驟後都會 `sync`）。
 收集 `log show --style syslog --start "<日期> <開始時間>" --predicate 'eventMessage CONTAINS "DART" OR eventMessage CONTAINS "apciec"'`、
 `/Library/Logs/DiagnosticReports/` 裡最新的 panic 報告，以及 `ioreg -l -w0 | grep -o '"pci-dart-error-data" = <[0-9a-f]*>'`。
-然後在 macuda 跑 `sh tools/preflight.sh`。重開機後它會說「a new dext instance」並 ABORT，這是正常的提醒。
+然後在 iCuda worktree 跑 `sh tools/preflight.sh`。重開機後它會說「a new dext instance」並 ABORT，這是正常的提醒。
 只有 preflight 自己要求時才跑 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight。
 
 **OPERATOR STEPS，icudad 還活著**（WEDGED、某一步逾時、kill 前的檢查沒過，或腳本被中斷）：照它印的步驟做。
 **不要關 icudad，也不要動 TinyGPU 伺服器。** icudad 抓著伺服器的 session，dext 就不會在卡可能還在 DMA 時拆掉映射。
 伺服器恢復回應時，icudad 會自己清掉 bus master 並記一行 `WEDGED -> recovered`。一直不恢復的話，在看得到卡的情況下二選一：
-重開機（最安全）；或 `kill -KILL <icudad pid>` 後馬上跑印出的 `tinynv-bmclear` 指令。後者在兩個動作之間有一段空窗，風險要自己接受。
+重開機（最安全）；或 `kill -KILL <icudad pid>` 後馬上跑印出的 `icuda-bmclear` 指令。後者在兩個動作之間有一段空窗，風險要自己接受。
 
 **OPERATOR STEPS 說 `icudad (pid N) is GONE`**：icudad 已經不在，沒有人擋在卡和 dext 的拆除之間。**立刻**跑它印出的一次性清除：
 
 ```sh
-<macuda>/cuda-shim/build/shim-<arch>/nv/tinynv-bmclear --sock <TMPDIR>tinygpu.sock --no-start --timeout 8
+ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real
 ```
 
 exit 0 代表 bus master 已關閉。接著跑 preflight，再看 `icudad.log` 找出它為什麼消失。這時用戶端是因為 icudad 不在才結束的，
@@ -183,7 +187,7 @@ mock 排練中，supervisor 觀察到 icudad 死亡後 0 ms 開始派送清除�
 - **FAIL（exit 1）**：括號裡寫原因。如果看到 `!!!!! the supervisor's clear did NOT verify bus master off`，**立刻**跑它印出的那一行：
 
 ```sh
-ICUDA_BMCLEAR_REAL_OK=1 <iCuda>/build/icuda-bmclear --sock <TMPDIR>tinygpu.sock
+ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real
 ```
 
 `icuda-bmclear` 的 exit 0 代表 bus master 已關閉並讀回確認；7 代表讀回時 bit 2 還在；3 是連不上；4 是連上了但伺服器沒有服務它

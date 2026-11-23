@@ -7,7 +7,7 @@
 
 用 iCuda 自己的函式庫連結出來的 `llama-simple`，在 3060 上跑 Qwen2.5-0.5B q8_0，生成 32 個 token。
 用戶端完全不用 macuda 的函式庫：`libicuda.a`、`libicudart.a`、`libicublas.a` 和 sm_86 的 kernel 都是這個 repo 建出來的，
-macuda 只提供 llama.cpp 原始碼、模型檔、GSP 韌體和 preflight。
+llama.cpp 原始碼可由 macuda 提供；模型由使用者指定，韌體和 preflight 使用 iCuda 的路徑。
 
 流程借用故障測試第一階段的那一套，同一支腳本加 `--run-model`：preflight、`icudad --card`、robench 探測、用戶端透過 icudad 跑完、
 icudad 清 bus master 並讀回、SIGTERM 再清一次、直接讀卡、preflight、kernel 的 DART 行、TinyGPU pid 前後比對。
@@ -17,7 +17,7 @@ watch 指令、`THE RUN DIED WITHOUT DONE`、`NO RUN PID` 的處理方式，和�
 多出來的只有三件事：
 
 - 用戶端換成 `build/first-model/bin/llama-simple`，不經過 macuda 的 `pick-bin.sh`。
-- 用戶端帶 `TINYNV_FW_DIR=../macuda/cuda-shim/libtinynv/third_party/firmware`（libicuda 沒有內建韌體路徑，
+- 用戶端帶 `TINYNV_FW_DIR=${ICUDA_FW_DIR:-$PWD/build/firmware}`（libicuda 沒有內建韌體路徑，
   每個檔案都會先對 sha256 pin），並且拿掉 `ICUDA_NULL_DEVICE`，不可能以 null 模式「假裝成功」。
 - preflight 通過後，先用同一個 binary、同樣的參數、**不設 `TINYNV_SOCKET`** 跑一次 CPU 參考（`cpu-ref.out`）。
   沒有 socket 時 libicuda 開的是 null device，shim 回報沒有 CUDA 裝置，llama.cpp 改用 CPU，任何 socket 都不會被碰到。
@@ -30,6 +30,8 @@ iCuda 的 libicuda 刻意沒有這些（design.zh-TW.md 已定案的決定 1）�
 ## 開跑前（在這個 worktree 根目錄）
 
 ```sh
+export KC_MODEL=/absolute/path/to/model.gguf   # tested: Qwen2.5-0.5B-Instruct q8_0 / Qwen2.5-7B-Instruct Q4_K_M
+bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
 git log -1 --format=%h                         # 記下 commit
 bash toolchain/llama.sh --llama ../macuda/llama.cpp --build "$PWD/build/llama-null"   # llama.cpp CPU 樹，macuda 的 checkout 不會被寫入
 make -j8 && make -j8 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
@@ -57,9 +59,9 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 
 ```
 env -u <呼叫端環境裡每一個 TINYNV_*、ICUDA_*、ICUDAD_* 變數> \
-  TINYNV_FW_DIR=<macuda>/cuda-shim/libtinynv/third_party/firmware \
+  TINYNV_FW_DIR="${ICUDA_FW_DIR:-$PWD/build/firmware}" \
   TINYNV_SOCKET=/tmp/icuda-card.XXXXXX/icudad.sock TINYGPU_APP=/nonexistent/icuda-card-test/TinyGPU \
-  <setsid> build/first-model/bin/llama-simple -m <macuda>/models/qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 "The capital of France is"
+  <setsid> build/first-model/bin/llama-simple -m "$KC_MODEL" -ngl 99 -n 32 "The capital of France is"
 ```
 
 用戶端的環境是洗過的：呼叫端的 `TINYNV_*`、`ICUDA_*`、`ICUDAD_*` 全部拿掉（例如 `TINYNV_ARCH_CHECK=0`、
@@ -96,7 +98,7 @@ CPU 參考在這台 Mac 上是：
 ## 失敗時
 
 **畫面凍結、panic、OPERATOR STEPS、`icudad ... is GONE`、`!!!!! BUS MASTER IS ON`**：完全照
-`docs/card-fault-test.zh-TW.md` 的「出事時」處理。一次性清除用 macuda 的 `tinynv-bmclear`（OPERATOR STEPS 會印出確切路徑）。
+`docs/card-fault-test.zh-TW.md` 的「出事時」處理。一次性清除在 worktree 根目錄執行 `ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real`（OPERATOR STEPS 也會印出確切路徑）。
 
 **VERDICT: FAIL，但卡已經清乾淨**（`icudad's clear` 是 `bus master off`、直接讀卡 bit 2 已清、preflight OK、pid 沒變）：
 卡是安全的，問題在用戶端。依括號裡的原因看 `<run dir>/client.err`：
@@ -104,7 +106,7 @@ CPU 參考在這台 Mac 上是：
 - `the crash handler is not installed for SIG...`：程序裡有訊號裝不上 libicuda 的處理器，libicuda 就不開卡（在 bus master
   之前拒絕，`test_crash_gate`）。回報那一行。舊的訊息 `the crash handler could not be installed, so the card is not opened: `
   （冒號後面是空的）代表 binary 是本分支修正前連結的，重新連結。
-- `firmware ... is missing` 或 hash 不符：`TINYNV_FW_DIR` 指錯，或 macuda 的韌體檔變了。
+- `firmware ... is missing` 或 hash 不符：`TINYNV_FW_DIR` 指錯，或韌體檔變了。
 - `this binary carries sm_120 code, which cannot run on ...`：用到了 sm_120 的 build，用 `build/sm86` 重新連結。
   `architecture ... is not one this driver knows`：讀到的卡不是 3060（或讀錯了），回報那一行。
 - `libtinynv: boot stage failed: ...`、`GPU LOST`、`session LOST`：開卡途中失敗。記下那一行和 `icudad.log` 裡 client 2 那一段，
@@ -114,7 +116,7 @@ CPU 參考在這台 Mac 上是：
 **INCONCLUSIVE（exit 2）**：用戶端沒有開過 bus master，代表卡根本沒被用到（通常是開卡前就失敗）。看 `client.err` 的第一個錯誤。
 不要只是重跑：同樣的原因會再出現一次。
 
-重跑前一律先跑 macuda 的 `sh tools/preflight.sh`，確認 VERDICT OK、TinyGPU 的 pid 還是同一個。
+重跑前一律先跑 iCuda 的 `sh tools/preflight.sh`，確認 VERDICT OK、TinyGPU 的 pid 還是同一個。
 
 ## 已經在 mock 上排練過的
 

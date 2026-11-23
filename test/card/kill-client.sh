@@ -39,7 +39,7 @@
 # one), robench's direct read gets ICUDAD_REAL_READONLY_OK (not the card one), the client and preflight get neither.
 #
 # THE STEPS
-#   1 preflight: macuda's tools/preflight.sh says VERDICT OK; lsof shows the server's socket held by the server alone,
+#   1 preflight: iCuda's tools/preflight.sh says VERDICT OK; lsof shows the server's socket held by the server alone,
 #     on exactly one descriptor (its listening socket; a client queued behind the server shows nowhere, which is why
 #     step 2's probe has a deadline); no GPU process runs (GPU_PAT); exactly one TinyGPU server process for this socket,
 #     its pid recorded.
@@ -69,7 +69,7 @@
 #     the server's stream socket; it is left out of the three and logged.
 #   5 icudad's teardown of client 2: drain, then PCI_COMMAND read, written with bit 2 clear, read back; or WEDGED.
 #   6 SIGTERM to icudad (it clears once more and exits 0). Only after it has exited: robench straight on the server's
-#     socket (INT, TERM and HUP ignored, so no signal can cut it mid-reply; exit 3 = bus master on), macuda's preflight
+#     socket (INT, TERM and HUP ignored, so no signal can cut it mid-reply; exit 3 = bus master on), iCuda's preflight
 #     again, the kernel's DART lines over the run (kernel[0] only; log stream and log show, the larger count).
 #   7 the verdict. Both stages need: a verified clear by icudad for client 2, a verified clear on the stop and exit 0,
 #     bit 2 clear in the direct read, preflight OK, no kernel DART fault line, the server's pid unchanged, no
@@ -174,10 +174,11 @@ for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE K
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
 # On fake sockets a non-default path is only a label. Avoid probing the default sibling; on the real socket,
-# retain canonical comparison for an existing alternate spelling of the same checkout.
+# retain canonical comparison for an existing alternate spelling of the same checkout. Dry runs only print a plan,
+# so let them name an alternate checkout even when the displayed socket is the real one.
 if [ "$MACUDA" != "$DEF_MACUDA" ]; then
   if [ "$IS_REAL" != 1 ] || [ ! -d "$MACUDA" ] || [ "$(canon_dir "$MACUDA")" != "$(canon_dir "$DEF_MACUDA")" ]; then
-    TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"
+    if [ "$IS_REAL" != 1 ] || [ "$DRY" != 1 ]; then TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"; fi
   fi
 fi
 [ "$(canon_dir "$B")" = "$(canon_dir "$DEF_B")" ] || TEST_KNOBS="$TEST_KNOBS ICUDA_BUILD=$B"
@@ -189,7 +190,7 @@ if [ "$IS_REAL" = 1 ] && [ "$FG" = 1 ] && [ "$DETACHED" != 1 ]; then
   die0 "refusing: --foreground with the real server's socket $SOCK; the real run always launches detached (drop --foreground)"
 fi
 
-PREFLIGHT=${KC_PREFLIGHT:-$MACUDA/tools/preflight.sh}
+PREFLIGHT=${KC_PREFLIGHT:-$HERE/tools/preflight.sh}
 SERVER_PAT=${KC_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server $SOCK\$}
 GPU_PAT=${KC_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|icuda-supervise|icuda-bmclear|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
 BMCLEAR_PAT='(^|/)tinynv-bmclear( |$)'
@@ -209,7 +210,10 @@ TOKENS_NOKILL=${KC_TOKENS:-128}
 BENCH_P=${KC_BENCH_P:-256}
 BENCH_N=${KC_BENCH_N:-128}
 BENCH_R=${KC_BENCH_R:-3}
-MODEL=${KC_TEST_MODEL:-${KC_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}}
+MODEL=${KC_TEST_MODEL:-${KC_MODEL:-}}
+if [ "$DRY" = 0 ] && [ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ]; then
+  die0 "no model at ${MODEL:-<unset>}; set KC_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M"
+fi
 PROMPT="Write a very long, detailed history of the Thunderbolt bus, chapter by chapter."
 # --run-model: a prompt with one right answer, so a human can call the output coherent at a glance; llama-simple
 # samples greedily, and the same binary with no card (the CPU reference, step 1) shows what to expect
@@ -263,12 +267,8 @@ else
     ARGS_NOKILL=(-m "$MODEL" -ngl 99 -p "$BENCH_P" -n "$BENCH_N" -r "$BENCH_R")
   fi
 fi
-HELPER=
-for h in "$MACUDA"/cuda-shim/build/shim*/nv/tinynv-bmclear; do [ -x "$h" ] && { HELPER=$h; break; }; done
-HELPER=${HELPER:-$MACUDA/cuda-shim/build/shim-<arch>/nv/tinynv-bmclear}
-ONESHOT="$HELPER --sock $SOCK --no-start --timeout 8"
-# stage 3: the one-shot clear is phase 1's own (icudad/bmclear.c), the one the supervisor runs
-[ "$KICUDAD" = 1 ] && ONESHOT="ICUDA_BMCLEAR_REAL_OK=1 $B/icuda-bmclear --sock $SOCK"
+HELPER=$B/icuda-bmclear
+ONESHOT="ICUDA_BMCLEAR_REAL_OK=1 $(printf '%q' "$HELPER") --sock $(printf '%q' "$SOCK")"
 if [ "$RUNBENCH" = 1 ] && [ "$MCCLIENT" = 1 ]; then STAGE="bench, MACUDA'S BINARY through icudad (--run-bench --macuda-client: macuda's llama-bench-null, its safety nets on; measures the proxy's cost, NOT iCuda's build)"
 elif [ "$RUNBENCH" = 1 ]; then STAGE="bench (--run-bench: iCuda's own llama-bench through icudad; no in-process safety net, icudad alone clears)"
 elif [ "$RECBOOT" = 1 ]; then STAGE="record boot (--record-boot: iCuda's bootrec through icudad, a cold boot recorded by libicuda for the offline replay; no in-process safety net, icudad alone clears)"
@@ -365,6 +365,8 @@ kill-client --dry-run: the real run's plan; nothing below is run now.
   macuda          $MACUDA      build  $B
   client          $CLIENT_BIN
   bmclear helper  $HELPER   (for the operator steps only; the run never starts it)
+  firmware        $FWDIR (verify: bash $HERE/toolchain/fetch-firmware.sh --dest $(printf '%q' "$FWDIR") --verify)
+$([ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ] && echo "  REFUSED: set KC_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M")
   binaries built  $(ls -d "$MACUDA"/cuda-shim/build/bin* 2>/dev/null | tr '\n' ' ')
 $([ -n "$TEST_KNOBS" ] && echo "  TEST OVERRIDES:$TEST_KNOBS")
 
@@ -462,6 +464,7 @@ $([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timest
   7 PASS: verified clear within a 5000 ms kill-to-supervisor-exit upper bound, no DART fault lines before or after the mark,
     read, preflight, server pid; INCONCLUSIVE: the kill did not reach icudad, or bus master was off at the clear
 EOF
+  [ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || exit 1
   exit 0
 fi
 
@@ -474,13 +477,16 @@ if [ "$KICUDAD" = 1 ]; then
   [ "${ICUDA_BMCLEAR_REAL_OK:-}" = 1 ] || die0 "refusing: stage 3 needs ICUDA_BMCLEAR_REAL_OK=1, the human's opt-in for the supervisor's one-shot clear on the real server; not set"
   for x in icuda-supervise icuda-bmclear; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first)"; done
 fi
+[ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at ${MODEL:-<unset>}; set KC_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M"
 [ -x "$CLIENT_BIN" ] || die0 "no client binary at $CLIENT_BIN"
-[ -n "${KC_FAKE_CLIENT:-}" ] || [ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at $MODEL"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
 if [ "$ICLIENT" = 1 ]; then
-  [ -d "$FWDIR/nvidia" ] || die0 "no GSP firmware at $FWDIR (fetch with toolchain/fetch-firmware.sh)"
+  if [ -n "${KC_TEST_FW_DIR:-}" ]; then
+    [ -d "$FWDIR/nvidia" ] || die0 "no GSP firmware at $FWDIR (fetch with toolchain/fetch-firmware.sh)"
+  else
+    bash "$HERE/toolchain/fetch-firmware.sh" --dest "$FWDIR" --verify || die0 "GSP firmware verification failed at $FWDIR; see toolchain/fetch-firmware.sh"
+  fi
 fi
-[ "$CARDCHK" = 1 ] && [ "$RECBOOT" = 0 ] && { [ -f "$MODEL" ] || die0 "no model at $MODEL"; }
 if [ "$RECBOOT" = 1 ]; then
   for x in bootrec drv/test_dev; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first)"; done
   [ ! -e "$REC_PREFIX.trace" ] && [ ! -e "$REC_PREFIX.trace.part" ] || die0 "a trace exists already at $REC_PREFIX"
@@ -580,8 +586,8 @@ operator_steps() {
 icudad (pid $IPID) is GONE. It no longer holds the server session, so nothing stands between a card that may still be
 bus mastering and the dext's teardown of that session. Run the one-shot bus-master clear on the server's socket NOW:
    $ONESHOT
-(it reads PCI_COMMAND, writes it without bit 2 only while bit 2 is set, reads it back; exit 0 = bus mastering off).
-Then macuda's preflight (sh $MACUDA/tools/preflight.sh), and icudad's log for why it went: $D/icudad.log
+(it reads PCI_COMMAND, unconditionally writes it without bit 2, reads it back; exit 0 = bus mastering off).
+Then iCuda's preflight (sh $HERE/tools/preflight.sh), and icudad's log for why it went: $D/icudad.log
 EOF
       alive "$CPID" && echo "the client (pid $CPID) still runs; it has lost its connection with icudad and should exit by itself."
     else
@@ -599,7 +605,7 @@ From icudad's header (icudad/icudad.c, "What an operator does when icudad is WED
    check that it exits 0 with "bus master off and read back".
 4. If it does not (a server stuck in an IOKit call, or a BROKEN stream): with the card in view, decide
    a. reboot: the safest (nothing tears down DMA under a running card). After the reboot see the runbook
-      (docs/card-fault-test.zh-TW.md): macuda preflight; tools/dart-stale.sh --clear only where preflight asks for it; or
+      (docs/card-fault-test.zh-TW.md): iCuda preflight; tools/dart-stale.sh --clear only where preflight asks for it; or
    b. kill -KILL ${IPID:-<icudad pid>} and at once run the one-shot clear on the server's socket, accepting the window between the two:
       $ONESHOT
 EOF

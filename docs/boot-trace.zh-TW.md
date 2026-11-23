@@ -102,7 +102,7 @@ gate 的指令（`make test` 裡的 `run.sh` 跑 `test_dev`；有 divergence 或
 
 ```sh
 ICUDA_TRACE=$HOME/icuda-card-logs/icuda-trace/card-fault-20261121-142141-record/boot \
-ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 make -j2 test
+ICUDA_FW_DIR=${ICUDA_FW_DIR:-$PWD/build/firmware} nice -n 19 make -j2 test
 ```
 
 只跑 driver 的離線測試（約 25 秒，含 test_dev）：
@@ -110,13 +110,13 @@ ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 
 ```sh
 nice -n 19 make -j2 drv-tests
 ICUDA_TRACE=$HOME/icuda-card-logs/icuda-trace/card-fault-20261121-142141-record/boot \
-ICUDA_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware nice -n 19 bash libicuda/test/drv/run.sh build
+ICUDA_FW_DIR=${ICUDA_FW_DIR:-$PWD/build/firmware} nice -n 19 bash libicuda/test/drv/run.sh build
 ```
 
 或者只跑那一個測試（exit 0 才算過）：
 
 ```sh
-TINYNV_SOCKET= TINYNV_FW_DIR=$PWD/../macuda/cuda-shim/libtinynv/third_party/firmware \
+TINYNV_SOCKET= TINYNV_FW_DIR=${ICUDA_FW_DIR:-$PWD/build/firmware} \
   build/drv/test_dev "$HOME/icuda-card-logs/icuda-trace/card-fault-20261121-142141-record/boot"
 ```
 

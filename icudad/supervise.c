@@ -246,7 +246,7 @@ static int run_clear(const char *why, uint64_t t_seen) {
   uint64_t t0 = now_ms();
   pid_t pid;
   int rc = spawn(&pid, argv);
-  if (rc) { say("CLEAR NOT RUN: %s could not be started (%s), after %s. Operator: run it by hand now: %s --sock %s", g_bmclear, strerror(rc), why, g_bmclear, g_sock); return -1; }
+  if (rc) { say("CLEAR NOT RUN: %s could not be started (%s), after %s. Operator: run it by hand now: ICUDA_BMCLEAR_REAL_OK=1 \"%s\" --sock \"%s\"", g_bmclear, strerror(rc), why, g_bmclear, g_sock); return -1; }
   say("one-shot clear started (pid %d) %llu ms after observing %s: %s --sock %s --deadline-ms %s", (int)pid, (unsigned long long)(t0 - t_seen), why, g_bmclear,
       g_sock, dl);
   int poll_exit = watch_exit(pid);
@@ -266,9 +266,10 @@ static int run_clear(const char *why, uint64_t t_seen) {
   describe(st, d, sizeof(d));
   int x = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
   say("one-shot clear %s after %llu ms: %s", d, (unsigned long long)(now_ms() - t0),
-      x == 0 ? "bus master read back OFF"
-             : "bus master NOT confirmed off (see its line above). Operator: read icuda-bmclear's exit status in icudad/bmclear.c; "
-               "with the card in view, run it again by hand, then macuda's preflight");
+      x == 0 ? "bus master read back OFF" : "bus master NOT confirmed off (see its line above)");
+  if (x != 0)
+    say("Operator: with the card in view, run ICUDA_BMCLEAR_REAL_OK=1 \"%s\" --sock \"%s\"; then run iCuda's tools/preflight.sh. "
+        "See icudad/bmclear.c for exit statuses", g_bmclear, g_sock);
   return x;
 }
 

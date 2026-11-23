@@ -2,7 +2,7 @@
 # make test-card-mock: test/card/kill-client.sh end to end on mocks. Each case gets a mock_tg listening at a fake
 # ${TMPDIR}tinygpu.sock (the script runs with TMPDIR set to the case's fresh directory), so the script, icudad --card
 # and robench all take the real-socket path and its opt-ins, while the real server's socket is never named. The client
-# is build/card_fakeclient (test/card/fakeclient.c) in place of macuda's llama-simple-null; macuda's preflight, the
+# is build/card_fakeclient (test/card/fakeclient.c) in place of macuda's llama-simple-null; iCuda's preflight, the
 # server pgrep and the GPU-process pgrep are stubs; there is no kernel log. Nothing here touches TinyGPU.app. Cases run
 # the script with --foreground, except case 17, which launches it detached as the real run does and kills the launcher.
 #   usage: test/card/kill-client-test.sh BUILD_DIR
@@ -143,7 +143,7 @@ rc=$?
 L=$(logdir stuck)
 check '[ $rc = 1 ] && has "$D/stuck.out" "VERDICT: FAIL" && has "$D/stuck.out" "icudad is WEDGED"' "exit 1, FAIL, because icudad is WEDGED (got $rc)"
 check 'has "$D/stuck.mock.log" "mock: PCI_COMMAND=0x0006 after CFG_WRITE" && has "$D/stuck.mock.log" "FAULT bmstuck"' "the client's write turned bus mastering on; the clear was ignored"
-check 'has "$D/stuck.out" "==== OPERATOR STEPS" && has "$D/stuck.out" "Leave icudad running" && has "$D/stuck.out" "--no-start --timeout 8"' "the operator steps are printed"
+check 'has "$D/stuck.out" "==== OPERATOR STEPS" && has "$D/stuck.out" "Leave icudad running" && grep -qF "ICUDA_BMCLEAR_REAL_OK=1 $B/icuda-bmclear --sock $D/stuck/tinygpu.sock" "$D/stuck.out"' "the operator steps are printed"
 check '[ "$(icudads stuck)" = 1 ]' "icudad is left running"
 check 'has "$(logdir stuck)/DONE" "exit=1" && has "$(logdir stuck)/DONE" "STOPPED: icudad is WEDGED"' "DONE says it stopped, and why"
 check '! has "$L/icudad.log" "SIGTERM" && [ ! -e "$L/after-read.txt" ] && [ ! -e "$L/preflight-after.txt" ]' "no SIGTERM was sent; no direct read and no second preflight"
@@ -202,8 +202,10 @@ for knob in MB_TEST_MODEL MB_TEST_GIT_REPO; do
   [ "$rc" = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) $knob=" || knobs_ok=0
 done
 check '[ "$knobs_ok" = 1 ] && [ ! -e "$D/realknob" ]' "each test-only fixture knob is refused on the real socket before anything"
-env -u ICUDA_BUILD TMPDIR="$REALTMP" MACUDA="$D/not-macuda" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realmac.out" 2>&1; rc=$?
-check '[ $rc = 1 ] && has "$D/realmac.out" "refusing: test-only override(s) MACUDA=$D/not-macuda"' "MACUDA elsewhere with the real socket: refused (rc $rc)"
+env -u ICUDA_BUILD -u KC_MODEL -u KC_TEST_MODEL TMPDIR="$REALTMP" MACUDA=/nonexistent KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run --run-model >"$D/realmac.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/realmac.out" "REFUSED: set KC_MODEL" && has "$D/realmac.out" "$HERE/tools/preflight.sh" && has "$D/realmac.out" "icuda-bmclear --sock" && [ ! -e "$D/realknob" ]' "an alternate MACUDA on a real-socket dry run prints the plan and refuses the missing model"
+env -u MB_MODEL -u MB_TEST_MODEL TMPDIR="$REALTMP" MACUDA=/nonexistent bash "$HERE/test/card/macuda-bench.sh" --dry-run >"$D/realmb.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/realmb.out" "REFUSED: set MB_MODEL" && has "$D/realmb.out" "$HERE/tools/preflight.sh"' "the baseline dry run also prints the in-tree preflight and refuses a missing model"
 env -u MACUDA TMPDIR="$REALTMP" ICUDA_BUILD="$D" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realbld.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/realbld.out" "refusing: test-only override(s) ICUDA_BUILD=$D"' "ICUDA_BUILD elsewhere with the real socket: refused (rc $rc)"
 
@@ -244,7 +246,7 @@ check '[ $rc = 1 ] && has "$D/dry-fg.out" "refusing: --foreground with the real 
 mkdir -p "$D/dry-isolated/icuda/test/card"
 cp "$SCRIPT" "$D/dry-isolated/icuda/test/card/kill-client.sh"
 env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$D/dry-isolated/icuda/test/card/kill-client.sh" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
-check '[ $rc = 0 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
+check '[ $rc = 1 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
   "the real run's plan, with no override (the real socket is only printed) (rc $rc)"
 
 echo "9: the kernel log reader on (log stream and log show only read the system log): PASS, 0 fault lines"
@@ -311,7 +313,7 @@ IP=$(sed -n 's/.*kill-client: icudad pid \([0-9]*\)$/\1/p' "$D/idie.out" | head 
 wait $SPID; rc=$?
 check '[ $rc = 1 ] && [ -n "$IP" ] && has "$D/idie.out" "STOPPED: icudad (pid $IP) .*\(died while serving the client; the client died with it\|is gone before the kill\)"' \
   "exit 1, stopped because icudad (pid $IP) is gone (rc $rc)"
-check 'has "$D/idie.out" "icudad (pid $IP) is GONE" && has "$D/idie.out" "Run the one-shot bus-master clear on the server.s socket NOW:" && grep -q "^   .*/tinynv-bmclear --sock $D/idie/tinygpu.sock --no-start --timeout 8$" "$D/idie.out"' \
+check 'has "$D/idie.out" "icudad (pid $IP) is GONE" && has "$D/idie.out" "Run the one-shot bus-master clear on the server.s socket NOW:" && grep -qFx "   ICUDA_BMCLEAR_REAL_OK=1 $B/icuda-bmclear --sock $D/idie/tinygpu.sock" "$D/idie.out"' \
   "the steps give the one-shot clear on the server's socket, with the exact command"
 check '! has "$D/idie.out" "Leave icudad running" && ! has "$D/idie.out" "kill -TERM $IP" && ! has "$D/idie.out" "kill -KILL $IP" && ! has "$D/idie.out" "ended by itself"' \
   "no 'leave icudad running', no kill of the dead pid, no 'ended by itself'"
@@ -342,7 +344,7 @@ make_preflight det ok
 # the environment exported, not in argv: the launcher's own command line must not carry the GPU-process pattern
 # a parent shell and the launching shell in one new process group: the parent waits on the launcher, which runs the
 # script and then lingers, as a tool's shell would
-( export TMPDIR="$D/det/" ICUDA_BUILD="$B" KC_LOGROOT="$D/det/logs" KC_PREFLIGHT="$D/det/preflight.sh" \
+( export TMPDIR="$D/det/" ICUDA_BUILD="$B" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_LOGROOT="$D/det/logs" KC_PREFLIGHT="$D/det/preflight.sh" \
     KC_SERVER_PGREP="mock_tg --listen $D/det/tinygpu.sock" KC_GPU_PGREP="kc-fake-gpu-det-$$" KC_FAKE_CLIENT="$B/card_fakeclient" \
     KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=3000 KC_KILL_MAX_MS=3000 KC_FAKE_MODE=dma \
     ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1
@@ -375,11 +377,11 @@ check '[ "$OUT" = survived ] && ! grep -Eq "SIG(INT|TERM|HUP)" "$HERE/bench/robe
 
 echo "19: the detached child refusing before its run's traps (emulated: KC_DETACHED=1 KC_RUN_DIR): run.pid and DONE with the reason"
 mkdir -p "$D/early1" "$D/early2"
-env TMPDIR="$D/early/" KC_DETACHED=1 KC_RUN_DIR="$D/early1" KC_KILL_MIN_MS=abc bash "$SCRIPT" --owner-present --foreground >"$D/early1.out" 2>&1 & EP=$!
+env TMPDIR="$D/early/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_DETACHED=1 KC_RUN_DIR="$D/early1" KC_KILL_MIN_MS=abc bash "$SCRIPT" --owner-present --foreground >"$D/early1.out" 2>&1 & EP=$!
 wait $EP; rc=$?
 check '[ $rc = 1 ] && [ "$(cat "$D/early1/run.pid" 2>/dev/null)" = "$EP" ] && has "$D/early1/DONE" "exit=1" && has "$D/early1/DONE" "VERDICT: REFUSED (KILL_MIN must be a whole number (got .abc.))"' \
   "a knob refused at the top: run.pid is the child's pid, DONE says exit 1 and why (rc $rc)"
-env -u ICUDAD_REAL_CARD_OK TMPDIR="$D/early/" KC_DETACHED=1 KC_RUN_DIR="$D/early2" ICUDA_BUILD="$B" KC_FAKE_CLIENT="$B/card_fakeclient" bash "$SCRIPT" --owner-present --foreground >"$D/early2.out" 2>&1; rc=$?
+env -u ICUDAD_REAL_CARD_OK TMPDIR="$D/early/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_DETACHED=1 KC_RUN_DIR="$D/early2" ICUDA_BUILD="$B" KC_FAKE_CLIENT="$B/card_fakeclient" bash "$SCRIPT" --owner-present --foreground >"$D/early2.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && [ -s "$D/early2/run.pid" ] && has "$D/early2/DONE" "VERDICT: REFUSED (refusing: ICUDAD_REAL_CARD_OK=1"' "the opt-in missing in the child: DONE says so (rc $rc)"
 
 echo "20: the watch command: no run.pid ever, a dead pid without DONE, a pid that comes late and then DONE"
@@ -480,9 +482,18 @@ for k in old 120; do
   check '[ $rc = 1 ] && [ "$(conns kb$k)" = 0 ]' "KC_BIN with $k: refused before anything connects (rc $rc)"
 done
 check 'has "$D/kbold.out" "carries build .icuda 0123456789ab., not this tree" && has "$D/kb120.out" "is not sm_86 code only (sm=86,120 images=2"' "the refusals name the build and the SMs"
-env TMPDIR="$D/rmd/" bash "$SCRIPT" --dry-run --run-model > "$D/rmd.out" 2>&1
+env TMPDIR="$D/rmd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run --run-model > "$D/rmd.out" 2>&1
 check 'has "$D/rmd.out" "client          $HERE/build/first-model/bin/llama-simple" && has "$D/rmd.out" "$HERE/build/first-model/bin/llama-simple -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 The.*capital"' \
   "--dry-run --run-model: iCuda's binary, the model, 32 tokens, the CPU reference"
+
+# No model must refuse in the plan and before attempting even the client selector.
+for model in unset missing; do
+  model_path=; [ "$model" = missing ] && model_path="$D/absent-model"
+  env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$model_path" bash "$SCRIPT" --dry-run --run-model > "$D/model-$model.out" 2>&1; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/model-$model.out" "REFUSED: set KC_MODEL" && has "$D/model-$model.out" "Qwen2.5-7B-Instruct Q4_K_M" && has "$D/model-$model.out" "$HERE/tools/preflight.sh" && has "$D/model-$model.out" "ICUDA_BMCLEAR_REAL_OK=1 .*icuda-bmclear --sock"' "run-model dry-run refuses $model model and shows preflight and clear"
+  env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$model_path" bash "$SCRIPT" --owner-present --no-kill > "$D/model-$model-live.out" 2>&1; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/model-$model-live.out" "set KC_MODEL" && ! has "$D/model-$model-live.out" "pick-bin"' "model $model refused before client selection"
+done
 
 echo "22: --run-bench: a stand-in for llama-bench; PASS only for this build, on the card, with a pp and a tg row"
 # fake-bench MODE: what iCuda's llama-bench prints around card_fakeclient (which opens the session, turns bus mastering
@@ -563,11 +574,11 @@ for c in "mcnone:no '[tinycudart] libtinynv build' line" "gpu:no '[tinycudart] l
 done
 env TMPDIR="$D/bnd/" bash "$SCRIPT" --macuda-client > "$D/bnd0.out" 2>&1; rc=$?
 check '[ $rc = 2 ] && has "$D/bnd0.out" "goes with --run-bench only"' "--macuda-client alone is refused"
-env TMPDIR="$D/bnd/" bash "$SCRIPT" --dry-run --run-bench > "$D/bnd.out" 2>&1
-env -u ICUDA_FW_DIR TMPDIR="$D/bnd/" bash "$SCRIPT" --dry-run --run-model > "$D/bnd-fw.out" 2>&1
+env TMPDIR="$D/bnd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run --run-bench > "$D/bnd.out" 2>&1
+env -u ICUDA_FW_DIR TMPDIR="$D/bnd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run --run-model > "$D/bnd-fw.out" 2>&1
 check 'has "$D/bnd.out" "client          $HERE/build/bench/bin/llama-bench" && has "$D/bnd.out" "$HERE/build/bench/bin/llama-bench -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && has "$D/bnd.out" "no pairing check" && has "$D/bnd-fw.out" "TINYNV_FW_DIR=$HERE/build/firmware "' \
   "dry runs: iCuda's bench and model, with build/firmware as the default"
-env TMPDIR="$D/bnd/" KC_BIN="$D/mcbin" bash "$SCRIPT" --dry-run --run-bench --macuda-client > "$D/bndm.out" 2>&1
+env TMPDIR="$D/bnd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_BIN="$D/mcbin" bash "$SCRIPT" --dry-run --run-bench --macuda-client > "$D/bndm.out" 2>&1
 check 'has "$D/bndm.out" "client          $D/mcbin/llama-bench-null" && has "$D/bndm.out" "MACUDA.S binary"' "--dry-run --run-bench --macuda-client: macuda's llama-bench-null"
 
 echo "23: test/card/macuda-bench.sh (the macuda baseline, straight on the socket) on a mock: PASS only on the card with both rows"
@@ -622,9 +633,14 @@ run_mb mbd FB_MODE=mc -- --owner-present; rc=$?
 MD=$(mbdir mbd)
 ( eval "$(sed -n 's/^  watch: *//p' "$D/mbd.out")" ) > "$D/mbd.watch" 2>&1
 check '[ $rc = 0 ] && has "$D/mbd.out" "running DETACHED, pid" && has "$D/mbd.watch" "VERDICT: PASS (macuda baseline" && has "$MD/DONE" "exit=0" && has "$MD/run.log" "VERDICT: PASS"' "detached launch: returns at once, the watch command prints DONE's PASS (rc $rc)"
-env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run > "$D/mbdry.out" 2>&1; rc=$?
+for model in unset missing; do
+  model_path=; [ "$model" = missing ] && model_path="$D/absent-model"
+  env -u MB_TEST_MODEL TMPDIR="$D/mbdry/" MACUDA=/nonexistent MB_MODEL="$model_path" bash "$MBS" --dry-run > "$D/mb-model-$model.out" 2>&1; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/mb-model-$model.out" "REFUSED: set MB_MODEL" && has "$D/mb-model-$model.out" "Qwen2.5-7B-Instruct Q4_K_M"' "bench dry-run refuses $model model"
+done
+env TMPDIR="$D/mbdry/" MB_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$MBS" --dry-run > "$D/mbdry.out" 2>&1; rc=$?
 check '[ $rc = 0 ] && has "$D/mbdry.out" "pick-bin.sh.*/llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && ! has "$D/mbdry.out" "tools/nv_quiesce.sh" && [ ! -e "$D/mbdry" ]' "macuda-bench --dry-run: the plan, macuda's binary and parameters, nothing created"
-env TMPDIR="$D/mbdry/" bash "$MBS" --dry-run --quiesce > "$D/mbdryq.out" 2>&1
+env TMPDIR="$D/mbdry/" MB_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$MBS" --dry-run --quiesce > "$D/mbdryq.out" 2>&1
 check 'has "$D/mbdryq.out" "tools/nv_quiesce.sh"' "--dry-run --quiesce shows the cold stop"
 
 echo "24: --record-boot: iCuda's bootrec recorded through icudad; PASS only with a complete, checked trace, one boot attempt and a clean replay"

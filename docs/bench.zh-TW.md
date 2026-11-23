@@ -20,7 +20,7 @@
 指令兩邊完全一樣，就是 macuda 自己的 runner（`tools/nv_shim_step.sh bench`）用的參數：
 
 ```
-llama-bench -m <macuda>/models/qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3
+llama-bench -m "$KC_MODEL" -ngl 99 -p 256 -n 128 -r 3
 ```
 
 `pp256` 是處理 256 個 token 的 prompt（prefill），`tg128` 是生成 128 個 token（decode），單位都是 tokens/s。
@@ -49,6 +49,9 @@ binary 要對應這個 worktree 的 HEAD，所以先 commit，再建、再連結
 直接用 `../icuda-first` 已經建好的，只讀、不寫：
 
 ```sh
+export KC_MODEL=/absolute/path/to/model.gguf
+export MB_MODEL="$KC_MODEL"  # A、B、C 必須使用同一個模型；實測 Qwen2.5-0.5B-Instruct q8_0 和 Qwen2.5-7B-Instruct Q4_K_M
+bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
 git log -1 --format=%h                                    # 記下 commit
 make -B -j8 && make -B -j8 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
 mkdir -p build/cuda/sm_86 && cp -p ../icuda-first/build/cuda/sm_86/{libggml-cuda.a,build-info.txt,defs.txt,fatbins.sha256} build/cuda/sm_86/
@@ -93,7 +96,7 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 
 每一個實際做的事：
 
-- **A**（`macuda-bench.sh`）：macuda 的 preflight 必須 `VERDICT: OK`；剛好一個 TinyGPU 伺服器、只有它自己拿著 socket；
+- **A**（`macuda-bench.sh`）：iCuda 的 preflight 必須 `VERDICT: OK`；剛好一個 TinyGPU 伺服器、只有它自己拿著 socket；
   沒有其他 GPU 程序。**沒有伺服器就拒絕，絕不啟動或殺掉 TinyGPU.app**（`nv_shim_step.sh` 會用 `tinygpu-server.sh ensure`
   在沒有伺服器時自己起一個，這裡不這麼做）。binary 必須全是 sm_86，印出它帶的 libtinynv build id。
   環境先洗過（拿掉 `TINYNV_*`、`TINYCUDART_*`、`TINYCUBLAS_*`、`MACUDA_*`、`ICUDA_*`、`ICUDAD_*`），只給 `TINYNV_SOCKET`。
@@ -123,8 +126,8 @@ A 預設**不** quiesce，因為 B 和 C 都沒有，兩邊每次開卡前的狀
 
 - B、C 的 FAIL、STOPPED、`!!!!! BUS MASTER IS ON` 等：完全照 `docs/first-model.zh-TW.md` 的「失敗時」處理。
 - A 的 FAIL：看 `bench.err`。`no TinyGPU server` 是伺服器沒在跑，請 owner 決定（腳本不會起伺服器）。
-  `STOPPED: the bench ... still runs after 600 s`：**不要 kill 它**，照 log 裡那行等它結束，再跑 macuda 的 `sh tools/preflight.sh`。
-- 重跑前一律先跑 macuda 的 `sh tools/preflight.sh`，確認 VERDICT OK、TinyGPU pid 還是同一個。
+  `STOPPED: the bench ... still runs after 600 s`：**不要 kill 它**，照 log 裡那行等它結束，再跑 iCuda 的 `sh tools/preflight.sh`。
+- 重跑前一律先跑 iCuda 的 `sh tools/preflight.sh`，確認 VERDICT OK、TinyGPU pid 還是同一個。
 
 ## 怎麼讀 ±
 

@@ -17,7 +17,7 @@
 #   - the environment is scrubbed (every TINYNV_*, TINYCUDART_*, TINYCUBLAS_*, MACUDA_*, ICUDA_*, ICUDAD_* unset, then
 #     TINYNV_SOCKET set), as iCuda's side is (test/card/kill-client.sh --run-bench), so neither timing depends on what the
 #     caller exported.
-#   - after the run: no tinynv-bmclear left, macuda's preflight again, the kernel's DART lines over the run, the server's
+#   - after the run: no tinynv-bmclear left, iCuda's preflight again, the kernel's DART lines over the run, the server's
 #     pid unchanged and its socket held by it alone again.
 # The binary is llama-bench-null from the directory macuda's tools/pick-bin.sh picks for the card (MB_BIN overrides), not
 # llama-bench-mc: -mc also carries Metal, so -ngl 99 with no -dev spreads the layers over CUDA0 and MTL0, and its CUDA
@@ -78,21 +78,25 @@ for k in MB_PREFLIGHT MB_SERVER_PGREP MB_GPU_PGREP MB_KERNLOG MB_TEST_MODEL MB_T
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
 # On fake sockets a non-default path is only a label. Avoid probing the default sibling; on the real socket,
-# retain canonical comparison for an existing alternate spelling of the same checkout.
+# retain canonical comparison for an existing alternate spelling of the same checkout. Dry runs only print a plan,
+# so let them name an alternate checkout even when the displayed socket is the real one.
 if [ "$MACUDA" != "$DEF_MACUDA" ]; then
   if [ "$IS_REAL" != 1 ] || [ ! -d "$MACUDA" ] || [ "$(canon_dir "$MACUDA")" != "$(canon_dir "$DEF_MACUDA")" ]; then
-    TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"
+    if [ "$IS_REAL" != 1 ] || [ "$DRY" != 1 ]; then TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"; fi
   fi
 fi
 [ "$IS_REAL" = 1 ] && [ -n "$TEST_KNOBS" ] && die0 "refusing: test-only override(s)$TEST_KNOBS with the real server's socket $SOCK"
 [ "$IS_REAL" = 1 ] && [ "$FG" = 1 ] && [ "$DETACHED" != 1 ] && die0 "refusing: --foreground with the real server's socket $SOCK (the real run always launches detached)"
 
-PREFLIGHT=${MB_PREFLIGHT:-$MACUDA/tools/preflight.sh}
+PREFLIGHT=${MB_PREFLIGHT:-$HERE/tools/preflight.sh}
 SERVER_PAT=${MB_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server $SOCK\$}
 GPU_PAT=${MB_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
 BMCLEAR_PAT='(^|/)tinynv-bmclear( |$)'
 KERNLOG=${MB_KERNLOG:-1}
-MODEL=${MB_TEST_MODEL:-${MB_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}}
+MODEL=${MB_TEST_MODEL:-${MB_MODEL:-}}
+if [ "$DRY" = 0 ] && [ ! -f "$MODEL" ]; then
+  die0 "no model at ${MODEL:-<unset>}; set MB_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M"
+fi
 P=${MB_P:-256} N=${MB_N:-128} R=${MB_R:-3}
 WAIT_S=${MB_CLIENT_WAIT_S:-600}
 for n in P N R WAIT_S; do eval "v=\$$n"; case $v in ''|*[!0-9]*) die0 "$n must be a whole number (got '$v')" ;; esac; done
@@ -130,7 +134,8 @@ if [ "$DRY" = 1 ]; then
   cat <<EOF
 macuda-bench --dry-run: the macuda baseline's plan; nothing below is run now.
   server socket   $SOCK$([ "$IS_REAL" = 1 ] && echo '   (the real one)')
-  macuda          $MACUDA   (read only; nothing is written there but what its own preflight records)
+  macuda          $MACUDA   (read only)
+$([ ! -f "$MODEL" ] && echo "  REFUSED: set MB_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M")
   binary          $CLIENT_BIN   (macuda's bench binary; NOT llama-bench-mc, which also carries Metal)
   run directory   $LOGROOT/macuda-bench-<YYYYmmdd-HHMMSS>/   (run.log, run.pid, DONE, bench.out, bench.err, preflight-*.txt, kern-*.log)
 $([ -n "$TEST_KNOBS" ] && echo "  TEST OVERRIDES:$TEST_KNOBS")
@@ -163,12 +168,12 @@ $([ "$KERNLOG" = 1 ] && echo "  + kill <log stream pid>; $(q "${KSHOW_CMD[@]}") 
   'is already mapped', 'Connection refused'; exactly one pp$P and one tg$N row in bench.out, each 'mean ± sd'; and
   every check of step 4. pp$P and tg$N t/s are printed with their ±.
 EOF
+  [ -f "$MODEL" ] || exit 1
   exit 0
 fi
 
 [ "$OWNER" = 1 ] || die0 "refusing: the card runs only with the owner present (--owner-present); see docs/bench.zh-TW.md"
 [ -x "$CLIENT_BIN" ] || die0 "no binary at $CLIENT_BIN"
-[ -f "$MODEL" ] || die0 "no model at $MODEL"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
 command -v lsof >/dev/null || die0 "lsof not found"
 
@@ -257,7 +262,7 @@ i=0; while alive "$CPID" && [ $i -lt $(( WAIT_S * 20 )) ]; do sleep 0.05; i=$((i
 if alive "$CPID"; then
   VERDICT_LINE="VERDICT: FAIL (STOPPED: the bench (pid $CPID) still runs after $WAIT_S s; it was NOT signalled)"
   say "$VERDICT_LINE"
-  say "do not kill it (macuda README: never interrupt a running GPU process). Watch it: while kill -0 $CPID; do sleep 5; done; then run macuda's preflight and check the server pid ($PID0)."
+  say "do not kill it (macuda README: never interrupt a running GPU process). Watch it: while kill -0 $CPID; do sleep 5; done; then run iCuda's preflight and check the server pid ($PID0)."
   stop_kernlog
   exit 1
 fi
