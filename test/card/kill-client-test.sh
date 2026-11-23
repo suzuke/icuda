@@ -261,7 +261,7 @@ check '[ $rc = 0 ] && has "$D/dry-real.out" "first-model/sm_86/bin/llama-simple.
   "a missing own client is reported but the complete dry-run plan succeeds (rc $rc)"
 pipeline_cmd=$(sed -n 's/^  pipeline command: //p' "$D/dry-real.out" | head -1)
 ( cd "$HERE" && eval "$pipeline_cmd --dry-run cubins" ) >"$D/hint-run.out" 2>&1; hint_rc=$?
-check '[ -n "$pipeline_cmd" ] && [ "$hint_rc" = 0 ]' "the printed absolute pipeline command works from the repo root with --dry-run (rc $hint_rc)"
+check '[ -n "$pipeline_cmd" ] && [ "$hint_rc" = 0 ] && has "$D/dry-real.out" "toolchain/fetch-cuda-headers.sh; bash .*toolchain/fetch-llama.sh"' "the printed absolute pipeline command works from the repo root with --dry-run (rc $hint_rc)"
 
 mkdir -p "$D/no-getconf"
 printf '#!/bin/sh\nexit 1\n' > "$D/no-getconf/getconf"; chmod +x "$D/no-getconf/getconf"
