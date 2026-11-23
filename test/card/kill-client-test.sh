@@ -365,7 +365,7 @@ make_preflight det ok
 # script and then lingers, as a tool's shell would
 ( export TMPDIR="$D/det/" ICUDA_BUILD="$B" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_LOGROOT="$D/det/logs" KC_PREFLIGHT="$D/det/preflight.sh" \
     KC_SERVER_PGREP="mock_tg --listen $D/det/tinygpu.sock" KC_GPU_PGREP="kc-fake-gpu-det-$$" KC_FAKE_CLIENT="$B/card_fakeclient" \
-    KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=3000 KC_KILL_MAX_MS=3000 KC_FAKE_MODE=dma \
+    KC_TEST_FW_DIR="$D/fw" KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=3000 KC_KILL_MAX_MS=3000 KC_FAKE_MODE=dma \
     ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1
   exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c "echo \$\$ > $D/det.pgid; sh -c 'bash $SCRIPT --owner-present > $D/det.out 2>&1; echo launched >> $D/det.out; sleep 60' & wait" ) &
 PIDS+=($!)
