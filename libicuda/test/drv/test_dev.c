@@ -242,7 +242,7 @@ int main(int argc, char **argv) {
   else if (!rc) {
     printf("no firmware under %s: %s\n", *tinynv_fw_root() ? tinynv_fw_root() : "(nowhere configured)", tinynv_last_error());
     printf("  this run stops after bring-up and covers 12 of the operations the firmware boot needs.\n");
-    printf("  run tools/fetch_firmware.sh, or set TINYNV_ALLOW_NO_FIRMWARE=1 to accept the reduced run deliberately.\n");
+    printf("  run toolchain/fetch-firmware.sh, or set TINYNV_ALLOW_NO_FIRMWARE=1 to accept the reduced run deliberately.\n");
     CHECK(allow_no_fw, "firmware is missing and the reduced run was not asked for");
   }
 

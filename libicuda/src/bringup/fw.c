@@ -56,7 +56,7 @@ int tinynv_fw_load(const char *chip_dir, const char *name, const char *sha256_he
   int pn = snprintf(path, sizeof(path), "%s/nvidia/%s/gsp/%s", root, chip_dir, name);
   if (pn < 0 || (size_t)pn >= sizeof(path)) return tinynv_fail("the firmware path under %s is too long", root);
   FILE *f = fopen(path, "rb");
-  if (!f) return tinynv_fail("firmware %s is missing (run tools/fetch_firmware.sh, or set TINYNV_FW_DIR)", path);
+  if (!f) return tinynv_fail("firmware %s is missing (run toolchain/fetch-firmware.sh, then set TINYNV_FW_DIR to its --dest)", path);
 
   long n = -1;
   if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);

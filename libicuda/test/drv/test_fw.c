@@ -54,7 +54,7 @@ static void firmware(void) {
     if (tinynv_fw_load(want[i].dir, want[i].name, want[i].sha, &b)) {
       printf("%-28s %s\n", want[i].name, tinynv_last_error());
       // not finding the firmware is a failure unless the reduced run was actually asked for
-      CHECK(getenv("TINYNV_ALLOW_NO_FIRMWARE"), "%s is missing; run tools/fetch_firmware.sh or set TINYNV_ALLOW_NO_FIRMWARE=1",
+      CHECK(getenv("TINYNV_ALLOW_NO_FIRMWARE"), "%s is missing; run toolchain/fetch-firmware.sh or set TINYNV_ALLOW_NO_FIRMWARE=1",
             want[i].name);
       continue;
     }

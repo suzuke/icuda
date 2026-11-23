@@ -26,7 +26,7 @@
 #include <time.h>
 
 static const char *FMC_SHA = "cb59a35c1d4bd1274d7267fd10243c29f843ff41c851b9cbd59f5af2ddd7fece";
-// the two booters SEC2 runs on the vbios path, from linux-firmware at the commit tools/fetch_firmware.sh pins
+// the two booters SEC2 runs on the vbios path, from linux-firmware at the commit toolchain/firmware.manifest pins
 static const char *BOOTER_LOAD_SHA_GA102 = "4497e3eff7e95c774b8a569d17b27c08c9650158d10b229d2be81cdcad9a085b";
 static const char *BOOTER_UNLOAD_SHA_GA102 = "8e63db5b78d7d3e349f20a2d11099c3d7109081393cb09ffc0a28133324ae009";
 // Ada's own images, same commit, different signatures: an Ada card refuses Ampere's booters and needs a scrubber
