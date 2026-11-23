@@ -13,6 +13,7 @@ This is the current plan; the dated notes below preserve the project's history. 
 ### Phase 1 — protection in everyday use: in progress
 
 - Fast-clear and its mock rehearsal are merged ([fast-clear.md](fast-clear.md)); its three must-fix and one should-fix review findings are fixed and merged. The null-open failure and concurrent recorder publication tests from the earlier review are merged.
+- An opt-in cold helper resets resident firmware after each client and verifies WPR2 down, with a second icudad clear; it is off by default and mock/null tested. The owner still needs to validate reset-to-cold time and fan behaviour on the card before everyday use ([launchd/README.md](../launchd/README.md)).
 - The owner decides the plist opt-ins (`ICUDAD_REAL_CARD_OK`, `ICUDA_BMCLEAR_REAL_OK`) and the 100-second stop grace before a forced kill and clear.
 - After the owner's install decision, walk one full on-card validation: boot, model, client kill and service stop. The owner then re-evaluates stage 3.
 - Exit: every CUDA program goes through icudad; client or icudad death cannot panic the machine. Mock evidence alone does not establish this exit condition: a stuck server, competing session or dead supervisor can still prevent a timely clear.

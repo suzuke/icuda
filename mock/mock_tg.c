@@ -87,6 +87,7 @@ static unsigned long g_fault_at = 1, g_fault_arg, g_sreq, g_fault2_at;
 static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
 static unsigned long g_write_lag_ms, g_nodriver_ms;
 static int g_nodriver;
+static int g_cold_reset; // opt-in offline model: a function reset tears the mock firmware region down
 #define NODRIVER_MSG "Driver not available. Check: System Report > PCI for GPU, System Settings > Privacy & Security."
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
@@ -238,7 +239,10 @@ static void serve(int fd) {
     int rc = 0;
     // server.c:203-253, case for case; errors are status 1 with resp0 0 and no message, as server.c sends them
     switch (q.cmd) {
-    case CMD_RESIZE_BAR: case CMD_RESET: rc = send_resp(fd, 0, 0, 0, -1); break;
+    case CMD_RESIZE_BAR: rc = send_resp(fd, 0, 0, 0, -1); break;
+    case CMD_RESET:
+      if (g_cold_reset) { uint32_t zero = 0; memcpy(g_bar[0] + 0x001fa828, &zero, sizeof(zero)); }
+      rc = send_resp(fd, 0, 0, 0, -1); break;
     case CMD_MAP_BAR:
       rc = q.bar < 2 ? send_resp(fd, 0, 0x100000000ull * (q.bar + 1), g_bar_size[q.bar], -1) : send_resp(fd, 1, 0, 0, -1);
       break;
@@ -341,6 +345,7 @@ int main(int argc, char **argv) {
   g_flip_after = getenv("MOCK_TG_FLIP_AFTER") ? strtoul(getenv("MOCK_TG_FLIP_AFTER"), NULL, 0) : 0;
   g_write_lag_ms = getenv("MOCK_TG_WRITE_LAG_MS") ? strtoul(getenv("MOCK_TG_WRITE_LAG_MS"), NULL, 0) : 0;
   g_nodriver = getenv("MOCK_TG_NODRIVER") && !strcmp(getenv("MOCK_TG_NODRIVER"), "1");
+  g_cold_reset = getenv("MOCK_TG_COLD_RESET") && !strcmp(getenv("MOCK_TG_COLD_RESET"), "1");
   g_nodriver_ms = getenv("MOCK_TG_NODRIVER_MS") ? strtoul(getenv("MOCK_TG_NODRIVER_MS"), NULL, 0) : 0;
   if (getenv("MOCK_TG_BAR1_MB")) g_bar_size[1] = (uint64_t)strtoul(getenv("MOCK_TG_BAR1_MB"), NULL, 0) << 20;
   const char *fk = getenv("MOCK_TG_FAULT");

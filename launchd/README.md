@@ -68,3 +68,11 @@ Not set, on purpose:
 `launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix DIR` writes the plist, copies the
 binaries and prints the `launchctl bootstrap` command. Without that flag it writes nothing. It never runs
 `launchctl`. Load the job only with the owner present and the card in view.
+
+## Optional cold helper (offline-tested; card validation still required)
+
+The installer accepts `--enable-cold-helper`, which copies `icuda-cold` and passes `--cold-helper PATH` to icudad. It is off by default. Do not use it for everyday operation until the owner validates it on the card. After each client, icudad first drains and verifies bus mastering off, then serves the helper on a private socketpair before the next client, then drains and verifies the clear again. Clients that arrive during the helper receive a retry message. The helper does not start another helper.
+
+The helper checks the chip and WPR2 register without booting GSP-RM. A genuine zero exits immediately; a resident region uses `tinynv_dev_reset_cold` (libicuda/src/bringup/dev.c), which resets the function, restores its configuration, waits for the power-on firmware and checks that WPR2 is zero. This is cheaper than booting and unloading GSP-RM. An unreadable register or failed readback is failure, not a cold verdict. WPR2 down is the driver's cold criterion; elapsed time and physical fan response after this reset still need a card test.
+
+The private helper has a 45-second hard deadline (`ICUDAD_COLD_MS`, 1–60000 ms); on expiry icudad SIGKILLs it and waits at most 1.5 seconds for a reap before draining and clearing. If a killed child is still unreaped, a detached reaper waits for it and new helpers are skipped until it is reaped; the cold result remains unconfirmed. An upstream call already in progress can take its existing 30-second deadline before the 30-second drain and three 5-second clear calls; if the upstream cannot be drained or cleared, the existing WEDGED policy holds the session instead of claiming safety. A stop during a client or helper is retained through the helper's teardown. With this option the installer sets the supervisor's grace to 240 s and launchd's `ExitTimeOut` to 300 s; use equivalent bounds for any manually supervised installation. Changing default call, drain or clear deadlines requires reviewing those bounds.
