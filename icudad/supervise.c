@@ -44,14 +44,15 @@
 //     --readonly, which maps no DMA): nothing to do, exit 0, and launchd (KeepAlive SuccessfulExit=false) leaves it
 //     stopped. ANYTHING ELSE runs the clear at once, before the log line: a signal (SIGKILL, SIGSEGV, SIGABRT, ...), exit
 //     1 (the server ended the session, or a failed start: harmless to clear after), exit 2 (refused to start:
-//     harmless too). Fail-safe: one rule, no list of exit codes to keep in step with icudad.
+//     harmless too). If the child cannot be reaped, attempt the bounded clear and exit 3 regardless of the result.
+//     Fail-safe: one rule, no list of exit codes to keep in step with icudad.
 //   6 the clear is waited on up to its hard bound (the deadline + 2 x 5 s calls + 3 s, plus 1.5 s); past that it is
 //     SIGKILLed (it never got that far in any test: it has an alarm of its own). Signals meanwhile are noted, not
 //     passed on: there is nobody left to pass them to, and the clear is the one thing that must finish.
 //
 // EXIT STATUS: 0 icudad exited 0 (its own verified clear); 1 icudad ended otherwise, and the clear read bus mastering
-// back off; 3 a clear did NOT confirm it off (including the clear before starting icudad; reason on the line
-// before); 2 usage or a refused setup (nothing started); 4 icudad could not be started (the clear first still ran).
+// back off; 3 a clear did NOT confirm it off, or the icudad child could not be reaped (even if the clear verified);
+// 2 usage or a refused setup (nothing started); 4 icudad could not be started (the clear first still ran).
 // Every exit but 0 makes launchd start the pair again after ThrottleInterval.
 #include "../common/tg.h"
 #include <errno.h>
@@ -92,7 +93,7 @@ static uint64_t now_ms(void) {
 static void usage(void) {
   fprintf(stderr, "usage: icuda-supervise --bmclear PATH (--sock PATH | --real) [--grace-s N] [--clear-deadline-ms N] [--no-clear-first]\n"
                   "                       -- ICUDAD [ICUDAD ARGS...]   (no --upstream: the supervisor adds it)\n"
-                  "  exit: 0 icudad's own clear; 1 icudad died, the one-shot clear confirmed bus master off; 3 it did not;\n"
+                  "  exit: 0 icudad's own clear; 1 icudad died and the clear verified; 3 clear unverified or child unreaped;\n"
                   "        2 usage or refused setup; 4 icudad could not be started\n");
   exit(2);
 }
@@ -268,6 +269,17 @@ static int run_clear(const char *why, uint64_t t_seen) {
   return x;
 }
 
+// An exit notification without a reap cannot prove a clean exit. Attempt the bounded clear even if the old
+// session is still live: the one-client server queues it, and the helper fails without writing if it is not served.
+// Whether that attempt verifies the clear or not, preserve exit 3 so launchd and the operator see the uncertainty.
+static int clear_unreaped(pid_t pid) {
+  char why[128];
+  snprintf(why, sizeof(why), "icudad (pid %d) could not be reaped", (int)pid);
+  int rc = run_clear(why, now_ms());
+  say("unreaped child; clear %s; exiting 3 (operator attention)", rc == 0 ? "verified" : "NOT verified");
+  return 3;
+}
+
 int main(int argc, char **argv) {
   int real = 0, clear_first = 1, iarg = -1;
   unsigned long grace_s = 100;
@@ -345,7 +357,7 @@ int main(int argc, char **argv) {
   while (!exited) {
     int r = wait_child(ip, t_stop ? t_stop + grace_s * 1000u : 0, 1, poll_exit, &sig, &st);
     if (r == 1) break;
-    if (r == 3) { say("icudad exit not reaped: no clear can safely start; operator intervention required"); return 3; }
+    if (r == 3) return clear_unreaped(ip);
     if (r == 2) {
       if (!t_stop) { t_stop = now_ms(); say("first stop (%s): icudad has %lu s to clear and exit 0, then it is SIGKILLed and the one-shot clear runs", sname(sig), grace_s); }
       continue;
@@ -356,7 +368,7 @@ int main(int argc, char **argv) {
     kill(ip, SIGKILL);
     pid_t w;
     do w = waitpid(ip, &st, 0); while (w < 0 && errno == EINTR);
-    if (w != ip) { say("icudad could not be reaped after SIGKILL: no clear can safely start; operator intervention required"); return 3; }
+    if (w != ip) return clear_unreaped(ip);
     break;
   }
   uint64_t t_gone = now_ms();

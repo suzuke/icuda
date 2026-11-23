@@ -19,6 +19,8 @@ must come at once.
   any delay before observation; the stage-3 kill-to-verified-clear upper bound includes it.
 - One rule, fail-safe: clear after every exit but 0. icudad exits 0 only after its own verified clear (or in
   `--readonly`, which maps no DMA). No list of exit codes has to be kept in step.
+- If the child cannot be reaped after an exit notification, the supervisor still attempts the bounded clear, reports
+  whether it verified, and exits 3 for attention. A helper queued behind a live session writes nothing before service.
 - **The clear first.** The supervisor runs and verifies the clear before starting icudad; if it fails, no child starts.
   Supervised icudad watches its parent and, if it dies, stops and attempts to clear its current session. If both die or
   the orphan wedges, the next startup clear is recovery, not a guarantee of a timely clear.
