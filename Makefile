@@ -312,10 +312,16 @@ test: all
 # the CUDA toolchain's own checks (docs/build.md): make clean's guard on a decoy tree, verify-cubins.sh's manifest and
 # path checks, pins.env's key allowlist, fetch-firmware.sh against a private file:// mirror and its manifest against the driver's pins. No container runtime, no network, nothing outside a mktemp -d.
 test-toolchain:
+	bash toolchain/test/gate-test.sh
 	bash test/make-clean-test.sh
 	bash toolchain/test/verify-cubins-test.sh
 	bash toolchain/test/pins-test.sh
 	bash toolchain/test/fetch-firmware-test.sh
+
+# Run recursively so make propagates the caller's jobserver and flags.
+gate:
+	+@bash toolchain/gate.sh "$(MAKE)"
+.PHONY: gate
 
 # the latency table; BENCH_SCALE multiplies the iteration counts
 bench: all

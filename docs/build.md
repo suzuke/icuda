@@ -4,6 +4,12 @@ Status 2026-11-20: preparation and pinning only. Nothing here has linked a binar
 driver port and the imported shim, neither of which exists in this tree. Module F of docs/import-plan.md; findings
 from docs/audit/E-F-shim-build.md (cited as H6, M17 and so on).
 
+## Offline gate
+
+Run `nice -n 19 make -j2 gate` to build and run the offline test, mock-card, sanitizer, and static analysis suites. It stops at the first failure. `make test` includes the toolchain tests.
+
+Set `ICUDA_FW_DIR` to the firmware directory, or place the pinned images in `build/firmware` using `bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware"` before running the gate. The gate verifies the default directory and never downloads firmware. Set `ICUDA_TRACE` to the prefix of a recorded boot trace (`<prefix>.trace` and its associated files) to run boot replay; `GATE_REQUIRE_TRACE=1` makes it mandatory. Without a trace the gate reports a reduced pass. The summary also names optional NVIDIA fixtures (`ICUDA_NV_FIXTURES`), the extra cubin corpus (`ICUDA_CUBIN_CORPUS`), and reference image (`ICUDA_NORM_CUBIN`) when their tests do not run. A full pass means the boot trace ran; the other optional inputs can still be absent.
+
 ## Pipeline
 
 ```
