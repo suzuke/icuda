@@ -42,7 +42,7 @@ Measured on that setup: in the 2026-11-23 soak (macuda's `llama-simple` through 
 | Other Apple Silicon Macs (M1, M2, M4, other M3 models) | untested; M4 in particular has not been card-tested |
 | macOS other than 15.5 (other 15.x, 26) | untested |
 | Other GA106 device ids (`0x2503`, `0x2504`) | untested. libicuda checks the vendor (`0x10de`) and the chip architecture, not the PCI device id. (iCuda's own D0 dext lists them, but D0 itself is untested: every card run used TinyGPU's dext.) |
-| Other NVIDIA cards (GA104, GA102, Ada AD10x, Blackwell GB20x) | untested; the firmware manifest has ga102, ad102 and gb202 families, but libicuda refuses an architecture whose boot path it does not implement, and none of these is card-tested |
+| Other NVIDIA cards (GA102, GA104, Ada AD10x, Blackwell GB20x) | untested. libicuda accepts three architectures (Ampere GA1xx, Ada AD1xx, Blackwell GB2xx: `libicuda/src/bringup/dev.c:89-99`) and refuses any other; every Ampere chip takes the same ga102 firmware path the tested GA106 does, and Ada and Blackwell have their own pinned images. None of these other cards has been card-tested. |
 | Other enclosures and Macs' other ports | untested |
 | GSP-RM versions other than 570.144 | refused by the hash pins |
 | Programs other than llama-simple and llama-bench (llama-server, whisper.cpp, cuBLAS users) | untested |
