@@ -1,0 +1,52 @@
+# Support matrix
+
+iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner present and the logs were kept. It
+does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
+checked.
+
+Last updated 2026-11-23.
+
+## Tested
+
+| Part | What was tested | Evidence |
+|---|---|---|
+| Mac | Mac15,9 (MacBook Pro, Apple M3 Max, 16 cores) | [phase0-results.md](phase0-results.md) |
+| macOS | 15.5 (24F74) | [phase0-results.md](phase0-results.md); the 2026-11-23 soak in [roadmap.md](roadmap.md) |
+| Link | Thunderbolt (40 Gb/s), Razer Core X V2 enclosure | `system_profiler SPThunderboltDataType` on the test machine |
+| GPU | NVIDIA GeForce RTX 3060, GA106, PCI device `0x2544` (chip id `0xb76000a1`) | [phase0-results.md](phase0-results.md) |
+| GPU firmware | GSP-RM 570.144, every image pinned by SHA-256 (`toolchain/firmware.manifest`) | `libicuda/src/bringup/fw.h` |
+| Host driver | TinyGPU.app 1.0.0 (tinygpu_releases `c0d024f9`), dext `org.tinygrad.tinygpu.driver2` | upstream report tinygpu_releases#3 |
+| Programs | llama.cpp `llama-simple` and `llama-bench` (llama.cpp `401563f10`) through icudad: iCuda's own link against libicuda, libicudart and libicublas for sm_86, with no macuda library (2026-11-20); and macuda's builds of the same programs (the 2026-11-23 soak) | [first-model.zh-TW.md](first-model.zh-TW.md), [bench-results.md](bench-results.md), roadmap.md |
+| Models | Qwen2.5-0.5B-Instruct q8_0; Qwen2.5-7B-Instruct Q4_K_M | outputs matched the CPU reference; 90-minute soak, 846 runs |
+| Service | LaunchAgent with an owned TinyGPU server and the cold helper ([launchd/README.md](../launchd/README.md)) | roadmap.md, 2026-11-23 notes |
+
+Measured on that setup (quiet machine): 0.5B q8 decodes at a median 254.8 t/s and 7B Q4_K_M at 61.9 t/s
+(llama-simple, 2026-11-23 soak). With llama-bench, 0.5B is within 1% of macuda talking to the TinyGPU socket directly
+([bench-results.md](bench-results.md)).
+
+## Known limits on the tested setup
+
+- When icudad dies, the kernel logs one ignored DART fault before any clear. No panic followed it in either stage 3
+  run. Removing it needs the dext or server fix reported upstream (tinygpu_releases#3).
+- One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
+  icudad. Do not run macuda programs or a second TinyGPU server alongside it.
+- iCuda's own client build ran on the card from a llama.cpp tree prepared by macuda. The from-zero client build
+  (`toolchain/llama.sh`, `pipeline.sh`) has not been validated end to end.
+
+## Untested
+
+| Part | Status |
+|---|---|
+| Other Apple Silicon Macs (M1, M2, M4, other M3 models) | untested; M4 in particular has not been card-tested |
+| macOS other than 15.5 (other 15.x, 26) | untested |
+| Other GA106 device ids (`0x2503`, `0x2504`) | untested; listed in the D0 dext's match table (`dext/Info.plist`), and libicuda has no device-id gate of its own |
+| Other NVIDIA cards (GA104, GA102, Ada AD10x, Blackwell GB20x) | untested; the firmware manifest and boot code have ga102, ad102 and gb202 families, but none is card-tested |
+| USB4 or other enclosures | untested |
+| GSP-RM versions other than 570.144 | refused by the hash pins |
+| Programs other than llama-simple and llama-bench (llama-server, whisper.cpp, cuBLAS users) | untested |
+| Models other than the two above, and larger contexts | untested (8B–14B are planned for phase 3) |
+| Several CUDA processes at the same time | not supported (phase 3) |
+
+To report a new tested setup, include the Mac model, the macOS build, the enclosure, the GPU's PCI device id,
+the card's state before and after (macuda's `tools/preflight.sh` is what the tested runs used; iCuda has no preflight
+of its own yet), and the program's log.
