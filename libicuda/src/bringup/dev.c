@@ -423,7 +423,7 @@ void tinynv_dev_link(tinynv_dev_t *d, unsigned *gen, unsigned *width) {
   *gen = ls & 0xf; *width = (ls >> 4) & 0x3f;
 }
 
-int tinynv_dev_reset_cold(tinynv_dev_t *d) {
+static int reset_cold(tinynv_dev_t *d, int no_master) {
   icd_dev_t *pci = d->pci;
   if (!d->cfg_saved) return tinynv_fail("no configuration snapshot to put back after a reset");
   uint32_t vd, cmd;
@@ -433,6 +433,10 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
   if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd)) != ICD_OK) return cfg_fail(pci, rc, "reading PCI_COMMAND before a reset");
   if (cmd == 0xffff) return tinynv_fail("PCI_COMMAND reads 0xffff before a reset: the function does not answer");   // audit L4
   if (cfg_write_flush(d, PCI_COMMAND, cmd & ~PCI_COMMAND_MASTER, 2)) return -1;
+  if (no_master) {
+    if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd)) != ICD_OK) return cfg_fail(pci, rc, "verifying bus master off before the reset");
+    if (cmd == 0xffff || (cmd & PCI_COMMAND_MASTER)) return tinynv_fail("bus master not verified off before the reset (PCI_COMMAND %#x)", cmd);
+  }
   double t0 = tinynv_now_s();
   if ((rc = icd_reset(pci)) != ICD_OK) return cfg_fail(pci, rc, "the function level reset");
   uint32_t now = 0xffffffff;
@@ -444,7 +448,14 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
   // port: checked (transport.md): a refused restore is a failed reset
   for (int i = 0; i < 6; i++)
     if ((rc = icd_cfg_wr(pci, 0x10 + 4 * i, 4, d->cfg_bars[i])) != ICD_OK) return cfg_fail(pci, rc, "restoring a BAR after the reset");
-  if (cfg_write_flush(d, PCI_COMMAND, d->cfg_cmd | PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY, 2)) return -1;
+  uint32_t restore_cmd = d->cfg_cmd | PCI_COMMAND_MEMORY;
+  restore_cmd = no_master ? restore_cmd & ~PCI_COMMAND_MASTER : restore_cmd | PCI_COMMAND_MASTER;
+  if (cfg_write_flush(d, PCI_COMMAND, restore_cmd, 2)) return -1;
+  if (no_master) {
+    if ((rc = cfg_rd(pci, PCI_COMMAND, 2, &cmd)) != ICD_OK) return cfg_fail(pci, rc, "verifying memory decode and bus master after the reset");
+    if (cmd == 0xffff || (cmd & (PCI_COMMAND_MASTER | PCI_COMMAND_MEMORY)) != PCI_COMMAND_MEMORY)
+      return tinynv_fail("memory decode or bus master not verified after the reset (PCI_COMMAND %#x)", cmd);
+  }
   uint32_t id;
   if (tinynv_rd32_chk(d, NV_PMC_BOOT_0, &id, "reading the chip id after the reset")) return -1;
   if (id == 0xffffffffu || id == 0) return tinynv_fail("after the reset the chip id reads %#x: the windows did not come back", id);
@@ -464,6 +475,8 @@ int tinynv_dev_reset_cold(tinynv_dev_t *d) {
           tinynv_now_s() - t0);
   return 0;
 }
+int tinynv_dev_reset_cold(tinynv_dev_t *d) { return reset_cold(d, 0); }
+int tinynv_dev_reset_cold_no_master(tinynv_dev_t *d) { return reset_cold(d, 1); }
 
 static int mmu_init(tinynv_dev_t *d) {
   // how much video memory there is, asked before the window onto it is mapped, in that order, because the oracle does.

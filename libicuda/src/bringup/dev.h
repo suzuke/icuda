@@ -60,6 +60,8 @@ int tinynv_dev_restore_decode(tinynv_dev_t *d);
 // Reset the function through the backend and bring it back cold: configuration restored from the snapshot taken at
 // open, boot firmware waited for, write-protected region confirmed down. What a boot that did not finish is undone with.
 int tinynv_dev_reset_cold(tinynv_dev_t *d);
+// As above, but keep PCI bus mastering verified off before and after reset; for the owner-side cold helper.
+int tinynv_dev_reset_cold_no_master(tinynv_dev_t *d);
 // The link as config space reports it: generation (1..5, 0 when unknown) and lane count. Cheap, and the one number
 // that says whether the card is on the link it was enumerated on or on the one it fell back to.
 void tinynv_dev_link(tinynv_dev_t *d, unsigned *gen, unsigned *width);

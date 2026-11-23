@@ -65,13 +65,15 @@ def case(mode):
     env.update(MOCK_TG_TRACE='1', ICUDAD_UP_TIMEOUT_MS='2000', ICUDAD_DRAIN_MS='1000',
                ICUDAD_CLEAR_MS='1000', ICUDAD_COLD_MS='1200', COLD_FAKE_MODE=mode)
     env['MOCK_TG_COLD_RESET'] = '1'
+    if mode == 'stuck': env['MOCK_TG_COLD_STUCK_ONCE'] = '1'
+    if mode == 'pre_stuck': env['MOCK_TG_COLD_PRE_STUCK_ONCE'] = '1'
     ip = mp = None
     with mlog.open('w') as mo, ilog.open('w') as io:
         try:
             mp = subprocess.Popen([str(build/'mock_tg'), '--listen', str(upstream)], stdout=mo, stderr=subprocess.STDOUT, env=env)
             if not wait_for(upstream.exists): raise RuntimeError('mock did not start')
             args = [str(build/'icudad'), '--listen', str(listen), '--upstream', str(upstream)]
-            real_helper = mode in ('cold', 'resident')
+            real_helper = mode in ('cold', 'resident', 'stuck', 'pre_stuck')
             if mode != 'off': args += ['--cold-helper', str(build/('icuda-cold' if real_helper else 'cold-fake'))]
             ip = subprocess.Popen(args, stdout=io, stderr=subprocess.STDOUT, env=env)
             if not wait_for(listen.exists): raise RuntimeError('icudad did not start')
@@ -79,7 +81,7 @@ def case(mode):
             check(rpc(client)[0] == 0, mode+': initial client served')
             if real_helper:
                 for addr, value in [(0, 0x170000a1), (0xa00, 0x17000000), (0x118128, 1),
-                                    (0x118234, 0xff), (0x1fa828, 0x1234 if mode == 'resident' else 0)]:
+                                    (0x118234, 0xff), (0x1fa828, 0 if mode == 'cold' else 0x1234)]:
                     mmio_write(client, addr, value)
                 check(rpc(client)[0] == 0, mode+': mock register writes fenced')
             if mode == 'term':
@@ -113,16 +115,19 @@ def case(mode):
             if not finished: return
             log = read(ilog)
             start = log.find('started on its private session')
-            first_clear = log.find('bus master off')
+            first_clear = log.find('clear: PCI_COMMAND read')
             helper_write = log.find(marker)
-            helper_clear = log.find('bus master off', helper_write)
+            helper_clear = log.find('clear: PCI_COMMAND read', helper_write)
             helper_end = log.find('teardown of the cold helper done', helper_write)
             check(0 <= first_clear < start < helper_write < helper_clear < helper_end, mode+': clears verified on both sides of helper')
             check(log.count('started on its private session') == 1, mode+': no recursive helper')
-            check(('failed or timed out' in log) == (mode in ('crash', 'hang')), mode+': status logged')
+            check(('failed or timed out' in log) == (mode in ('crash', 'hang', 'stuck', 'pre_stuck')), mode+': status logged')
             if real_helper:
-                check(('resetting without booting GSP-RM' in log) == (mode == 'resident'), mode+': resident reset rule')
-                check('cold helper exited 0: card reported cold' in log, mode+': real helper succeeded')
+                check(('resetting without booting GSP-RM' in log) == (mode != 'cold'), mode+': resident reset rule')
+                check(('cold helper exited 0: card reported cold' in log) == (mode not in ('stuck', 'pre_stuck')), mode+': real helper status')
+                if mode == 'stuck': check('memory decode or bus master not verified after the reset' in log, 'stuck: rejected failed command readback')
+                if mode == 'pre_stuck': check('bus master not verified off before the reset' in log, 'pre_stuck: rejected failed command readback')
+                check('bus master on' not in log[start:helper_end], mode+': helper never turns bus master on')
             if mode == 'hang':
                 check('exceeded its hard deadline: SIGKILL' in log and '(signal 9)' in log, 'hang: SIGKILL confirmed by wait status')
                 check(time.monotonic() - started < 3.5, 'hang: bounded completion')
@@ -136,6 +141,6 @@ def case(mode):
         finally:
             stop(ip); stop(mp)
 
-for mode in (sys.argv[2:] or ('off', 'ok', 'crash', 'hang', 'cold', 'resident', 'term')): case(mode)
+for mode in (sys.argv[2:] or ('off', 'ok', 'crash', 'hang', 'cold', 'resident', 'stuck', 'pre_stuck', 'term')): case(mode)
 print('cold-integration: %d checks run, %d failed (logs in %s)' % (checks, fails, root), flush=True)
 sys.exit(1 if fails or not checks else 0)

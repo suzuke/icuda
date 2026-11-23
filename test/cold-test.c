@@ -1,8 +1,8 @@
 // The real decision code on the null backend; reset is a seam so no firmware or hardware is needed.
 #define ICUDA_COLD_TEST
-#define tinynv_dev_reset_cold fake_reset
+#define tinynv_dev_reset_cold_no_master fake_reset
 #include "../icudad/cold.c"
-#undef tinynv_dev_reset_cold
+#undef tinynv_dev_reset_cold_no_master
 #include <sys/socket.h>
 #include <sys/un.h>
 

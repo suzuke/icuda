@@ -57,7 +57,7 @@ static int cold_device(icd_dev_t *pci) {
   }
   d.cfg_saved = 1;
   fprintf(stderr, "icuda-cold: firmware resident (%#x); resetting without booting GSP-RM\n", wpr);
-  if (tinynv_dev_reset_cold(&d)) { fprintf(stderr, "icuda-cold: reset failed: %s\n", tinynv_last_error()); goto done; }
+  if (tinynv_dev_reset_cold_no_master(&d)) { fprintf(stderr, "icuda-cold: reset failed: %s\n", tinynv_last_error()); goto done; }
   // Do not trust a successful reset alone: require the final observable region read too.
   if (icd_rd32(&d.mmio, NV_PFB_PRI_MMU_WPR2_ADDR_HI, &wpr) != ICD_OK || wpr != 0) {
     fprintf(stderr, "icuda-cold: post-reset region %#x, cold not verified\n", wpr); goto done;

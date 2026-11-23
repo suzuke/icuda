@@ -88,6 +88,7 @@ static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
 static unsigned long g_write_lag_ms, g_nodriver_ms;
 static int g_nodriver;
 static int g_cold_reset; // opt-in offline model: a function reset tears the mock firmware region down
+static int g_cold_stuck_once, g_cold_ignore_next, g_cold_pre_stuck_once, g_cold_pre_armed;
 #define NODRIVER_MSG "Driver not available. Check: System Report > PCI for GPU, System Settings > Privacy & Security."
 
 static void on_term(int sig) { (void)sig; if (g_path) unlink(g_path); _exit(0); }
@@ -242,6 +243,12 @@ static void serve(int fd) {
     case CMD_RESIZE_BAR: rc = send_resp(fd, 0, 0, 0, -1); break;
     case CMD_RESET:
       if (g_cold_reset) { uint32_t zero = 0; memcpy(g_bar[0] + 0x001fa828, &zero, sizeof(zero)); }
+      if (g_cold_stuck_once) {
+        uint16_t command = (uint16_t)(cmd_now() | TG_PCI_COMMAND_MASTER);
+        memcpy(g_cfg + TG_PCI_COMMAND, &command, sizeof(command));
+        g_cold_ignore_next = 1; g_cold_stuck_once = 0;
+        log_cmd("(mock reset forces bus master on once)");
+      }
       rc = send_resp(fd, 0, 0, 0, -1); break;
     case CMD_MAP_BAR:
       rc = q.bar < 2 ? send_resp(fd, 0, 0x100000000ull * (q.bar + 1), g_bar_size[q.bar], -1) : send_resp(fd, 1, 0, 0, -1);
@@ -260,6 +267,20 @@ static void serve(int fd) {
     case CMD_CFG_WRITE:
       if (q.arg0 >= CFG_SIZE || (q.arg1 != 1 && q.arg1 != 2 && q.arg1 != 4) || q.arg0 + q.arg1 > CFG_SIZE) { rc = send_resp(fd, 1, 0, 0, -1); break; }
       if (q.arg0 < TG_PCI_COMMAND + 2 && q.arg0 + q.arg1 > TG_PCI_COMMAND) {   // covers PCI_COMMAND
+        if (g_cold_pre_armed) {
+          uint16_t command = (uint16_t)(cmd_now() | TG_PCI_COMMAND_MASTER);
+          memcpy(g_cfg + TG_PCI_COMMAND, &command, sizeof(command));
+          g_cold_pre_armed = 0;
+          log_cmd("(mock ignores one pre-reset command write)");
+          rc = send_resp(fd, 0, 0, 0, -1);
+          break;
+        }
+        if (g_cold_ignore_next) {
+          g_cold_ignore_next = 0;
+          log_cmd("(mock ignores one post-reset command write)");
+          rc = send_resp(fd, 0, 0, 0, -1);
+          break;
+        }
         if (f == F_CFGIGNORE && (!g_fault_arg || g_ignored < g_fault_arg)) {
           g_ignored++;
           fprintf(stderr, "mock: FAULT cfgignore: CFG_WRITE %#llx at %#llx answered and NOT applied (%lu ignored)\n",
@@ -293,6 +314,9 @@ static void serve(int fd) {
       if (q.arg0 > UINT64_MAX - q.arg1) { fprintf(stderr, "mock: DANGER offset+length wraps: server.c validate_bar would pass it\n"); rc = -1; break; }
       if (q.cmd == CMD_MMIO_READ) {
         if (!bar_ok(q.bar, q.arg0, q.arg1)) { rc = send_resp(fd, 1, 0, 0, -1); break; }
+        if (g_cold_pre_stuck_once && q.bar == 0 && q.arg0 == 0x001fa828) {
+          g_cold_pre_armed = 1; g_cold_pre_stuck_once = 0;
+        }
         const uint8_t *src = g_bar[q.bar] + q.arg0;
         if (f == F_MMIOLEN && q.arg1 + 4 <= BULK_MAX) {   // claims and sends 4 bytes more than asked for (from a scratch copy: maybe past the BAR)
           memcpy(g_bulk, src, q.arg1);
@@ -346,6 +370,8 @@ int main(int argc, char **argv) {
   g_write_lag_ms = getenv("MOCK_TG_WRITE_LAG_MS") ? strtoul(getenv("MOCK_TG_WRITE_LAG_MS"), NULL, 0) : 0;
   g_nodriver = getenv("MOCK_TG_NODRIVER") && !strcmp(getenv("MOCK_TG_NODRIVER"), "1");
   g_cold_reset = getenv("MOCK_TG_COLD_RESET") && !strcmp(getenv("MOCK_TG_COLD_RESET"), "1");
+  g_cold_stuck_once = getenv("MOCK_TG_COLD_STUCK_ONCE") && !strcmp(getenv("MOCK_TG_COLD_STUCK_ONCE"), "1");
+  g_cold_pre_stuck_once = getenv("MOCK_TG_COLD_PRE_STUCK_ONCE") && !strcmp(getenv("MOCK_TG_COLD_PRE_STUCK_ONCE"), "1");
   g_nodriver_ms = getenv("MOCK_TG_NODRIVER_MS") ? strtoul(getenv("MOCK_TG_NODRIVER_MS"), NULL, 0) : 0;
   if (getenv("MOCK_TG_BAR1_MB")) g_bar_size[1] = (uint64_t)strtoul(getenv("MOCK_TG_BAR1_MB"), NULL, 0) << 20;
   const char *fk = getenv("MOCK_TG_FAULT");
