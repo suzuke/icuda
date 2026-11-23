@@ -34,6 +34,8 @@ static const char *g_path;
 static int g_split;
 // MOCK_TG_TRACE=1: one stderr line per request read, so a test can show what did and did not reach the server
 static int g_trace;
+// Test-only pipe: acknowledge the first successful DMA-map reply to the harness.
+static int g_map_notify_fd = -1;
 // MOCK_TG_VENDOR_DEVICE=V: config dword 0 (device << 16 | vendor) is V instead of 0x250410de, a GA106 RTX 3060 (a test
 // shows another card this way).
 // MOCK_TG_PCI_COMMAND=V: PCI_COMMAND starts as V instead of 0x0002 (a test sets bus master on this way, without a
@@ -169,6 +171,12 @@ static int map_sysmem_fd(int fd, uint64_t size, int fault) {
   else if (fault == F_FDERR) rc = send_resp(fd, 1, 0, 0, sfd);
   else if (fault == F_DMASIZE) rc = send_resp(fd, 0, sz - 0x1000, (uint64_t)idx, sfd);
   else rc = send_resp(fd, 0, sz, (uint64_t)idx, sfd);
+  if (rc == 0 && g_map_notify_fd >= 0) {
+    char marker = 'M';
+    if (write(g_map_notify_fd, &marker, 1) != 1) fprintf(stderr, "mock: MAP notify failed\n");
+    close(g_map_notify_fd);
+    g_map_notify_fd = -1;
+  }
   close(sfd);
   return rc;
 }
@@ -362,6 +370,12 @@ int main(int argc, char **argv) {
   if (!path) { fprintf(stderr, "usage: mock_tg --listen PATH\n"); return 2; }
   signal(SIGPIPE, SIG_IGN);
   g_trace = getenv("MOCK_TG_TRACE") && !strcmp(getenv("MOCK_TG_TRACE"), "1");
+  const char *notify_fd = getenv("MOCK_TG_MAP_NOTIFY_FD");
+  if (notify_fd) {
+    char *end = NULL; long value = strtol(notify_fd, &end, 10);
+    if (!*notify_fd || *end || value < 3 || value > 0x7fffffffL) return 2;
+    g_map_notify_fd = (int)value;
+  }
   g_split = getenv("MOCK_TG_SPLIT") && !strcmp(getenv("MOCK_TG_SPLIT"), "1");
   // a fake card: the config space of a GA106 with memory decoding on and bus mastering off, BARs in a fixed pattern
   memset(g_cfg, 0, sizeof(g_cfg));

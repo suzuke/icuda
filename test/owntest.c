@@ -1005,16 +1005,28 @@ static void c_recycle_queued_refuse(void) {
 // the same, and a stop while the new session was never served: icudad closes it and exits 3 (no clear verified on
 // it; the supervisor's one-shot clear follows), at once
 static void c_recycle_queued_term(void) {
-  if (start(NULL, (const char *[]){"ICUDAD_RECYCLE_DEFER_MAX=1", "ICUDAD_CONFIRM_MS=400", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400",
-                                    "ICUDAD_DRAIN_MS=5000", NULL}, NULL)) return;
-  CHECK(map_many(1) == 1, "client 1 mapped DMA");
+  int notify[2];
+  if (pipe(notify) != 0) { CHECK(0, "mock notification pipe"); return; }
+  char env[80];
+  snprintf(env, sizeof(env), "MOCK_TG_MAP_NOTIFY_FD=%d", notify[1]);
+  if (start((const char *[]){env, NULL}, (const char *[]){"ICUDAD_RECYCLE_DEFER_MAX=1", "ICUDAD_CONFIRM_MS=400", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400",
+                                    "ICUDAD_DRAIN_MS=5000", NULL}, NULL)) { close(notify[0]); close(notify[1]); return; }
+  close(notify[1]);
+  int fd = client(), sfd = -1;
+  tg_resp_t r;
+  CHECK(fd >= 0 && tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 14, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) == 0 && sfd >= 0, "client 1 mapped DMA");
+  if (sfd >= 0) close(sfd);
+  struct pollfd pfd = {.fd = notify[0], .events = POLLIN};
+  char marker = 0;
+  CHECK(poll(&pfd, 1, 2000) == 1 && (pfd.revents & POLLIN) && read(notify[0], &marker, 1) == 1 && marker == 'M',
+        "mock acknowledged the DMA-map reply");
+  close(notify[0]);
+  // Keep client 1 open until the competitor occupies the mock's one queued slot.
   int other = tgc_connect_wait(g_sock, 2000);
   CHECK(other >= 0, "another process connected to the server");
-  // map_many closed client 1 already; the other may have connected after the teardown began, so look at what happened
+  if (fd >= 0) close(fd);
   CHECK(wait_log(g_ilog, "upstream session 2", 3000), "a second session");
-  if (!tgc_log_has(g_ilog, "not confirmed")) {
-    CHECK(wait_log(g_ilog, "upstream session 2 not confirmed", 3000), "the new session is not served: not confirmed");
-  }
+  CHECK(wait_log(g_ilog, "upstream session 2 not confirmed", 3000), "the new session is not served: not confirmed");
   usleep(300000);
   uint64_t t0 = tgc_now_ns();
   kill(g_ip.pid, SIGTERM);
