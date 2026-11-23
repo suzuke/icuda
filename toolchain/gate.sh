@@ -8,6 +8,9 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/icuda-gate.XXXXXX") || exit 1
 trap 'rm -rf -- "$tmp"' EXIT
 steps=(all test test-toolchain test-card-mock test-asan analyze)
 failed=
+trace_state=available
+if [ -z "${ICUDA_TRACE:-}" ]; then trace_state=unset
+elif [ ! -f "$ICUDA_TRACE.trace" ]; then trace_state=missing; fi
 summary() {
   local step lines
   echo 'gate: summary'
@@ -20,7 +23,7 @@ summary() {
       echo "gate: $step: not run"
     fi
   done
-  [ -n "${ICUDA_TRACE:-}" ] || echo 'gate: boot-trace replay: not run (ICUDA_TRACE unset or missing)'
+  [ "$trace_state" = available ] || echo "gate: boot-trace replay: not run (ICUDA_TRACE $trace_state)"
   [ -n "${ICUDA_NV_FIXTURES:-}" ] && [ -f "$ICUDA_NV_FIXTURES/cublaslt-cu128-deviceconstants.sm120.cubin" ] || echo 'gate: test_global: not run (ICUDA_NV_FIXTURES)'
   [ -n "${ICUDA_NV_FIXTURES:-}" ] && [ -f "$ICUDA_NV_FIXTURES/torch-cu128-unbounded-regs.sm120.cubin" ] || echo 'gate: test_thread_limit: not run (ICUDA_NV_FIXTURES)'
   if [ -z "${ICUDA_CUBIN_CORPUS:-}" ] || [ ! -d "$ICUDA_CUBIN_CORPUS" ] || ! find "$ICUDA_CUBIN_CORPUS" -type f \( -name '*.cubin' -o -name '*.elf' \) -print -quit | grep -q .; then
@@ -28,7 +31,8 @@ summary() {
   fi
   [ -n "${ICUDA_NORM_CUBIN:-}" ] && [ -f "$ICUDA_NORM_CUBIN" ] || echo 'gate: reference image: not run (ICUDA_NORM_CUBIN)'
   if [ -n "$failed" ]; then echo "gate: FAILED at $failed"
-  elif [ -z "${ICUDA_TRACE:-}" ]; then echo 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE unset)'
+  elif [ "$trace_state" = unset ]; then echo 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE unset)'
+  elif [ "$trace_state" = missing ]; then echo 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE has no <prefix>.trace)'
   else echo 'gate: PASS (full)'; fi
 }
 fail_input() { failed=$1; summary; exit 1; }
@@ -43,15 +47,20 @@ elif [ ! -d "$ICUDA_FW_DIR" ]; then
   fail_input firmware
 fi
 export ICUDA_FW_DIR
-if [ -z "${ICUDA_TRACE:-}" ] || [ ! -f "$ICUDA_TRACE.trace" ]; then
-  if [ -n "${ICUDA_TRACE:-}" ]; then echo "gate: no trace at $ICUDA_TRACE.trace"; fi
+if [ "$trace_state" != available ]; then
+  if [ "$trace_state" = missing ]; then echo "gate: no trace at $ICUDA_TRACE.trace"; fi
   unset ICUDA_TRACE
-  if [ "${GATE_REQUIRE_TRACE:-0}" = 1 ]; then echo 'gate: boot trace required (set ICUDA_TRACE)'; fail_input trace; fi
+  case ${GATE_REQUIRE_TRACE:-} in ''|0) ;; *) echo 'gate: boot trace required (set ICUDA_TRACE)'; fail_input trace ;; esac
 fi
+# A command-line make assignment also lives in MAKEFLAGS; override it on every recursive make.
+invoke_make() {
+  if [ "$trace_state" = available ]; then "$make_cmd" --no-print-directory "$1"
+  else "$make_cmd" --no-print-directory "$1" ICUDA_TRACE=; fi
+}
 run_step() {
   local step=$1 rc
   echo "gate: running $step"
-  "$make_cmd" --no-print-directory "$step" 2>&1 | tee "$tmp/$step.log"
+  invoke_make "$step" 2>&1 | tee "$tmp/$step.log"
   rc=${PIPESTATUS[0]}
   # Keep the suites' own counts, never add unlike checks together. Driver runs are an aggregate.
   grep -E '^[[:alnum:]_-]+: ([0-9]+ checks run, [0-9]+ failed|[0-9]+ runs:|all [0-9]+ (checks|cases) passed|[0-9]+ checks, [0-9]+ failed)' "$tmp/$step.log" | paste -sd ';' - > "$tmp/$step.counts" || :
@@ -64,7 +73,7 @@ run_step() {
 for step in all test test-card-mock test-asan analyze; do
   if ! run_step "$step"; then
     failed=$step
-    if [ "$step" = test ] && grep -Eq "make(\[[0-9]+\])?: \*\*\* \[test-toolchain\]" "$tmp/test.log"; then
+    if [ "$step" = test ] && grep -Eq "(^|[[:space:]/])g?make(\[[0-9]+\])?: \*\*\* \[([^]]*: )?test-toolchain\]" "$tmp/test.log"; then
       failed=test-toolchain
       echo "failed (included in test)" > "$tmp/test-toolchain.status"
       grep -E '^(make-clean-test|verify-cubins-test|pins-test|fetch-firmware-test|gate-test): [0-9]+ checks run, [0-9]+ failed' "$tmp/test.log" | paste -sd ';' - > "$tmp/test-toolchain.counts" || :
