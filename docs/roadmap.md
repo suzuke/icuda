@@ -26,7 +26,7 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 - Owner decisions: whether to rewrite author-email history, and when to go public. Confirm distribution rights for compiled fixtures and dependencies before release.
 - Write a from-zero install guide and walk it on a clean account; fetch firmware and NVIDIA headers by script only (firmware: `toolchain/fetch-firmware.sh`, fdbf98e; headers: not yet).
 - Publish a support matrix for GA106 and the tested Macs and macOS versions.
-- Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. The soak started 2026-11-23 (90 min, owner present, rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh); result pending.
+- Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. **Soak test PASSED 2026-11-23** (18:00–19:30, owner present; main fdbf98e on the LaunchAgent with owned server and cold helper; rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh; logs ~/icuda-card-logs/icuda-soak/20261123-180022): 846 back-to-back macuda clients through icudad, all exit 0. These were 705 runs of 0.5B q8 at a median 254.8 t/s and 141 runs of 7B q4 at 61.9 t/s. Greedy output was byte-identical within each model, and there were 0 kernel fault lines. Preflight was OK at every 10-minute sample, the dext instance did not change, and no process restarted. After every client the cold helper exited 0 (846 times; the card was already cold each time) and every clear read back off. After warm-up icudad's RSS went from 25.6 MB to 30.8 MB, with fds flat at 15; the server stayed at 15 MB. Not covered: client crashes under load, and the stuck-server, competing-session and dead-supervisor cases.
 
 ### Phase 3 — broaden
 
