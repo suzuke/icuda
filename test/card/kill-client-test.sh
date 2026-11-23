@@ -2,7 +2,7 @@
 # make test-card-mock: test/card/kill-client.sh end to end on mocks. Each case gets a mock_tg listening at a fake
 # ${TMPDIR}tinygpu.sock (the script runs with TMPDIR set to the case's fresh directory), so the script, icudad --card
 # and robench all take the real-socket path and its opt-ins, while the real server's socket is never named. The client
-# is build/card_fakeclient (test/card/fakeclient.c) in place of macuda's llama-simple-null; iCuda's preflight, the
+# is build/card_fakeclient (test/card/fakeclient.c) in place of iCuda's llama-simple; iCuda's preflight, the
 # server pgrep and the GPU-process pgrep are stubs; there is no kernel log. Nothing here touches TinyGPU.app. Cases run
 # the script with --foreground, except case 17, which launches it detached as the real run does and kills the launcher.
 #   usage: test/card/kill-client-test.sh BUILD_DIR
@@ -231,6 +231,11 @@ echo "8: --dry-run prints the plan and starts nothing"
 start_mock dry
 run_script dry -- --dry-run; rc=$?
 check '[ $rc = 0 ] && has "$D/dry.out" "kill -KILL <client pid>" && has "$D/dry.out" "--card --listen /tmp/icuda-card.XXXXXX/icudad.sock --upstream $D/dry/tinygpu.sock"' "the plan names every step (rc $rc)"
+check 'has "$D/dry.out" "TINYNV_FW_DIR=$D/fw" && has "$D/dry.out" "fetch-firmware.sh.*--verify" && has "$D/dry.out" "build check" && has "$D/dry.out" "vendor_device is an RTX 3060"' \
+  "default stage 2 gets firmware, build-id and 3060 card checks"
+run_script dry KC_FAKE_MODE=finish -- --dry-run --no-kill; rc=$?
+check '[ "$rc" = 0 ] && has "$D/dry.out" "TINYNV_FW_DIR=$D/fw" && has "$D/dry.out" "environment scrubbed" && has "$D/dry.out" "build check" && has "$D/dry.out" "vendor_device is an RTX 3060"' \
+  "--no-kill gets the same own-client firmware, scrub, build-id and card checks"
 mkdir -p "$D/ownbuild/first-model/sm_86/bin"
 : > "$D/ownbuild/first-model/sm_86/bin/llama-simple"
 chmod +x "$D/ownbuild/first-model/sm_86/bin/llama-simple"
@@ -249,12 +254,19 @@ check 'has "$D/dry.out" "lsof -a -U -p <client pid>" && has "$D/dry.out" "(c) th
 check 'grep "robench $D/dry/tinygpu.sock 1 1" "$D/dry.out" | grep -q "IGNORE"' "the direct read is shown, under the wrapper that ignores INT, TERM and HUP"
 env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run --foreground >"$D/dry-fg.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/dry-fg.out" "refusing: --foreground with the real server.s socket" && [ ! -e "$D/dry-real" ]' "--foreground with the real socket: refused (rc $rc)"
-# A private copy gives this real-socket dry-run a nonexistent default sibling, even if the caller has macuda.
-mkdir -p "$D/dry-isolated/icuda/test/card"
-cp "$SCRIPT" "$D/dry-isolated/icuda/test/card/kill-client.sh"
-env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$D/dry-isolated/icuda/test/card/kill-client.sh" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
-check '[ $rc = 1 ] && has "$D/dry-real.out" "build/first-model/sm_86/bin/llama-simple" && has "$D/dry-real.out" "make -j2 B=build/sm86 SHIM_ARCH=sm_86" && has "$D/dry-real.out" "toolchain/pipeline.sh --arch sm_86 --llama third_party/llama.cpp --jobs 2" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
-  "a missing own client fails with the exact offline build hint (rc $rc)"
+# A fake build root exercises the missing artifact while the printed command still points at this complete repo.
+mkdir -p "$D/no-own"
+TMPDIR="$D/dry/" ICUDA_BUILD="$D/no-own" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
+check '[ $rc = 0 ] && has "$D/dry-real.out" "first-model/sm_86/bin/llama-simple.*MISSING" && ! has "$D/dry-real.out" "pick-bin.sh"' \
+  "a missing own client is reported but the complete dry-run plan succeeds (rc $rc)"
+pipeline_cmd=$(sed -n 's/^  pipeline command: //p' "$D/dry-real.out" | head -1)
+( cd "$HERE" && eval "$pipeline_cmd --dry-run cubins" ) >"$D/hint-run.out" 2>&1; hint_rc=$?
+check '[ -n "$pipeline_cmd" ] && [ "$hint_rc" = 0 ]' "the printed absolute pipeline command works from the repo root with --dry-run (rc $hint_rc)"
+
+mkdir -p "$D/no-getconf"
+printf '#!/bin/sh\nexit 1\n' > "$D/no-getconf/getconf"; chmod +x "$D/no-getconf/getconf"
+PATH="$D/no-getconf:$PATH" TMPDIR="$D/dry/" bash "$SCRIPT" --dry-run >"$D/no-getconf.out" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && has "$D/no-getconf.out" "cannot determine the real Darwin temp directory"' "getconf failure is a hard refusal, never a fake-socket classification"
 
 echo "9: the kernel log reader on (log stream and log show only read the system log): PASS, 0 fault lines"
 start_mock klog
@@ -327,7 +339,7 @@ check '! has "$D/idie.out" "Leave icudad running" && ! has "$D/idie.out" "kill -
 check '! has "$D/idie.out" "SIGKILL sent" && has "$(logdir idie)/DONE" "exit=1"' "no kill sent; DONE written"
 stop_case idie
 
-echo "15: stage 1 (--no-kill): macuda's nets on (the caller's switches dropped), the client runs to its end: PASS"
+echo "15: stage 1 (--no-kill): iCuda's own client with scrubbed environment, the client runs to its end: PASS"
 start_mock nk
 run_script nk KC_FAKE_MODE=finish TINYNV_WATCHDOG=0 TINYNV_EMERGENCY_BM=0 TINYNV_BMCLEAR_HELPER=/x -- --owner-present --no-kill; rc=$?
 L=$(logdir nk)
@@ -722,6 +734,10 @@ check '[ $rc = 2 ] && has "$D/rbx.out" "separate runs; pick one" && [ "$(conns r
 env TMPDIR="$D/rbd/" bash "$SCRIPT" --dry-run --record-boot > "$D/rbd.out" 2>&1
 check 'has "$D/rbd.out" "client          $HERE/build/bootrec" && grep -q "ICUDA_RECORD=.*/card-fault-[0-9-]*-record/boot" "$D/rbd.out" && has "$D/rbd.out" "bootrec --check" && has "$D/rbd.out" "drv/test_dev"' \
   "--dry-run --record-boot: bootrec, ICUDA_RECORD in the run directory, the check and the replay"
+mkdir -p "$D/rbd-missing/icuda/test/card"; cp "$SCRIPT" "$D/rbd-missing/icuda/test/card/kill-client.sh"
+TMPDIR="$D/rbd/" bash "$D/rbd-missing/icuda/test/card/kill-client.sh" --dry-run --record-boot > "$D/rbd-missing.out" 2>&1; rc=$?
+check '[ "$rc" = 0 ] && has "$D/rbd-missing.out" "bootrec.*MISSING" && has "$D/rbd-missing.out" "make -j2 build/bootrec build/drv/test_dev" && ! has "$D/rbd-missing.out" "pipeline command"' \
+  "missing --record-boot artifacts get the bootrec-specific build hint and a full plan"
 
 # ---- stage 3 (--kill-icudad): icudad under icuda-supervise, icudad itself SIGKILLed mid-writes
 sups() { pgrep -f "icuda-supervise --bmclear .* --sock $D/$1/tinygpu.sock" | wc -l | tr -d ' '; }

@@ -329,6 +329,7 @@ test-toolchain:
 	bash toolchain/test/verify-cubins-test.sh
 	bash toolchain/test/pins-test.sh
 	bash toolchain/test/fetch-firmware-test.sh
+	bash toolchain/test/fetch-llama-test.sh
 
 # Run recursively so make propagates the caller's jobserver and flags.
 gate:

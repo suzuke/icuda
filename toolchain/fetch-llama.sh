@@ -17,6 +17,13 @@ done
 icb_not_root
 icb_load_pins
 
+# Canonicalize before the containment check. The destination's parent must already exist except for the standard
+# third_party directory itself; this avoids creating anything until containment is proven.
+mkdir -p "$ICB_ROOT/third_party"
+parent=$(cd "$(dirname "$dest")" 2>/dev/null && pwd -P) || icb_die "destination parent does not exist: $(dirname "$dest")"
+dest=$parent/$(basename "$dest")
+case "$dest" in "$ICB_ROOT"/third_party/*) ;; *) icb_die "destination must be inside $ICB_ROOT/third_party" ;; esac
+
 if [ -e "$dest" ]; then
   [ -d "$dest/.git" ] || icb_die "$dest exists but is not a git checkout"
   [ -z "$(git -C "$dest" status --porcelain)" ] || icb_die "$dest is dirty; refusing to replace or update it"
@@ -26,7 +33,6 @@ if [ -e "$dest" ]; then
   exit 0
 fi
 
-case "$dest" in "$ICB_ROOT"/third_party/*) ;; *) icb_die "destination must be inside $ICB_ROOT/third_party" ;; esac
 mkdir -p "$(dirname "$dest")"
 git clone --no-checkout "$src" "$dest"
 git -C "$dest" checkout --detach "$ICUDA_LLAMA_COMMIT"

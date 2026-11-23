@@ -67,7 +67,7 @@ watch 印出 `NO RUN PID` 時，代表脫離後的 run 在 120 秒內沒有寫�
 
 1. 跑 iCuda 的 preflight。確認伺服器的 socket 只有伺服器自己拿著、沒有其他 GPU 程式，並記下 TinyGPU 的 pid。
 2. 啟動 `icudad --card`。先用 robench 透過 icudad 讀一次 PCI_COMMAND（只讀），icudad 會順便清一次，這時還沒有任何映射。
-3. 透過 icudad 跑 macuda 的 `llama-simple-null`（qwen2.5-0.5b，`-ngl 99`）。第一階段生成 128 個 token 後自己結束；
+3. 透過 icudad 跑 iCuda 自己建置的 `llama-simple`（qwen2.5-0.5b，`-ngl 99`）。第一階段生成 128 個 token 後自己結束；
    第二階段生成 8000 個，開始生成後 1 到 4 秒送 SIGKILL。送之前用 `lsof -a -U -p` 確認三件事：
    用戶端唯一的 unix socket 接在 icudad 的 listen socket 上；用戶端沒有任何 socket 碰到伺服器；
    伺服器只有自己的 listen socket 加上一條連線，而且那條連線接的是 icudad。任何一項不成立就停下來，不送 kill。
