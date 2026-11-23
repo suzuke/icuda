@@ -102,6 +102,11 @@ start_mock eof MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=eof MOCK_TG_FAULT_AT=2
 run eof --sock "$D/eof.sock"
 check '[ $RC = 8 ]' "exit 8 (got $RC; $D/eof.err)"
 
+echo "10b: the write is refused even though bus master was already off"
+start_mock write_refused MOCK_TG_PCI_COMMAND=0x2 MOCK_TG_FAULT=refuse MOCK_TG_FAULT_AT=2
+run write_refused --sock "$D/write_refused.sock"
+check '[ $RC = 8 ] && has "$D/write_refused.err" "writing PCI_COMMAND.*failed" && [ "$(last_cmd "$D/write_refused.mock.log")" = 0x0002 ]' "a refused write must fail, even if a later read could show off (got $RC)"
+
 echo "11: queued behind another client being served, which never leaves: exit 4 at the deadline, nothing written"
 start_mock q1 MOCK_TG_PCI_COMMAND=0x6
 hold "$D/q1.sock"

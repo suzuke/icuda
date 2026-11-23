@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec $(B)/icuda-supervise-watchfail \
+all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec $(B)/icuda-supervise-watchfail $(B)/icuda-supervise-status-seed $(B)/icudad-reconnect-fail $(B)/supervise-wait-test \
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
@@ -117,6 +117,10 @@ $(B):
 
 $(B)/icudad: icudad/icudad.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ icudad/icudad.c $(CONN) $(COMMON)
+$(B)/icudad-reconnect-fail.o: icudad/icudad.c $(CONN_H) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -Dtg_connect=icuda_test_connect -Dtg_connect_try=icuda_test_connect_try -c $< -o $@
+$(B)/icudad-reconnect-fail: $(B)/icudad-reconnect-fail.o test/icudad-reconnect-fail.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ $(B)/icudad-reconnect-fail.o test/icudad-reconnect-fail.c $(CONN) $(COMMON)
 
 $(B)/mock_tg: mock/mock_tg.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ mock/mock_tg.c $(COMMON)
@@ -145,6 +149,12 @@ $(B)/icuda-bmclear: icudad/bmclear.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $
 	$(CC) $(CFLAGS) -o $@ icudad/bmclear.c $(CONN) $(COMMON)
 $(B)/icuda-supervise: icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ icudad/supervise.c $(COMMON)
+$(B)/supervise-wait-test: test/supervise-wait-test.c icudad/supervise.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -DSUP_REAP_MS=150 -o $@ test/supervise-wait-test.c $(COMMON)
+$(B)/supervise-status-seed.o: icudad/supervise.c $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -Dwaitpid=icuda_test_waitpid -c $< -o $@
+$(B)/icuda-supervise-status-seed: $(B)/supervise-status-seed.o test/supervise-status-seed.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ $(B)/supervise-status-seed.o test/supervise-status-seed.c $(COMMON)
 
 $(B)/supervise-watchfail.o: icudad/supervise.c $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -Dkevent=icuda_test_kevent -c $< -o $@
@@ -250,6 +260,8 @@ test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
 
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
+	$(B)/supervise-wait-test
+	bash test/supervise-extra-test.sh $(B)
 	$(B)/tgtest $(B)
 	$(B)/conntest $(B)
 	$(B)/owntest $(B)
@@ -309,7 +321,7 @@ test-asan:
 	$(MAKE) B=$(BA) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" all
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
-	$(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
+	$(BA)/supervise-wait-test && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/bmclear-test.sh $(BA) && bash test/own-crash-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \

@@ -53,6 +53,7 @@ static unsigned long g_flip_after, g_nreq;
 //   longerr    status 1 with an ARG-byte message (default 5000)        hugeerr   status 1, resp0 2^40, 64 bytes sent
 //   short      5 bytes of the reply header, then silence                stall     no reply for ARG ms (0: never), then on
 //   eof        the session ends right after the request is read         badstatus status 7
+//   refuse     status 1 with no message, without applying the request; the session continues
 //   split      the reply header in 5 + 12 bytes and the tail in thirds, 20 ms apart     (split, slowtail and slowread
 //   slowtail   an MMIO_READ tail in ARG-byte pieces (default 4 KB), 1 ms apart         keep acting on every request
 //   slowread   an MMIO_WRITE payload read the same way, and tails sent as slowtail      after the first one, too)
@@ -77,10 +78,10 @@ static unsigned long g_flip_after, g_nreq;
 // and when a session ends ("mock: PCI_COMMAND=0x...."). A session that ends with bit 2 set is logged as BUS MASTER ON:
 // that is the moment a real card keeps up its DMA into memory the dext no longer maps, and macOS panics.
 enum { F_NONE, F_LONGERR, F_HUGEERR, F_SHORT, F_STALL, F_EOF, F_BADSTATUS, F_SPLIT, F_SLOWTAIL, F_SLOWREAD, F_NOREAD,
-       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE, F_LIAREFUSE, F_BMSTUCK };
+       F_NOFD, F_TWOFD, F_FDERR, F_FDCFG, F_MMIOLEN, F_DMASIZE, F_CFGWIDE, F_UNSOLICITED, F_CFGIGNORE, F_LIAREFUSE, F_BMSTUCK, F_REFUSE };
 static const char *const FAULT_NAMES[] = {"", "longerr", "hugeerr", "short", "stall", "eof", "badstatus", "split", "slowtail",
                                           "slowread", "noread", "nofd", "twofd", "fderr", "fdcfg", "mmiolen", "dmasize", "cfgwide",
-                                          "unsolicited", "cfgignore", "liarefuse", "bmstuck"};
+                                          "unsolicited", "cfgignore", "liarefuse", "bmstuck", "refuse"};
 static int g_fault, g_fault2;
 static unsigned long g_fault_at = 1, g_fault_arg, g_sreq, g_fault2_at;
 static uint64_t g_bar_size[2] = {16u << 20, 32u << 20};
@@ -219,6 +220,11 @@ static void serve(int fd) {
       if (q.cmd == CMD_MMIO_WRITE && tg_recv_all(fd, g_bulk, q.arg1 <= BULK_MAX ? q.arg1 : 0)) break;
       if (send_resp(fd, 1, strlen(NODRIVER_MSG), 0, -1) || tg_send_all(fd, NODRIVER_MSG, strlen(NODRIVER_MSG))) break;
       continue;   // and the session goes on, as server.c's never does after its refusal
+    }
+    if (f == F_REFUSE) {
+      if (q.cmd == CMD_MMIO_WRITE && tg_recv_all(fd, g_bulk, q.arg1 <= BULK_MAX ? q.arg1 : 0)) break;
+      if (send_resp(fd, 1, 0, 0, -1)) break;
+      continue;
     }
     if (f == F_LONGERR || f == F_HUGEERR || f == F_BADSTATUS) {
       if (q.cmd == CMD_MMIO_WRITE && tg_recv_all(fd, g_bulk, q.arg1 <= BULK_MAX ? q.arg1 : 0)) break;

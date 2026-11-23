@@ -75,6 +75,7 @@ conns() { grep -c "mock: client connected" "$D/$1.mock.log"; }
 icudads() { pgrep -f "icudad --card --listen /tmp/icuda-card\..* --upstream $D/$1/tinygpu.sock" | wc -l | tr -d ' '; }
 has() { grep -q -- "$2" "$1" 2>/dev/null; }
 
+if [ "${2:-}" != --q4-only ]; then
 echo "1: the whole run against a mock at a fake real path: bus master on, DMA mapped, SIGKILL mid-writes: PASS"
 start_mock ok
 run_script ok KC_FAKE_MODE=dma -- --owner-present
@@ -756,6 +757,71 @@ run_script s3dartclean ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/f
 check '[ $rc = 1 ] && has "$D/s3dartclean.out" "DART fault line(s) before the kill"' "an earlier fault fails even when preflight is OK (rc $rc)"
 env TMPDIR="$REALTMP" KC_KERNLOG_CMD="$D/fake-kernel-log" bash "$SCRIPT" --dry-run > "$D/s3-real-knob.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/s3-real-knob.out" "refusing: test-only override(s) KC_KERNLOG_CMD="' "a fake kernel reader is refused on the real socket"
+fi
+
+# Each case changes just one post-kill observation. The script still runs against a private mock server.
+Q4_CASE=${3:-all}
+if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = stream ]; then
+  cat > "$D/q4-stream" <<'FAKE'
+#!/bin/bash
+if [ "$1" = stream ]; then
+  printf '%s.000 kernel[0]: DART exception after kill\n' "$(date -v+1M '+%Y-%m-%d %H:%M:%S')"
+  exec sleep 60
+fi
+exit 0
+FAKE
+  chmod +x "$D/q4-stream"
+  start_mock q4stream
+  run_script q4stream ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/q4-stream" KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/q4stream.out" "DART fault line(s) after the clear"' "a post-kill stream fault fails stage 3 (rc $rc)"
+fi
+if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = show ]; then
+  cat > "$D/q4-show" <<'FAKE'
+#!/bin/bash
+if [ "$1" = stream ]; then exec sleep 60; fi
+if [ "$1" = show-after ]; then printf '%s.000 kernel[0]: DART exception after kill\n' "$2"; fi
+exit 0
+FAKE
+  chmod +x "$D/q4-show"
+  start_mock q4show
+  run_script q4show ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/q4-show" KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/q4show.out" "DART fault line(s) after the clear"' "a post-kill log-show fault fails stage 3 (rc $rc)"
+fi
+if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = preflight ]; then
+  start_mock q4pre
+  make_preflight q4pre ok-then-abort
+  run_script q4pre ICUDA_BMCLEAR_REAL_OK=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/q4pre.out" "preflight afterwards did not say VERDICT: OK"' "post-kill preflight abort fails stage 3 (rc $rc)"
+fi
+if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = read ]; then
+  REAL_B=$B
+  mkdir -p "$D/q4build"
+  for x in mock_tg icudad icuda-supervise icuda-bmclear card_fakeclient; do ln -s "$REAL_B/$x" "$D/q4build/$x"; done
+  cat > "$D/q4build/robench" <<'FAKE'
+#!/bin/bash
+case "$1" in */tinygpu.sock) echo 'pci_command_before=0x0006'; exit 3 ;; esac
+exec "$Q4_REAL_ROBENCH" "$@"
+FAKE
+  chmod +x "$D/q4build/robench"
+  B="$D/q4build"
+  start_mock q4read
+  run_script q4read Q4_REAL_ROBENCH="$REAL_B/robench" ICUDA_BMCLEAR_REAL_OK=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/q4read.out" "independent read does not show bit 2 clear"' "failed independent read fails stage 3 (rc $rc)"
+  B=$REAL_B
+fi
+if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = time ]; then
+  mkdir -p "$D/q4bin"
+  cat > "$D/q4bin/sync" <<'FAKE'
+#!/bin/bash
+n=$(cat "$Q4_SYNC_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$Q4_SYNC_COUNT"
+if [ "$n" = 3 ]; then sleep 6; fi
+exit 0
+FAKE
+  chmod +x "$D/q4bin/sync"
+  start_mock q4time
+  run_script q4time PATH="$D/q4bin:$PATH" Q4_SYNC_COUNT="$D/q4-sync-count" ICUDA_BMCLEAR_REAL_OK=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
+  check '[ "$rc" = 1 ] && has "$D/q4time.out" "kill-to-verified-clear exceeded 5000 ms"' "an excessive observed delay fails stage 3 (rc $rc)"
+fi
 
 echo "test-card-mock: $checks checks run, $fails failed (logs in $D)"
 [ "$fails" = 0 ] && [ "$checks" -gt 0 ]

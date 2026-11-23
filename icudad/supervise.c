@@ -179,22 +179,33 @@ static void describe(int st, char *out, size_t n) {
 }
 // wait for pid on the kqueue until deadline_ms (0: no deadline). A stop signal that arrives is recorded in *sig (the
 // first one) and, with fwd, passed on to pid; with fwd the wait then returns 2, so the caller can start its grace.
-// 1 exited (*st filled), 0 the deadline passed, 2 a stop came (fwd only).
+// 1 exited (*st filled), 0 the deadline passed, 2 a stop came (fwd only), 3 exit could not be reaped safely.
 static int g_stop_seen;   // a stop came while nothing could take it (the clear running)
+#ifndef SUP_REAP_MS
+#define SUP_REAP_MS 2000
+#endif
+static pid_t g_reap_pid;
+static uint64_t g_reap_deadline;
 static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int poll_exit, int *sig, int *st) {
+  if (g_reap_pid != pid) { g_reap_pid = pid; g_reap_deadline = 0; }
   for (;;) {
     pid_t w = waitpid(pid, st, WNOHANG);
-    if (w == pid) return 1;
+    if (w == pid) { g_reap_deadline = 0; return 1; }
+    if (w < 0 && errno != EINTR) { say("waitpid %d: %s; cannot confirm child reaped", (int)pid, strerror(errno)); return 3; }
     struct timespec ts, *tp = NULL;
+    uint64_t now = now_ms();
+    if (g_reap_deadline && now >= g_reap_deadline) {
+      say("pid %d reported exit but could not be reaped within %d ms", (int)pid, SUP_REAP_MS);
+      return 3;
+    }
     if (deadline_ms) {
-      uint64_t now = now_ms();
-      if (now >= deadline_ms) return 0;
+      if (now >= deadline_ms) return g_reap_deadline ? 3 : 0;
       uint64_t left = deadline_ms - now;
       ts.tv_sec = (time_t)(left / 1000);
       ts.tv_nsec = (long)(left % 1000) * 1000000L;
       tp = &ts;
     }
-    if (poll_exit && (!tp || ts.tv_sec || ts.tv_nsec > 100000000L)) {
+    if ((poll_exit || g_reap_deadline) && (!tp || ts.tv_sec || ts.tv_nsec > 100000000L)) {
       ts.tv_sec = 0;
       ts.tv_nsec = 100000000L;
       tp = &ts;
@@ -203,6 +214,10 @@ static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int poll_exit, i
     int k = kevent(g_kq, NULL, 0, ev, 8, tp), got = 0;
     if (k < 0 && errno != EINTR) { say("kevent: %s", strerror(errno)); usleep(100000); }
     for (int i = 0; i < k; i++) {
+      if (ev[i].filter == EVFILT_PROC && ev[i].ident == (uintptr_t)pid && (ev[i].fflags & NOTE_EXIT)) {
+        if (!g_reap_deadline) g_reap_deadline = now_ms() + SUP_REAP_MS;
+        continue;
+      }
       if (ev[i].filter != EVFILT_SIGNAL) continue;
       int s = (int)ev[i].ident;
       if (sig && !*sig) *sig = s;
@@ -234,10 +249,14 @@ static int run_clear(const char *why, uint64_t t_seen) {
   // the clear's own alarm: deadline + 2 x 5 s calls + 3 s (icudad/bmclear.c); 1.5 s more here
   uint64_t bound = t0 + g_clear_deadline_ms + 2 * 5000 + 3000 + 1500;
   int st = 0, sig = 0;
-  if (!wait_child(pid, bound, 0, poll_exit, &sig, &st)) {
+  int waited = wait_child(pid, bound, 0, poll_exit, &sig, &st);
+  if (waited == 3) { say("clear child could not be reaped: bus master NOT confirmed off"); return -1; }
+  if (!waited) {
     say("the clear (pid %d) still runs past its own hard bound: SIGKILL", (int)pid);
     kill(pid, SIGKILL);
-    waitpid(pid, &st, 0);
+    pid_t w;
+    do w = waitpid(pid, &st, 0); while (w < 0 && errno == EINTR);
+    if (w != pid) { say("clear child could not be reaped: bus master NOT confirmed off"); return -1; }
   }
   char d[96];
   describe(st, d, sizeof(d));
@@ -326,6 +345,7 @@ int main(int argc, char **argv) {
   while (!exited) {
     int r = wait_child(ip, t_stop ? t_stop + grace_s * 1000u : 0, 1, poll_exit, &sig, &st);
     if (r == 1) break;
+    if (r == 3) { say("icudad exit not reaped: no clear can safely start; operator intervention required"); return 3; }
     if (r == 2) {
       if (!t_stop) { t_stop = now_ms(); say("first stop (%s): icudad has %lu s to clear and exit 0, then it is SIGKILLed and the one-shot clear runs", sname(sig), grace_s); }
       continue;
@@ -334,7 +354,9 @@ int main(int argc, char **argv) {
         "clear at once: the operator's choice (b) in icudad's header, taken because launchd's SIGKILL after ExitTimeOut would take this "
         "supervisor too and leave nobody to clear", (int)ip, grace_s, sname(sig));
     kill(ip, SIGKILL);
-    waitpid(ip, &st, 0);
+    pid_t w;
+    do w = waitpid(ip, &st, 0); while (w < 0 && errno == EINTR);
+    if (w != ip) { say("icudad could not be reaped after SIGKILL: no clear can safely start; operator intervention required"); return 3; }
     break;
   }
   uint64_t t_gone = now_ms();

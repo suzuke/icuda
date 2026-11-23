@@ -284,6 +284,22 @@ static void c_drain_forever(void) {
   CHECK(alive(&g_ip) && !mock_session_ended() && tgc_log_has(g_ilog, "not exiting"), "SIGTERM while WEDGED: icudad stays, the upstream stays open");
   stop();
 }
+// A posted client write needs no reply. Even with zero replies the upstream carries client work and cannot be closed.
+static void c_unserved_posted_term(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=0", NULL},
+            (const char *[]){"ICUDAD_CLEAR_MS=200", "ICUDAD_DRAIN_MS=200", "ICUDAD_RETRY_MS=200", "ICUDAD_RETRY_MAX_MS=400", NULL}, NULL)) return;
+  int fd = client();
+  uint32_t value = 0x12345678;
+  CHECK(fd >= 0 && !tgc_post(fd, CMD_MMIO_WRITE, 1, 0x100, &value, sizeof(value)), "client posts a write without awaiting a reply");
+  CHECK(wait_log(g_mlog, "FAULT stall on request 1", 2000), "the upstream received the client's write and did not reply");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "WEDGED", 3000), "the clear is unverified");
+  if (g_ip.pid > 0) kill(g_ip.pid, SIGTERM);
+  usleep(500000);
+  CHECK(alive(&g_ip) && !mock_session_ended() && !tgc_log_has(g_ilog, "was never served"),
+        "stop keeps the possibly active session open despite zero replies");
+  stop();
+}
 // an upstream write cut by the deadline mid-payload (the server stopped reading): the drain finishes it whole
 static void c_drain_cut_write(void) {
   if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=noread", "MOCK_TG_FAULT_AT=2", "MOCK_TG_FAULT_ARG=1500", NULL}, (const char *[]){WEDGE_FAST, NULL}, NULL)) return;
@@ -1080,6 +1096,7 @@ static const tcase_t CASES[] = {
   {"eof_owed", c_eof_owed, RED, "client EOF with replies owed"},
   {"drain_stall", c_drain_stall, RED, "an upstream stall during the drain, then recovery"},
   {"drain_forever", c_drain_forever, RED, "an upstream stall during the drain, for good"},
+  {"unserved_posted_term", c_unserved_posted_term, RED, "a no-reply client request prevents unserved close"},
   {"drain_cut_write", c_drain_cut_write, RED, "a partly sent upstream message finished by the drain"},
   {"broken_wedges", c_broken_wedges, RED, "an upstream desync that cannot be drained"},
   {"clear_stall", c_clear_stall, RED, "an upstream stall during the clear, then recovery"},

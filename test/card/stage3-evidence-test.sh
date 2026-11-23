@@ -22,6 +22,9 @@ check '[ "$rc" != 0 ]' "a pre-kill DART fault never excuses a preflight abort"
 printf '%s\n' 'VERDICT: OK to proceed (one GPU step at a time)' > "$D/preflight"
 bash "$E" preflight "$D/preflight" >/dev/null; rc=$?
 check '[ "$rc" = 0 ]' "a clean preflight is accepted"
+printf '%s\n' 'VERDICT: OK to proceed' 'VERDICT: ABORT - later safety check failed' > "$D/preflight"
+bash "$E" preflight "$D/preflight" >/dev/null; rc=$?
+check '[ "$rc" != 0 ]' "an earlier OK cannot override the final abort"
 printf '%s\n' 'VERDICT: ABORT - do not touch the GPU [new DART error data; another failure]' > "$D/preflight"
 bash "$E" preflight "$D/preflight" >/dev/null; rc=$?
 check '[ "$rc" != 0 ]' "a second preflight failure is never forgiven"
