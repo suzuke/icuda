@@ -73,10 +73,12 @@ extern char **environ;
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char *fmt, ...) {   // one write per line, with the time: launchd's log has none of its own
   char line[2048], ts[32];
-  time_t now = time(NULL);
+  struct timespec rt;
+  clock_gettime(CLOCK_REALTIME, &rt);   // milliseconds: a kill-to-clear order against kernel DART lines needs them
+  time_t now = rt.tv_sec;
   struct tm tm;
   strftime(ts, sizeof(ts), "%F %T", localtime_r(&now, &tm));
-  int h = snprintf(line, sizeof(line), "%s icuda-supervise[%d]: ", ts, (int)getpid());
+  int h = snprintf(line, sizeof(line), "%s.%03ld icuda-supervise[%d]: ", ts, rt.tv_nsec / 1000000L, (int)getpid());
   va_list ap;
   va_start(ap, fmt);
   int n = vsnprintf(line + h, sizeof(line) - (size_t)h - 1, fmt, ap);

@@ -176,6 +176,7 @@ start_sup normal
 wait_log "$D/normal.log" 'upstream session 1 confirmed in'
 A=$(server_pid "$D/normal.log")
 check '[ -n "$A" ] && kill -0 "$A" 2>/dev/null && grep -q "owned-server clear verified" "$D/normal.log" && grep -q "fake-owned-server: stdout is a tty: yes" "$D/normal.log"' 'server starts with a PTY and clear verifies before icudad'
+check 'grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3} icuda-supervise\\[[0-9]+\\]: owned-server clear verified" "$D/normal.log"' 'supervisor log lines carry millisecond timestamps'
 # The same card-wide lock blocks another cooperating starter even on a different socket.
 mkdir -p "$D/locked"
 env ICUDA_OWNER_TEST_LOCK="$D/normal.lock" ICUDA_OWNER_TEST_IOREG="$D/ioreg" "$SUP" --server "$B/FakeTinyGPU" \
