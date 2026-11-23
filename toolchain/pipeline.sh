@@ -10,7 +10,7 @@
 #   not ported here: fetching NVIDIA's kernel-module headers and GSP firmware (libicuda's import), stable-diffusion.cpp,
 #   the Metal split, stage, pick-bin (docs/build.md, disposition table)
 #
-# Usage: pipeline.sh --arch sm_86|sm_89|sm_120a|multi --llama <llama.cpp checkout> [--jobs N] [--dry-run] [step ...]
+# Usage: pipeline.sh --arch sm_86|sm_89|sm_120a|multi --llama <llama.cpp checkout> [--build DIR] [--jobs N] [--dry-run] [step ...]
 # Steps (default: all, in this order):
 #   cubins   verify the shim's committed cubins for this ARCH against toolchain/cubins.manifest (in this repository)
 #   headers  CUDA headers out of the pinned image            (fetch-cuda-headers.sh)
@@ -22,13 +22,14 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
-arch=${ICUDA_ARCH:-} llama="" jobs=8 steps=() dry=()
+arch=${ICUDA_ARCH:-} llama="" build="" jobs=8 steps=() dry=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
     --dry-run) ICB_DRY=1; dry=(--dry-run);;
     --arch) arch=${2:?}; shift;;
     --llama) llama=${2:?}; shift;;
+    --build) build=${2:?}; shift;;
     --jobs) jobs=${2:?}; shift;;
     cubins|headers|llama|ggml|reg|link) steps+=("$1");;
     *) icb_die "unknown argument: $1 (see --help)";;
@@ -38,6 +39,8 @@ done
 icb_not_root
 icb_arch "$arch"
 [ -n "$llama" ] || icb_die "--llama is required"
+[ -n "$build" ] || build=$llama/build-null
+case "$build" in /*) ;; *) icb_die "--build must be an absolute path";; esac
 [ "${#steps[@]}" -gt 0 ] || steps=(cubins headers llama ggml reg link)
 icb_out
 D=$ICB_DIR
@@ -47,12 +50,12 @@ for s in "${steps[@]}"; do
     cubins)
       for a in $ICB_CUBIN_ARCHES; do step "$D/verify-cubins.sh" ${dry[@]+"${dry[@]}"} --arch "$a"; done;;
     headers) step "$D/fetch-cuda-headers.sh" ${dry[@]+"${dry[@]}"};;
-    llama)   step "$D/llama.sh" ${dry[@]+"${dry[@]}"} --llama "$llama";;
+    llama)   step "$D/llama.sh" ${dry[@]+"${dry[@]}"} --llama "$llama" --build "$build" --jobs "$jobs";;
     ggml)    step "$D/build-ggml-cuda.sh" ${dry[@]+"${dry[@]}"} --arch "$ICB_ARCH" --llama "$llama" --jobs "$jobs";;
-    reg)     step "$D/build-backend-reg.sh" ${dry[@]+"${dry[@]}"} --llama-build "$llama/build-null";;
+    reg)     step "$D/build-backend-reg.sh" ${dry[@]+"${dry[@]}"} --llama-build "$build";;
     link)
       for t in 'tests test-backend-ops' 'examples/simple llama-simple' 'tools/server llama-server' 'tools/llama-bench llama-bench'; do
-        step "$D/link-llama.sh" ${dry[@]+"${dry[@]}"} --arch "$ICB_ARCH" --llama-build "$llama/build-null" \
+        step "$D/link-llama.sh" ${dry[@]+"${dry[@]}"} --arch "$ICB_ARCH" --llama-build "$build" \
           --target-dir "${t%% *}" --target "${t##* }" --out "$ICB_OUT/$ICB_ARCH/bin/${t##* }"
       done;;
   esac

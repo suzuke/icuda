@@ -219,9 +219,8 @@ Then CMake's own `libggml.a libggml-cpu.a libggml-base.a -lm -framework Accelera
   family. Its build (module E's Makefile) must take them from files that pass
   `verify-cubins.sh --arch <sm_86|sm_120>`, or from `build-cubins.sh` output.
 - **`ICUDA_COMPAT_H`.** The header `tinycc` force-includes into every host compile, to declare the classic launch
-  ABI. It is macuda's `cuda-shim/spike/tinycudart_compat.h`, which was not audited and arrives with the cudart rewrite
-  (audit E/F, "Out of scope but a dependency"). Until then, point it at macuda's file. The two sample TUs above were
-  compiled that way.
+  ABI. It defaults to this tree's `shim/include/icudart_compat.h`; set `ICUDA_COMPAT_H` only to test an explicit
+  alternate header.
 
 **Relocatability (M16).**
 - `llama.sh` configures with `LLAMA_OPENSSL=OFF` and `-ffile-prefix-map`.

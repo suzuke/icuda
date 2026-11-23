@@ -38,7 +38,8 @@ icb_arch "$arch"
 case "$jobs" in ''|*[!0-9]*|0) icb_die "--jobs must be a positive integer";; esac
 [ -n "$llama" ] || icb_die "--llama <llama.cpp checkout> is required"
 case "$llama" in /*) ;; *) llama=$(cd "$llama" 2>/dev/null && pwd -P) || icb_die "no directory $llama";; esac
-: "${ICUDA_COMPAT_H:?set ICUDA_COMPAT_H to the classic-launch-ABI header (docs/build.md)}"
+: "${ICUDA_COMPAT_H:=$ICB_ROOT/shim/include/icudart_compat.h}"
+export ICUDA_COMPAT_H
 [ "$ICB_DRY" = 1 ] || [ -f "$ICUDA_COMPAT_H" ] || icb_die "ICUDA_COMPAT_H=$ICUDA_COMPAT_H does not exist"
 
 icb_image; icb_runtime; icb_check_image

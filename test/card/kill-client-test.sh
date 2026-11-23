@@ -231,6 +231,13 @@ echo "8: --dry-run prints the plan and starts nothing"
 start_mock dry
 run_script dry -- --dry-run; rc=$?
 check '[ $rc = 0 ] && has "$D/dry.out" "kill -KILL <client pid>" && has "$D/dry.out" "--card --listen /tmp/icuda-card.XXXXXX/icudad.sock --upstream $D/dry/tinygpu.sock"' "the plan names every step (rc $rc)"
+mkdir -p "$D/ownbuild/first-model/sm_86/bin"
+: > "$D/ownbuild/first-model/sm_86/bin/llama-simple"
+chmod +x "$D/ownbuild/first-model/sm_86/bin/llama-simple"
+env TMPDIR="$D/dry/" ICUDA_BUILD="$D/ownbuild" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" \
+  bash "$SCRIPT" --dry-run >"$D/own-default.out" 2>&1
+check 'has "$D/own-default.out" "client          $D/ownbuild/first-model/sm_86/bin/llama-simple" && ! has "$D/own-default.out" "pick-bin.sh"' \
+  "the default stage-2 client is iCuda's own llama-simple"
 check 'has "$D/dry.out" "TINYNV_EMERGENCY_BM=0 TINYNV_WATCHDOG=0 TINYNV_BMCLEAR_HELPER=" && has "$D/dry.out" "TEST OVERRIDES"' "the client's switches and the overrides are shown"
 check '[ "$(conns dry)" = 0 ] && [ ! -e "$D/dry/logs" ] && [ ! -e "$D/dry/pf.count" ] && [ "$(icudads dry)" = 0 ]' "nothing ran: no connection, no preflight, no log directory, no icudad"
 check 'has "$D/dry.out" "stage 1:  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 .*kill-client.sh --owner-present --no-kill" && has "$D/dry.out" "stage 2:  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 .*kill-client.sh --owner-present$"' \
@@ -246,8 +253,8 @@ check '[ $rc = 1 ] && has "$D/dry-fg.out" "refusing: --foreground with the real 
 mkdir -p "$D/dry-isolated/icuda/test/card"
 cp "$SCRIPT" "$D/dry-isolated/icuda/test/card/kill-client.sh"
 env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$D/dry-isolated/icuda/test/card/kill-client.sh" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
-check '[ $rc = 1 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
-  "the real run's plan, with no override (the real socket is only printed) (rc $rc)"
+check '[ $rc = 1 ] && has "$D/dry-real.out" "build/first-model/sm_86/bin/llama-simple" && has "$D/dry-real.out" "make -j2 B=build/sm86 SHIM_ARCH=sm_86" && has "$D/dry-real.out" "toolchain/pipeline.sh --arch sm_86 --llama third_party/llama.cpp --jobs 2" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
+  "a missing own client fails with the exact offline build hint (rc $rc)"
 
 echo "9: the kernel log reader on (log stream and log show only read the system log): PASS, 0 fault lines"
 start_mock klog
@@ -483,7 +490,7 @@ for k in old 120; do
 done
 check 'has "$D/kbold.out" "carries build .icuda 0123456789ab., not this tree" && has "$D/kb120.out" "is not sm_86 code only (sm=86,120 images=2"' "the refusals name the build and the SMs"
 env TMPDIR="$D/rmd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run --run-model > "$D/rmd.out" 2>&1
-check 'has "$D/rmd.out" "client          $HERE/build/first-model/bin/llama-simple" && has "$D/rmd.out" "$HERE/build/first-model/bin/llama-simple -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 The.*capital"' \
+check 'has "$D/rmd.out" "client          $HERE/build/first-model/sm_86/bin/llama-simple" && has "$D/rmd.out" "$HERE/build/first-model/sm_86/bin/llama-simple -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 The.*capital"' \
   "--dry-run --run-model: iCuda's binary, the model, 32 tokens, the CPU reference"
 
 # No model must refuse in the plan and before attempting even the client selector.
@@ -576,7 +583,7 @@ env TMPDIR="$D/bnd/" bash "$SCRIPT" --macuda-client > "$D/bnd0.out" 2>&1; rc=$?
 check '[ $rc = 2 ] && has "$D/bnd0.out" "goes with --run-bench only"' "--macuda-client alone is refused"
 env TMPDIR="$D/bnd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run --run-bench > "$D/bnd.out" 2>&1
 env -u ICUDA_FW_DIR TMPDIR="$D/bnd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run --run-model > "$D/bnd-fw.out" 2>&1
-check 'has "$D/bnd.out" "client          $HERE/build/bench/bin/llama-bench" && has "$D/bnd.out" "$HERE/build/bench/bin/llama-bench -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && has "$D/bnd.out" "no pairing check" && has "$D/bnd-fw.out" "TINYNV_FW_DIR=$HERE/build/firmware "' \
+check 'has "$D/bnd.out" "client          $HERE/build/first-model/sm_86/bin/llama-bench" && has "$D/bnd.out" "$HERE/build/first-model/sm_86/bin/llama-bench -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && has "$D/bnd.out" "no pairing check" && has "$D/bnd-fw.out" "TINYNV_FW_DIR=$HERE/build/firmware "' \
   "dry runs: iCuda's bench and model, with build/firmware as the default"
 env TMPDIR="$D/bnd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_BIN="$D/mcbin" bash "$SCRIPT" --dry-run --run-bench --macuda-client > "$D/bndm.out" 2>&1
 check 'has "$D/bndm.out" "client          $D/mcbin/llama-bench-null" && has "$D/bndm.out" "MACUDA.S binary"' "--dry-run --run-bench --macuda-client: macuda's llama-bench-null"

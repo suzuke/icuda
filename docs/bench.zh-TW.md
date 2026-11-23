@@ -10,7 +10,7 @@
 | 代號 | 跑什麼 | 路徑 | 腳本 |
 |---|---|---|---|
 | A | macuda 的 `llama-bench-null` | 直接連 TinyGPU 的 socket，macuda 的安全網全開 | `test/card/macuda-bench.sh` |
-| B | iCuda 的 `llama-bench`（`build/bench/bin`） | 經過 icudad | `test/card/kill-client.sh --run-bench` |
+| B | iCuda 的 `llama-bench`（`build/first-model/sm_86/bin`） | 經過 icudad | `test/card/kill-client.sh --run-bench` |
 | C（可選） | macuda 的 `llama-bench-null` | 經過 icudad | `test/card/kill-client.sh --run-bench --macuda-client` |
 
 - **A 對 B**：使用者實際感受到的差距（驅動加路徑）。
@@ -52,15 +52,14 @@ binary 要對應這個 worktree 的 HEAD，所以先 commit，再建、再連結
 export KC_MODEL=/absolute/path/to/model.gguf
 export MB_MODEL="$KC_MODEL"  # A、B、C 必須使用同一個模型；實測 Qwen2.5-0.5B-Instruct q8_0 和 Qwen2.5-7B-Instruct Q4_K_M
 bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
+bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
 git log -1 --format=%h                                    # 記下 commit
-make -B -j8 && make -B -j8 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
-mkdir -p build/cuda/sm_86 && cp -p ../icuda-first/build/cuda/sm_86/{libggml-cuda.a,build-info.txt,defs.txt,fatbins.sha256} build/cuda/sm_86/
-bash toolchain/build-backend-reg.sh --llama-build "$(cd ../icuda-first/build/llama-null && pwd)"
-ICUDA_LIB_DIR=$PWD/build/sm86 bash toolchain/link-llama.sh --arch sm_86 --llama-build "$(cd ../icuda-first/build/llama-null && pwd)" \
-  --target-dir tools/llama-bench --target llama-bench --out "$PWD/build/bench/bin/llama-bench"
-strings -a build/bench/bin/llama-bench | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
-python3 test/card/bin-sm.py build/bench/bin/llama-bench    # sm=86 images=208 ... other_entries=0
-otool -L build/bench/bin/llama-bench                       # 只能有 /usr/lib 和 /System 的東西
+make -B -j2 && make -B -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
+ICUDA_OUT="$PWD/build/first-model" ICUDA_LIB_DIR="$PWD/build/sm86" \
+  nice -n 19 bash toolchain/pipeline.sh --arch sm_86 --llama "$PWD/third_party/llama.cpp" --jobs 2
+strings -a build/first-model/sm_86/bin/llama-bench | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
+python3 test/card/bin-sm.py build/first-model/sm_86/bin/llama-bench    # sm=86 images=208 ... other_entries=0
+otool -L build/first-model/sm_86/bin/llama-bench                       # 只能有 /usr/lib 和 /System 的東西
 test/card/macuda-bench.sh --dry-run                        # A 的完整計畫，什麼都不會執行
 test/card/kill-client.sh --dry-run --run-bench             # B 的完整計畫
 ```
@@ -173,7 +172,7 @@ iCuda 第一個模型（llama-simple，32 個 token）量到 eval 3.60 ms/token�
 - 第 23 組：`macuda-bench.sh` 直接連在假的 `${TMPDIR}tinygpu.sock` 上的 mock_tg。PASS；環境有洗；preflight 前後各一次；
   CPU fallback、沒有 tg、exit 1、不是 macuda 的 build 都 FAIL；preflight ABORT、沒有伺服器（也確認沒有起一個）、
   含 sm_120 的 binary、沒有 `--owner-present` 都拒絕；detached 啟動後 watch 指令印出 DONE 的 PASS。
-- iCuda 的 `build/bench/bin/llama-bench` 在 null device 上（沒有 socket）實際跑過一次：表格照常印出、`backend` 寫 `CUDA`、
+- iCuda 的 `build/first-model/sm_86/bin/llama-bench` 在 null device 上（沒有 socket）實際跑過一次：表格照常印出、`backend` 寫 `CUDA`、
   stderr 有 `[icudart] no GPU` 和 `failed to initialize CUDA`。這就是腳本要擋下來的 CPU fallback 的真實樣子。
 
 沒有排練到的：真卡上的開卡、速度數字本身、macuda 的 binary 經過 icudad 跑完整個 llama-bench。

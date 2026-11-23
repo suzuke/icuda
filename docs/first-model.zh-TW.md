@@ -7,7 +7,7 @@
 
 用 iCuda 自己的函式庫連結出來的 `llama-simple`，在 3060 上跑 Qwen2.5-0.5B q8_0，生成 32 個 token。
 用戶端完全不用 macuda 的函式庫：`libicuda.a`、`libicudart.a`、`libicublas.a` 和 sm_86 的 kernel 都是這個 repo 建出來的，
-llama.cpp 原始碼可由 macuda 提供；模型由使用者指定，韌體和 preflight 使用 iCuda 的路徑。
+llama.cpp 原始碼由 iCuda 的 pinned `third_party/llama.cpp` 提供；模型由使用者指定，韌體和 preflight 使用 iCuda 的路徑。
 
 流程借用故障測試第一階段的那一套，同一支腳本加 `--run-model`：preflight、`icudad --card`、robench 探測、用戶端透過 icudad 跑完、
 icudad 清 bus master 並讀回、SIGTERM 再清一次、直接讀卡、preflight、kernel 的 DART 行、TinyGPU pid 前後比對。
@@ -16,7 +16,7 @@ watch 指令、`THE RUN DIED WITHOUT DONE`、`NO RUN PID` 的處理方式，和�
 
 多出來的只有三件事：
 
-- 用戶端換成 `build/first-model/bin/llama-simple`，不經過 macuda 的 `pick-bin.sh`。
+- 用戶端換成 `build/first-model/sm_86/bin/llama-simple`，不經過 macuda 的 `pick-bin.sh`。
 - 用戶端帶 `TINYNV_FW_DIR=${ICUDA_FW_DIR:-$PWD/build/firmware}`（libicuda 沒有內建韌體路徑，
   每個檔案都會先對 sha256 pin），並且拿掉 `ICUDA_NULL_DEVICE`，不可能以 null 模式「假裝成功」。
 - preflight 通過後，先用同一個 binary、同樣的參數、**不設 `TINYNV_SOCKET`** 跑一次 CPU 參考（`cpu-ref.out`）。
@@ -33,14 +33,13 @@ iCuda 的 libicuda 刻意沒有這些（design.zh-TW.md 已定案的決定 1）�
 export KC_MODEL=/absolute/path/to/model.gguf   # tested: Qwen2.5-0.5B-Instruct q8_0 / Qwen2.5-7B-Instruct Q4_K_M
 bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
 git log -1 --format=%h                         # 記下 commit
-bash toolchain/llama.sh --llama ../macuda/llama.cpp --build "$PWD/build/llama-null"   # llama.cpp CPU 樹，macuda 的 checkout 不會被寫入
-make -j8 && make -j8 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
-bash toolchain/build-backend-reg.sh --llama-build "$PWD/build/llama-null"
-ICUDA_LIB_DIR=$PWD/build/sm86 bash toolchain/link-llama.sh --arch sm_86 --llama-build "$PWD/build/llama-null" \
-  --target-dir examples/simple --target llama-simple --out "$PWD/build/first-model/bin/llama-simple"
-strings -a build/first-model/bin/llama-simple | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
-python3 test/card/bin-sm.py build/first-model/bin/llama-simple   # sm=86 images=208 ... other_entries=0
-otool -L build/first-model/bin/llama-simple                      # 只能有 /usr/lib 和 /System 的東西
+bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
+make -j2 && make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
+ICUDA_OUT="$PWD/build/first-model" ICUDA_LIB_DIR="$PWD/build/sm86" \
+  nice -n 19 bash toolchain/pipeline.sh --arch sm_86 --llama "$PWD/third_party/llama.cpp" --jobs 2
+strings -a build/first-model/sm_86/bin/llama-simple | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
+python3 test/card/bin-sm.py build/first-model/sm_86/bin/llama-simple   # sm=86 images=208 ... other_entries=0
+otool -L build/first-model/sm_86/bin/llama-simple                      # 只能有 /usr/lib 和 /System 的東西
 test/card/kill-client.sh --dry-run --run-model                   # 完整計畫，這一步什麼都不會執行
 ```
 
@@ -61,7 +60,7 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 env -u <呼叫端環境裡每一個 TINYNV_*、ICUDA_*、ICUDAD_* 變數> \
   TINYNV_FW_DIR="${ICUDA_FW_DIR:-$PWD/build/firmware}" \
   TINYNV_SOCKET=/tmp/icuda-card.XXXXXX/icudad.sock TINYGPU_APP=/nonexistent/icuda-card-test/TinyGPU \
-  <setsid> build/first-model/bin/llama-simple -m "$KC_MODEL" -ngl 99 -n 32 "The capital of France is"
+  <setsid> build/first-model/sm_86/bin/llama-simple -m "$KC_MODEL" -ngl 99 -n 32 "The capital of France is"
 ```
 
 用戶端的環境是洗過的：呼叫端的 `TINYNV_*`、`ICUDA_*`、`ICUDAD_*` 全部拿掉（例如 `TINYNV_ARCH_CHECK=0`、
@@ -125,7 +124,7 @@ CPU 參考在這台 Mac 上是：
   必須 FAIL 的：CPU fallback、32 個只生出 1 個、`eval` runs 對不上、沒有 perf 行、沒有 build 行、別的 build、RTX 5090 的裝置行、
   sm_120 的裝置行、tinynv-null、0/0 offload。沒開 bus master 判 INCONCLUSIVE。探測到 5090 的 id：停掉 icudad 並拒絕，不啟動用戶端。
   `KC_BIN` 指到 build id 不對的、或含 sm_120 機器碼的 binary：連上任何東西之前就拒絕。找不到韌體也一樣。
-- 真正的 `build/first-model/bin/llama-simple` 透過 icudad 跑在 mock_tg 上（假的 `${TMPDIR}tinygpu.sock`）：mock 不是 GPU，
+- 真正的 `build/first-model/sm_86/bin/llama-simple` 透過 icudad 跑在 mock_tg 上（假的 `${TMPDIR}tinygpu.sock`）：mock 不是 GPU，
   開卡在讀架構時失敗（mock 的 BOOT_42 是假的），session 留著 bus master on 結束，icudad 讀到 `0x0006`、寫回 `0x0002`、讀回確認，
   腳本判 FAIL（client exit 134、沒有裝置、沒有 offload）。這證明失敗路徑上 icudad 會把卡清乾淨，以及腳本不會把它當成 PASS。
 

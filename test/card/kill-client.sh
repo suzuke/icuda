@@ -9,10 +9,10 @@
 #   stage 2  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present
 #            the client SIGKILLed mid-decode with macuda's safety nets off for it, so that only icudad can clear.
 #   first model  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --run-model
-#            stage 1's run with iCuda's own llama-simple (build/first-model/bin, linked by toolchain/link-llama.sh)
+#            stage 1's run with iCuda's own llama-simple (build/first-model/sm_86/bin, linked by the pipeline)
 #            as the client (runbook: docs/first-model.zh-TW.md). Only after both stages PASSed.
 #   bench    ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --run-bench
-#            the first model's run with iCuda's llama-bench (build/bench/bin): -ngl 99 -p 256 -n 128 -r 3, as macuda's
+#            the first model's run with iCuda's llama-bench (build/first-model/sm_86/bin): -ngl 99 -p 256 -n 128 -r 3, as macuda's
 #            tools/nv_shim_step.sh bench runs it (runbook: docs/bench.zh-TW.md). Add --macuda-client for macuda's
 #            llama-bench-null through icudad instead (the proxy's cost; not iCuda's build, and flagged so in the verdict).
 #   record boot  ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --record-boot
@@ -98,7 +98,7 @@
 #
 # Knobs (environment). Tuning, allowed on the real run: KC_TRIGGER_BYTES (400), KC_KILL_MIN_MS (1000), KC_KILL_MAX_MS
 # (4000), KC_TRIGGER_TIMEOUT_S (180), KC_CLIENT_TIMEOUT_S (300, stage 1), KC_TEARDOWN_TIMEOUT_S (120, above icudad's
-# drain + 3 x clear + reconnect), KC_STOP_TIMEOUT_S (120), KC_BIN (default: macuda tools/pick-bin.sh), KC_MODEL,
+# drain + 3 x clear + reconnect), KC_STOP_TIMEOUT_S (120), KC_BIN (default: build/first-model/sm_86/bin), KC_MODEL,
 # KC_TOKENS (8000; stage 1 128; --run-model 32), KC_BENCH_P / KC_BENCH_N / KC_BENCH_R (--run-bench: 256 / 128 / 3),
 # KC_LOGROOT (default $ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name), ICUDAD_*_MS (icudad's).
 # TEST-ONLY, refused when the server socket is the real one: KC_PREFLIGHT, KC_SERVER_PGREP, KC_GPU_PGREP,
@@ -165,7 +165,9 @@ SOCK=${TMPDIR%/}/tinygpu.sock
 
 # Is SOCK the real server's socket (the user's Darwin temp dir, whatever TMPDIR says)? Test-only knobs are refused then.
 canon_dir() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }
-REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+# TMPDIR is deliberately overridden by the mock harness; ask confstr for the account's real directory without that
+# override, otherwise every fake ${TMPDIR}tinygpu.sock is misclassified as the real service socket.
+REAL_TMP=$(env -u TMPDIR getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
@@ -241,7 +243,7 @@ ms_env() { eval "v=\${$1:-}"; case $v in ''|*[!0-9]*) echo "$2" ;; *) echo "$v" 
 WORST_S=$(( ( $(ms_env ICUDAD_DRAIN_MS 30000) + 3 * $(ms_env ICUDAD_CLEAR_MS 5000) + $(ms_env ICUDAD_RECONNECT_MS 10000) ) / 1000 + 10 ))
 [ "$TEARDOWN_TIMEOUT" -ge "$WORST_S" ] || die0 "KC_TEARDOWN_TIMEOUT_S=$TEARDOWN_TIMEOUT is under icudad's worst teardown plus 10 s ($WORST_S s)"
 
-# the client: macuda's llama-simple-null, or (mock rehearsal) the fake client
+# the client: iCuda's own llama-simple, or (mock rehearsal) the fake client. macuda remains an explicit bench opt-in.
 if [ -n "${KC_FAKE_CLIENT:-}" ]; then
   CLIENT_BIN=$KC_FAKE_CLIENT
   ARGS_KILL=("${KC_FAKE_MODE:-dma}")
@@ -249,13 +251,13 @@ if [ -n "${KC_FAKE_CLIENT:-}" ]; then
 else
   if [ -n "${KC_BIN:-}" ]; then BIN=$KC_BIN
   elif [ "$RECBOOT" = 1 ]; then BIN=$B
-  elif [ "$RUNMODEL" = 1 ]; then BIN=$B/first-model/bin
-  elif [ "$ICLIENT" = 1 ]; then BIN=$B/bench/bin
-  elif [ "$DRY" = 1 ]; then BIN="\$(sh $MACUDA/tools/pick-bin.sh)"
-  else BIN=$(sh "$MACUDA/tools/pick-bin.sh") || die0 "macuda's pick-bin.sh found no binaries for the connected card (set KC_BIN)"
+  elif [ "$RUNMODEL" = 1 ]; then BIN=$B/first-model/sm_86/bin
+  elif [ "$ICLIENT" = 1 ]; then BIN=$B/first-model/sm_86/bin
+  elif [ "$MCCLIENT" = 1 ] && [ "$DRY" = 1 ]; then BIN="\$(sh $MACUDA/tools/pick-bin.sh)"
+  elif [ "$MCCLIENT" = 1 ]; then BIN=$(sh "$MACUDA/tools/pick-bin.sh") || die0 "macuda's pick-bin.sh found no binaries for the connected card (set KC_BIN)"
+  else BIN=$B/first-model/sm_86/bin
   fi
-  CLIENT_BIN=$BIN/llama-simple-null
-  [ "$RUNMODEL" = 1 ] && CLIENT_BIN=$BIN/llama-simple
+  CLIENT_BIN=$BIN/llama-simple
   ARGS_KILL=(-m "$MODEL" -ngl 99 -n "$TOKENS_KILL" "$PROMPT")
   ARGS_NOKILL=(-m "$MODEL" -ngl 99 -n "$TOKENS_NOKILL" "$PROMPT")
   if [ "$RECBOOT" = 1 ]; then CLIENT_BIN=$BIN/bootrec; ARGS_NOKILL=(); fi
@@ -265,6 +267,9 @@ else
     CLIENT_BIN=$BIN/llama-bench
     [ "$MCCLIENT" = 1 ] && CLIENT_BIN=$BIN/llama-bench-null
     ARGS_NOKILL=(-m "$MODEL" -ngl 99 -p "$BENCH_P" -n "$BENCH_N" -r "$BENCH_R")
+  fi
+  if [ "$MCCLIENT" != 1 ] && [ ! -x "$CLIENT_BIN" ]; then
+    die0 "iCuda's own client is missing at $CLIENT_BIN; build it from $HERE with: make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a && ICUDA_OUT=$HERE/build/first-model ICUDA_LIB_DIR=$HERE/build/sm86 nice -n 19 bash toolchain/pipeline.sh --arch sm_86 --llama third_party/llama.cpp --jobs 2"
   fi
 fi
 HELPER=$B/icuda-bmclear

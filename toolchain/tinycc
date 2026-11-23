@@ -45,6 +45,7 @@ done
 icb_not_root
 
 : "${ICUDA_GGML_DIR:?set ICUDA_GGML_DIR (build-ggml-cuda.sh does)}" "${ICUDA_TINYCC_ARCH:?set ICUDA_TINYCC_ARCH}"
+: "${ICUDA_COMPAT_H:=$ICB_ROOT/shim/include/icudart_compat.h}"
 : "${ICUDA_FATBIN_DIR:?set ICUDA_FATBIN_DIR}" "${ICUDA_CUDA_HOME:?set ICUDA_CUDA_HOME}" "${ICUDA_COMPAT_H:?set ICUDA_COMPAT_H}"
 GMAC=$ICUDA_GGML_DIR
 icb_mountable "$GMAC"; icb_mountable "$ICUDA_FATBIN_DIR"
