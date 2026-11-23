@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.icuda.driver.d0</string>
+<key>CFBundleExecutable</key><string>ICudaD0</string>
+<key>CFBundleName</key><string>ICudaD0</string>
+<key>CFBundlePackageType</key><string>DEXT</string>
+<key>CFBundleShortVersionString</key><string>0.0.1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>IOKitPersonalities</key><dict><key>ICudaD0</key><dict>
+<key>CFBundleIdentifierKernel</key><string>com.apple.kpi.iokit</string>
+<key>IOClass</key><string>IOUserService</string><key>IOUserClass</key><string>ICudaDriver</string>
+<key>IOProviderClass</key><string>IOPCIDevice</string>
+<key>IOUserServerName</key><string>org.icuda.driver.d0</string>
+<key>IOMatchCategory</key><string>org.icuda.driver.d0</string>
+<key>IOPCIMatch</key><string>0x250310de 0x250410de 0x254410de</string>
+<key>UserClient</key><dict><key>IOClass</key><string>IOUserUserClient</string><key>IOUserClass</key><string>ICudaClient</string><key>IOServiceDEXTEntitlements</key><array><string>com.apple.developer.driverkit.userclient-access</string></array></dict>
+</dict></dict><key>OSBundleUsageDescription</key><string>Offline D0 research prototype.</string>
+</dict></plist>

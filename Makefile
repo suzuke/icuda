@@ -414,3 +414,9 @@ include shim/shim.mk
 else
 -include shim/shim.mk
 endif
+
+# Offline DriverKit state and safety ordering; no hardware or sockets.
+test-dext:
+	$(MAKE) -C dext test
+
+.PHONY: test-dext
