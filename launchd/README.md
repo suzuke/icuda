@@ -93,7 +93,7 @@ server death exits nonzero. launchd can restart a failed job at its configured t
 do not prove a clear if the device or server is unavailable. If the server's state or a clear helper's reap is unknown,
 the supervisor refuses to start another session and exits nonzero; icudad's parent watch attempts its own clear if it is
 still alive. On an ordinary stop, icudad clears first, then the server
-is stopped and reaped. The 165 s ExitTimeOut includes the 100 s grace, 34.5 s clear bound, 5 s server stop, 2 s reap,
+is stopped and reaped. The 165 s ExitTimeOut (305 s with the cold helper) includes the 100 s grace, 34.5 s clear bound, 5 s server stop, 2 s reap,
 13 s pending snapshot/reap bound and 8 s for process checks.
 
 **Owner switch-over:** with the card idle, stop the manually started server, install the `--own-server` plist and then
@@ -102,3 +102,11 @@ job is active, do not run macuda programs directly or `tools/tinygpu-server.sh`;
 coordinates cooperating starters. An uncooperative program can race between the checks and its own bind, and detection
 afterwards does not prevent a momentary duplicate. The private mock reproduction is documented in the queue 7 report.
 Actual dext access from a LaunchAgent child and restart-to-clear latency remain to be checked on the card by the owner.
+
+## Optional cold helper (offline-tested; card validation still required)
+
+The installer accepts `--enable-cold-helper`, which copies `icuda-cold` and passes `--cold-helper PATH` to icudad. It is off by default. Do not use it for everyday operation until the owner validates it on the card. After each client, icudad first drains and verifies bus mastering off, then serves the helper on a private socketpair before the next client, then drains and verifies the clear again. Clients that arrive during the helper receive a retry message. The helper does not start another helper.
+
+The helper checks the chip and WPR2 register without booting GSP-RM. A genuine zero exits immediately; a resident region uses `tinynv_dev_reset_cold` (libicuda/src/bringup/dev.c), which resets the function, restores its configuration, waits for the power-on firmware and checks that WPR2 is zero. This is cheaper than booting and unloading GSP-RM. An unreadable register or failed readback is failure, not a cold verdict. WPR2 down is the driver's cold criterion; elapsed time and physical fan response after this reset still need a card test.
+
+The private helper has a 45-second hard deadline (`ICUDAD_COLD_MS`, 1–60000 ms); on expiry icudad SIGKILLs it and waits at most 1.5 seconds for a reap before draining and clearing. If a killed child is still unreaped, a detached reaper waits for it and new helpers are skipped until it is reaped; the cold result remains unconfirmed. An upstream call already in progress can take its existing 30-second deadline before the 30-second drain and three 5-second clear calls; if the upstream cannot be drained or cleared, the existing WEDGED policy holds the session instead of claiming safety. A stop during a client or helper is retained through the helper's teardown. With this option the installer sets the supervisor's grace to 240 s and launchd's `ExitTimeOut` to 300 s (305 s with server ownership); use equivalent bounds for any manually supervised installation. Changing default call, drain or clear deadlines requires reviewing those bounds.

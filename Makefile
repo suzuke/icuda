@@ -9,7 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
-all: $(B)/icudad $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec $(B)/icuda-supervise-watchfail $(B)/icuda-supervise-status-seed $(B)/icudad-reconnect-fail $(B)/supervise-wait-test $(B)/supervise-unreaped-test $(B)/icuda-supervise-unreaped-inject \
+all: $(B)/icudad $(B)/icuda-cold $(B)/cold-test $(B)/cold-reap-test $(B)/cold-fake $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec $(B)/icuda-supervise-watchfail $(B)/icuda-supervise-status-seed $(B)/icudad-reconnect-fail $(B)/supervise-wait-test $(B)/supervise-unreaped-test $(B)/icuda-supervise-unreaped-inject \
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 # ---- libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md) ----
@@ -206,6 +206,18 @@ $(B)/card_fakeclient: test/card/fakeclient.c common/tgc.c $(COMMON) $(COMMON_H) 
 $(B)/bootrec: test/card/bootrec.c $(B)/libicuda.a | $(B)
 	$(CC) $(CFLAGS) $(DRV_INC) -o $@ test/card/bootrec.c $(B)/libicuda.a -lpthread
 
+$(B)/icuda-cold: icudad/cold.c $(B)/libicuda.a | $(B)
+	$(CC) $(CFLAGS) $(DRV_INC) -o $@ icudad/cold.c $(B)/libicuda.a -lpthread
+
+$(B)/cold-test: test/cold-test.c icudad/cold.c $(B)/libicuda.a | $(B)
+	$(CC) $(CFLAGS) $(DRV_INC) -o $@ test/cold-test.c $(B)/libicuda.a -lpthread
+
+$(B)/cold-fake: test/cold-fake.c common/tgc.c $(COMMON) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ test/cold-fake.c common/tgc.c $(COMMON)
+
+$(B)/cold-reap-test: test/cold-reap-test.c icudad/icudad.c $(CONN) $(COMMON) $(CONN_H) $(COMMON_H) | $(B)
+	$(CC) $(CFLAGS) -o $@ test/cold-reap-test.c $(CONN) $(COMMON) -lpthread
+
 $(B)/conntest: test/conntest.c common/tgc.c $(CONN) $(CONN_H) $(COMMON) $(COMMON_H) | $(B)
 	$(CC) $(CFLAGS) -o $@ test/conntest.c common/tgc.c $(CONN) $(COMMON) -lpthread
 
@@ -276,6 +288,9 @@ test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
 	bash test/owner-server-test.sh $(B)
+	$(B)/cold-test
+	$(B)/cold-reap-test
+	python3 test/cold-integration.py $(B)
 	$(B)/supervise-wait-test
 	$(B)/supervise-unreaped-test
 	bash test/supervise-unreaped-integration.sh $(B)
@@ -339,7 +354,7 @@ test-asan:
 	$(MAKE) B=$(BA) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" all
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
-	bash test/owner-server-test.sh $(BA) && $(BA)/supervise-wait-test && $(BA)/supervise-unreaped-test && bash test/supervise-unreaped-integration.sh $(BA) && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
+	bash test/owner-server-test.sh $(BA) && $(BA)/cold-test && $(BA)/cold-reap-test && python3 test/cold-integration.py $(BA) && $(BA)/supervise-wait-test && $(BA)/supervise-unreaped-test && bash test/supervise-unreaped-integration.sh $(BA) && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/bmclear-test.sh $(BA) && bash test/own-crash-test.sh $(BA) && \
 	bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \
@@ -375,7 +390,7 @@ test-tsan:
 # Then the driver (libicuda/src/{drv,bringup,exec}): the findings macuda's own files already had are listed in
 # libicuda/test/drv/analyze-baseline-{C,D}.txt, and analyze.sh fails on any other, or on a listed one that is gone.
 analyze:
-	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
+	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE $(DRV_INC) -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
 	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
 	@bash $(DRV_T)/analyze.sh -std=c11 -D_DARWIN_C_SOURCE $(DRV_INC) -- $(DRV_G) $(DRV_C) $(DRV_D)
 	@$(MAKE) --no-print-directory analyze-shim

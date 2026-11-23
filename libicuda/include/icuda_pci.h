@@ -172,6 +172,9 @@ static inline int icd_gate(icd_dev_t *d) {
 // variable; empty means none). Always guarded: the real server's ${TMPDIR}tinygpu.sock is refused (tg_is_real_socket),
 // because the card's owner is icudad and libicuda talks to it, never to the server directly.
 int icd_open_tinygpu(const char *path, icd_dev_t **out);
+// Adopt a duplicate of an already connected, unnamed Unix socketpair endpoint. This is for an owner-created
+// private client channel; named peers (including the real TinyGPU server socket) are refused. The caller keeps fd.
+int icd_open_tinygpu_socketpair(int fd, icd_dev_t **out);
 // The null device, for offline tests: a fake config space (an NVIDIA id, memory decode on, bus mastering off), BAR0
 // 16 MB and BAR1 32 MB of host memory, DMA from anonymous memory with fake page addresses. Windows are mapped
 // pointers, or calls through ops with ICD_NULL_RPC (so both paths run offline).

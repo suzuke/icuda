@@ -167,6 +167,7 @@
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -177,6 +178,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define CBUF (256 << 10)   // client read buffer
@@ -195,12 +197,18 @@ static tg_conn_t g_up;   // the upstream (static: the struct is large)
 static int g_kq = -1;    // the serving wait (see THE WAIT)
 static int kq_watch(int fd, int on);
 static int g_up_fd = -1, g_lis = -1, g_wake[2] = {-1, -1}, g_ctl[2] = {-1, -1};   // g_ctl wakes the reply side
-static const char *g_listen_path, *g_upath;
+static const char *g_listen_path, *g_upath, *g_cold_helper;
+static uint64_t g_cold_ms = 45000;
+static int g_cold_due;
+static _Atomic int g_cold_active;
+static _Atomic int g_cold_unreaped; // positive: poll on next client; negative: a detached reaper owns waitpid
 static int g_readonly, g_card, g_real_ok;
 // the signal that asked icudad to exit, 0 if none. Atomic, not volatile sig_atomic_t: the reply thread reads it too
 // (a lock-free atomic store is async-signal-safe).
 static _Atomic int g_term;
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "g_term is stored from a signal handler");
+// A stop is retained while the private helper runs, then acted on after its verified teardown.
+static int stop_serving(void) { return g_term && !g_cold_active; }
 static unsigned g_session;             // clients served
 static unsigned g_upsess = 1;          // upstream sessions
 static unsigned long g_sess_dma;       // MAP_SYSMEM_FD forwarded on this upstream session
@@ -480,7 +488,7 @@ static int wait_client(int fd, short ev, uint64_t deadline, int stoppable, int w
   for (;;) {
     if (stoppable) {
       int c = atomic_load(&g_c_end);
-      if (g_term || (c && !delivers_after(c))) return -1;
+      if (stop_serving() || (c && !delivers_after(c))) return -1;
     }
     uint64_t now = tg_now_ns();
     if (now >= deadline) return 0;
@@ -541,6 +549,7 @@ static const char QUEUED_MSG[] =
     "icudad is not serving: its session with the TinyGPU server has not been served yet (the server serves one client at "
     "a time and is serving another process, or is stuck). icudad retries; see icudad's log.";
 _Static_assert(sizeof(QUEUED_MSG) - 1 <= TG_MAX_ERRMSG, "a client's tg_resp_check takes messages up to TG_MAX_ERRMSG");
+static const char COLD_MSG[] = "icudad is running its bounded cold helper after the previous client; retry shortly";
 static void refuse_client(int cfd) {
   client_socket(cfd);
   if (wait_client(cfd, POLLIN, tg_deadline_ms(1000), 0, g_wake[0]) == 1) {
@@ -548,13 +557,14 @@ static void refuse_client(int cfd) {
     (void)!recv(cfd, h, sizeof(h), 0);
   }
   int queued = g_confirming && !g_sess_confirmed;   // the confirm's first read never answered: not served yet
-  const char *msg = queued ? QUEUED_MSG : WEDGED_MSG;
-  size_t len = queued ? sizeof(QUEUED_MSG) - 1 : sizeof(WEDGED_MSG) - 1;
+  const char *msg = g_cold_active ? COLD_MSG : queued ? QUEUED_MSG : WEDGED_MSG;
+  size_t len = strlen(msg);
   tg_resp_t r = {.status = 1, .resp0 = len, .resp1 = 0};
   uint64_t dl = tg_deadline_ms(1000);
   if (cl_send_x(cfd, &r, sizeof(r), -1, dl, 0, g_wake[0]) == 0) (void)cl_send_x(cfd, msg, len, -1, dl, 0, g_wake[0]);
   close(cfd);
-  say("%s: refused a client (server.c's refusal shape, with icudad's message)", queued ? "WEDGED, session not served yet" : "WEDGED");
+  say("%s: refused a client (server.c's refusal shape, with icudad's message)",
+      g_cold_active ? "cold helper running" : queued ? "WEDGED, session not served yet" : "WEDGED");
 }
 
 // ---- forwarding ----
@@ -814,7 +824,7 @@ static void *reply_side(void *arg) {
     }
     unsigned h = atomic_load_explicit(&g_qh, memory_order_relaxed), t = atomic_load_explicit(&g_qt, memory_order_acquire);
     int c = atomic_load(&g_c_end);
-    if (g_term && !c) c = R_TERM;
+    if (stop_serving() && !c) c = R_TERM;
     if (h == t || (c && !delivers_after(c))) {
       if ((rc = out_flush(cfd))) break;
       if (c && (h == t || !delivers_after(c))) break;   // nothing more will come, or nothing more is to be handed on
@@ -893,7 +903,7 @@ static int room(uint64_t budget) {
   for (;;) {
     int r = atomic_load(&g_r_end);
     if (r) return r > 0 ? r : R_INTERNAL;
-    if (g_term) return R_TERM;
+    if (stop_serving()) return R_TERM;
     uint64_t up = atomic_load(&g_up_in) - atomic_load(&g_up_out), bytes = atomic_load(&g_bytes_in) - atomic_load(&g_bytes_out);
     unsigned used = atomic_load(&g_qt) - atomic_load(&g_qh);
     if (used < QMAX && (!budget || up == 0 || (up < OWED_LIMIT && bytes + budget <= REPLY_BUDGET))) return 0;
@@ -1024,16 +1034,20 @@ static int serve_client(int cfd) {
   pthread_sigmask(SIG_SETMASK, &old, NULL);
   if (made) { say("pthread_create: %s; dropping the client", strerror(made)); close(rs.kq); return R_INTERNAL; }
   for (;;) {
-    if (g_term) { rc = R_TERM; break; }
+    if (stop_serving()) { rc = R_TERM; break; }
     int r = atomic_load(&g_r_end);
     if (r) { rc = r > 0 ? r : R_INTERNAL; break; }
     struct pollfd pf[2] = {{.fd = cfd, .events = POLLIN}, {.fd = g_wake[0], .events = POLLIN}};
-    struct kevent ev[2];
-    int n = kevent(g_kq, NULL, 0, ev, 2, NULL);
+    struct kevent ev[3];
+    int n = kevent(g_kq, NULL, 0, ev, 3, NULL);
     if (n < 0) { if (errno == EINTR) continue; say("kevent: %s", strerror(errno)); rc = R_INTERNAL; break; }
     for (int i = 0; i < n; i++) {
       if ((int)ev[i].ident == pf[0].fd) pf[0].revents = POLLIN;
       if ((int)ev[i].ident == pf[1].fd) pf[1].revents = POLLIN;
+      if (g_cold_active && (int)ev[i].ident == g_lis) {
+        int waiting = accept(g_lis, NULL, NULL);
+        if (waiting >= 0) refuse_client(waiting);
+      }
     }
     if (pf[1].revents) wake_clear();
     if (!pf[0].revents) continue;
@@ -1042,7 +1056,7 @@ static int serve_client(int cfd) {
     if (k <= 0) { rc = k == 0 ? R_EOF : R_CLIENT_ERR; break; }
     if (g_stats) g_t_in = tg_now_ns();
     for (uint8_t *p = buf, *end = buf + k; p < end && !rc;) {
-      if (g_term) { rc = R_TERM; break; }
+      if (stop_serving()) { rc = R_TERM; break; }
       if (!checked) {
         size_t take = sizeof(hdr) - hlen < (size_t)(end - p) ? sizeof(hdr) - hlen : (size_t)(end - p);
         memcpy(hdr + hlen, p, take);
@@ -1300,9 +1314,14 @@ static void confirm_session(const char *when) {
 //     :130) it recycles anyway, as before: close, reconnect (queued behind whoever holds the slot), then the confirm,
 //     which refuses clients until the server gets to icudad. That last case is the window this cannot close.
 static void after_clear(void) {
-  if (g_term) finish_term();
+  if (g_term && !g_cold_due) finish_term();
   char why[256];
   int st = tg_conn_state(&g_up, why, sizeof(why));
+  if (g_term && g_cold_due) {
+    // Keep this already-cleared upstream until the helper ends; don't open another session during shutdown.
+    if (st != TG_CONN_OK) tg_conn_init(&g_up, g_up_fd);
+    return;
+  }
   if (g_sess_dma) {
     int err = 0, nfd = tg_connect_try(g_upath, g_real_ok, &err);
     if (nfd < 0 && g_sess_dma < g_defer_max) {
@@ -1438,7 +1457,152 @@ static void teardown(const char *who) {
   int retry;
   if (settle(why, sizeof(why), &retry)) wedged(why, retry);   // returns once recovered (after_clear done), or never
   else after_clear();
-  say("teardown of %s done in %.1f ms; accepting the next client", who, ms_since(t0));
+  say("teardown of %s done in %.1f ms; %s", who, ms_since(t0),
+      g_cold_due ? "running the cold helper before the next client" : "accepting the next client");
+}
+
+// The child alone owns the other end of this socketpair. Public clients receive a retry while it is served.
+// The monitor is the sole reaper of this child: it never signals a pid after waitpid says it is no longer ours.
+struct cold_watch { pid_t pid; int fd, status, reaped, killed, unreaped; uint64_t deadline; _Atomic uint64_t session_ended; };
+static void *cold_reaper(void *arg) {
+  pid_t pid = (pid_t)(intptr_t)arg;
+  int st;
+  pid_t r;
+  do r = waitpid(pid, &st, 0); while (r < 0 && errno == EINTR);
+  int wait_err = r < 0 ? errno : 0;
+  if (r == pid) say("previous cold helper %d reaped", (int)pid);
+  else say("previous cold helper %d waitpid failed: %s", (int)pid, strerror(wait_err));
+  int expected = -(int)pid;
+  // ECHILD proves it is no longer ours; any other error leaves a positive pid to poll on a later client.
+  int next = r == pid || (r < 0 && wait_err == ECHILD) ? 0 : (int)pid;
+  atomic_compare_exchange_strong(&g_cold_unreaped, &expected, next);
+  return NULL;
+}
+static void kill_cold(struct cold_watch *w) {
+  w->killed = 1;
+  if (kill(w->pid, SIGKILL) && errno != ESRCH) say("cold helper SIGKILL failed: %s", strerror(errno));
+  shutdown(w->fd, SHUT_RDWR); // wake the request side even if the child has not closed its end yet
+  uint64_t reap_deadline = tg_deadline_ms(1500);
+  pid_t r;
+  int wait_err = 0;
+  do {
+    r = waitpid(w->pid, &w->status, WNOHANG);
+    wait_err = r < 0 ? errno : 0;
+    if (r == w->pid || (r < 0 && wait_err != EINTR)) break;
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 20000000L}; nanosleep(&ts, NULL);
+  } while (tg_now_ns() < reap_deadline);
+  w->reaped = r == w->pid;
+  w->unreaped = r != w->pid && !(r < 0 && wait_err == ECHILD);
+  if (w->unreaped) say("cold helper did not reap within 1500 ms; clear will still run");
+  else if (!w->reaped) say("cold helper could not be reaped: %s", strerror(wait_err));
+}
+static void *watch_cold(void *arg) {
+  struct cold_watch *w = arg;
+  for (;;) {
+    pid_t r = waitpid(w->pid, &w->status, WNOHANG);
+    if (r == w->pid) { w->reaped = 1; return NULL; }
+    if (r < 0 && errno != EINTR) {
+      int wait_err = errno;
+      say("cold helper waitpid: %s", strerror(wait_err));
+      w->unreaped = wait_err != ECHILD;
+      shutdown(w->fd, SHUT_RDWR);
+      return NULL;
+    }
+    uint64_t now = tg_now_ns(), ended = atomic_load(&w->session_ended);
+    if (now >= w->deadline || (ended && now - ended >= 500000000ull)) {
+      say("cold helper %d exceeded its hard deadline: SIGKILL, then reap", (int)w->pid);
+      kill_cold(w);
+      return NULL;
+    }
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 20000000L};
+    nanosleep(&ts, NULL);
+  }
+}
+extern char **environ;
+static void cold_after_client(void) {
+  int previous = atomic_load(&g_cold_unreaped);
+  if (previous > 0) {
+    int st; pid_t r = waitpid(previous, &st, WNOHANG);
+    if (r == previous || (r < 0 && errno == ECHILD)) atomic_compare_exchange_strong(&g_cold_unreaped, &previous, 0);
+  }
+  if (atomic_load(&g_cold_unreaped)) {
+    say("previous cold helper is still unreaped; no new helper, card cold not confirmed");
+    return;
+  }
+  int sp[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) { say("cold helper: socketpair: %s", strerror(errno)); return; }
+  // Keep both ends above stdio and the child's target fd; avoid a close/dup collision in the spawn actions.
+  int a = fcntl(sp[0], F_DUPFD_CLOEXEC, 11);
+  int b = a >= 0 ? fcntl(sp[1], F_DUPFD_CLOEXEC, 11) : -1;
+  int fd_err = errno;
+  close(sp[0]); close(sp[1]);
+  if (a < 0 || b < 0) { if (a >= 0) close(a); say("cold helper: duplicating socketpair: %s", strerror(fd_err)); return; }
+  sp[0] = a; sp[1] = b;
+  // fd 10 is private to the child; the original pair and every other daemon descriptor are closed on exec.
+  posix_spawn_file_actions_t fa;
+  posix_spawnattr_t attr;
+  int err = posix_spawn_file_actions_init(&fa);
+  if (err) { close(sp[0]); close(sp[1]); say("cold helper spawn actions: %s", strerror(err)); return; }
+  err = posix_spawnattr_init(&attr);
+  if (err) { posix_spawn_file_actions_destroy(&fa); close(sp[0]); close(sp[1]); say("cold helper spawn attributes: %s", strerror(err)); return; }
+  err = posix_spawn_file_actions_addclose(&fa, sp[0]);
+  if (!err) err = posix_spawn_file_actions_adddup2(&fa, sp[1], 10);
+  if (!err) err = posix_spawn_file_actions_addclose(&fa, sp[1]);
+  if (!err) err = posix_spawn_file_actions_addinherit_np(&fa, 1);
+  if (!err) err = posix_spawn_file_actions_addinherit_np(&fa, 2);
+  sigset_t empty, all;
+  sigemptyset(&empty); sigfillset(&all);
+  if (!err) err = posix_spawnattr_setsigmask(&attr, &empty);
+  if (!err) err = posix_spawnattr_setsigdefault(&attr, &all);
+  if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+  char *args[] = {(char *)g_cold_helper, "--fd", "10", NULL};
+  pid_t pid;
+  if (!err) err = posix_spawn(&pid, g_cold_helper, &fa, &attr, args, environ);
+  posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&attr);
+  close(sp[1]);
+  if (err) { close(sp[0]); say("cold helper could not start: %s", strerror(err)); return; }
+  say("cold helper %d started on its private session; deadline %llu ms", (int)pid, (unsigned long long)g_cold_ms);
+  g_cold_active = 1;
+  struct cold_watch w = {.pid = pid, .fd = sp[0], .deadline = tg_deadline_ms(g_cold_ms)};
+  pthread_t thread;
+  sigset_t old;
+  pthread_sigmask(SIG_BLOCK, &all, &old);
+  int made = pthread_create(&thread, NULL, watch_cold, &w);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  if (made) {
+    say("cold helper monitor could not start: %s; killing child", strerror(made));
+    kill_cold(&w);
+  } else {
+    client_socket(sp[0]); tg_sockbuf(sp[0]);
+    int watching = kq_watch(g_lis, 1) == 0;
+    int why = R_INTERNAL;
+    if (watching) why = serve_client(sp[0]);
+    else { say("cold helper: cannot watch waiting clients: %s; aborting helper", strerror(errno)); shutdown(sp[0], SHUT_RDWR); }
+    atomic_store(&w.session_ended, tg_now_ns());
+    say("cold helper session ended (%s)", reason_name(why));
+    pthread_join(thread, NULL);
+    if (watching) kq_watch(g_lis, 0);
+    g_cold_active = 0;
+  }
+  close(sp[0]);
+  if (w.unreaped) {
+    atomic_store(&g_cold_unreaped, -(int)pid);
+    pthread_t reaper;
+    sigset_t before;
+    pthread_sigmask(SIG_BLOCK, &all, &before);
+    int rc = pthread_create(&reaper, NULL, cold_reaper, (void *)(intptr_t)pid);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    if (rc) { atomic_store(&g_cold_unreaped, (int)pid); say("cold helper deferred reaper: %s", strerror(rc)); }
+    else pthread_detach(reaper);
+  }
+  if (w.reaped && !w.killed && WIFEXITED(w.status) && WEXITSTATUS(w.status) == 0)
+    say("cold helper exited 0: card reported cold");
+  else if (w.reaped && WIFSIGNALED(w.status))
+    say("cold helper failed or timed out (signal %d); card cold not confirmed", WTERMSIG(w.status));
+  else say("cold helper failed or timed out; card cold not confirmed");
+  g_cold_active = 0;
+  g_cold_due = 0;
+  teardown("the cold helper"); // always drain and read back the clear, including a crash or timeout; no recursion
 }
 
 // ---- main ----
@@ -1461,6 +1625,8 @@ static void usage(void) {
                   "  deadlines (ms, from the environment): ICUDAD_UP_TIMEOUT_MS ICUDAD_DRAIN_MS ICUDAD_CLEAR_MS ICUDAD_CLIENT_MS\n"
                   "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS ICUDAD_CONFIRM_MS; ICUDAD_RECYCLE_DEFER_MAX (a count)\n"
                   "  --confirm-start: the first session is confirmed by a clear before any client (as after a recycle)\n"
+                  "  --cold-helper PATH: after each client, run this helper before serving another (default off)\n"
+                  "  ICUDAD_COLD_MS: helper deadline in ms (default 45000, maximum 60000)\n"
                   "  ICUDAD_STATS=1: a statistics line per client (requests by command, reply times); ICUDAD_STATS_MS=N: also per N ms\n");
   exit(2);
 }
@@ -1474,6 +1640,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--readonly")) g_readonly = 1;
     else if (!strcmp(argv[i], "--card")) g_card = 1;
     else if (!strcmp(argv[i], "--confirm-start")) g_confirm_start = 1;
+    else if (!strcmp(argv[i], "--cold-helper") && i + 1 < argc) g_cold_helper = argv[++i];
     else if (!strcmp(argv[i], "--supervisor-pid") && i + 1 < argc) {
       char *end;
       errno = 0;
@@ -1486,6 +1653,13 @@ int main(int argc, char **argv) {
   if (!lpath || !*lpath || !upath || !*upath) usage();
   if (g_readonly && g_card) { say("refusing: --readonly and --card together (one mode, one opt-in)"); return 2; }
   if (g_readonly && g_confirm_start) { say("refusing: --confirm-start writes (it is a clear); --readonly never does"); return 2; }
+  if (g_cold_helper && (g_readonly || *g_cold_helper != '/' || access(g_cold_helper, X_OK))) {
+    say("refusing: --cold-helper needs an executable absolute path and a writable session"); return 2;
+  }
+  if (g_cold_helper) {
+    g_cold_ms = env_ms("ICUDAD_COLD_MS", g_cold_ms);
+    if (g_cold_ms > 60000) { say("ICUDAD_COLD_MS must not exceed 60000"); return 2; }
+  }
   g_up_ms = env_ms("ICUDAD_UP_TIMEOUT_MS", g_up_ms);
   g_drain_ms = env_ms("ICUDAD_DRAIN_MS", g_drain_ms);
   g_clear_ms = env_ms("ICUDAD_CLEAR_MS", g_clear_ms);
@@ -1597,6 +1771,10 @@ int main(int argc, char **argv) {
     if (g_rbuf_cap > (1u << 20)) { free(g_rbuf); g_rbuf = NULL; g_rbuf_cap = 0; }
     char who[32];
     snprintf(who, sizeof(who), "client %u", g_session);
+    g_cold_due = g_cold_helper != NULL;
     teardown(who);
+    if (g_cold_helper) cold_after_client();
+    g_cold_due = 0;
+    if (g_term) finish_term();
   }
 }

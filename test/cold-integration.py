@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Exercise icudad and its helper with private mock sockets and only child processes we start."""
+import os, pathlib, signal, socket, struct, subprocess, sys, tempfile, time
+
+build = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(tempfile.mkdtemp(prefix='icuda-cold-test.', dir='/tmp'))
+checks = fails = 0
+
+def check(ok, name):
+    global checks, fails
+    checks += 1
+    if not ok:
+        fails += 1
+        print('FAIL:', name, flush=True)
+
+def wait_for(predicate, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if predicate(): return True
+        time.sleep(.02)
+    return False
+
+def read(path):
+    try: return path.read_text(errors='replace')
+    except FileNotFoundError: return ''
+
+def connect(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    s.connect(str(path))
+    return s
+
+def rpc(s):
+    s.sendall(struct.pack('<BIIQQQ', 3, 0, 0, 4, 2, 0))
+    data = b''
+    while len(data) < 17:
+        part = s.recv(17 - len(data))
+        if not part: raise RuntimeError('short reply')
+        data += part
+    status, a, b = struct.unpack('<BQQ', data)
+    if status:
+        message = b''
+        while len(message) < a:
+            part = s.recv(a-len(message))
+            if not part: break
+            message += part
+        return status, message.decode(errors='replace')
+    return status, a
+
+def mmio_write(s, offset, value):
+    s.sendall(struct.pack('<BIIQQQ', 7, 0, 0, offset, 4, 0) + struct.pack('<I', value))
+
+def stop(p):
+    if not p: return
+    if p.poll() is None:
+        p.terminate()
+        try: p.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            p.kill(); p.wait(timeout=8)
+
+def case(mode):
+    d = root / mode; d.mkdir()
+    upstream, listen, ilog, mlog = d/'up.sock', d/'owner.sock', d/'owner.log', d/'mock.log'
+    env = os.environ.copy()
+    env.update(MOCK_TG_TRACE='1', ICUDAD_UP_TIMEOUT_MS='2000', ICUDAD_DRAIN_MS='1000',
+               ICUDAD_CLEAR_MS='1000', ICUDAD_COLD_MS='1200', COLD_FAKE_MODE=mode)
+    env['MOCK_TG_COLD_RESET'] = '1'
+    ip = mp = None
+    with mlog.open('w') as mo, ilog.open('w') as io:
+        try:
+            mp = subprocess.Popen([str(build/'mock_tg'), '--listen', str(upstream)], stdout=mo, stderr=subprocess.STDOUT, env=env)
+            if not wait_for(upstream.exists): raise RuntimeError('mock did not start')
+            args = [str(build/'icudad'), '--listen', str(listen), '--upstream', str(upstream)]
+            real_helper = mode in ('cold', 'resident')
+            if mode != 'off': args += ['--cold-helper', str(build/('icuda-cold' if real_helper else 'cold-fake'))]
+            ip = subprocess.Popen(args, stdout=io, stderr=subprocess.STDOUT, env=env)
+            if not wait_for(listen.exists): raise RuntimeError('icudad did not start')
+            client = connect(listen)
+            check(rpc(client)[0] == 0, mode+': initial client served')
+            if real_helper:
+                for addr, value in [(0, 0x170000a1), (0xa00, 0x17000000), (0x118128, 1),
+                                    (0x118234, 0xff), (0x1fa828, 0x1234 if mode == 'resident' else 0)]:
+                    mmio_write(client, addr, value)
+                check(rpc(client)[0] == 0, mode+': mock register writes fenced')
+            if mode == 'term':
+                ip.terminate()
+                check(wait_for(lambda: ip.poll() is not None), 'term: supervisor exits in time')
+                client.close()
+                log = read(ilog)
+                check(ip.returncode == 0, 'term: verified exit 0')
+                helper = log.find('cold-fake: wrote bus master on')
+                clear1 = log.find('bus master off')
+                clear2 = log.find('bus master off', helper)
+                check(0 <= clear1 < helper < clear2, 'term: helper runs between verified clears')
+                check(log.count('started on its private session') == 1, 'term: no recursive helper')
+                return
+            started = time.monotonic()
+            client.close()
+            if mode == 'off':
+                check(wait_for(lambda: 'teardown of client 1 done' in read(ilog)), 'off: teardown')
+                check('cold helper' not in read(ilog), 'off: no helper')
+                return
+            marker = 'icuda-cold: firmware' if real_helper else 'cold-fake: wrote bus master on'
+            helper_started = wait_for(lambda: marker in read(ilog))
+            check(helper_started, mode+': helper ran as private client')
+            if not helper_started: return
+            if mode == 'hang':
+                waiting = connect(listen)
+                status, msg = rpc(waiting); waiting.close()
+                check(status == 1 and 'cold helper' in msg, 'hang: waiting client told why')
+            finished = wait_for(lambda: 'teardown of the cold helper done' in read(ilog))
+            check(finished, mode+': helper teardown completed')
+            if not finished: return
+            log = read(ilog)
+            start = log.find('started on its private session')
+            first_clear = log.find('bus master off')
+            helper_write = log.find(marker)
+            helper_clear = log.find('bus master off', helper_write)
+            helper_end = log.find('teardown of the cold helper done', helper_write)
+            check(0 <= first_clear < start < helper_write < helper_clear < helper_end, mode+': clears verified on both sides of helper')
+            check(log.count('started on its private session') == 1, mode+': no recursive helper')
+            check(('failed or timed out' in log) == (mode in ('crash', 'hang')), mode+': status logged')
+            if real_helper:
+                check(('resetting without booting GSP-RM' in log) == (mode == 'resident'), mode+': resident reset rule')
+                check('cold helper exited 0: card reported cold' in log, mode+': real helper succeeded')
+            if mode == 'hang':
+                check('exceeded its hard deadline: SIGKILL' in log and '(signal 9)' in log, 'hang: SIGKILL confirmed by wait status')
+                check(time.monotonic() - started < 3.5, 'hang: bounded completion')
+            nxt = connect(listen)
+            status, cmd = rpc(nxt)
+            check(status == 0 and not (cmd & 4), mode+': next client accepted with bus master off')
+            nxt.close()
+            check(wait_for(lambda: read(ilog).count('teardown of the cold helper done') == 2), mode+': second helper completes')
+        except Exception as e:
+            check(False, mode+': '+repr(e))
+        finally:
+            stop(ip); stop(mp)
+
+for mode in (sys.argv[2:] or ('off', 'ok', 'crash', 'hang', 'cold', 'resident', 'term')): case(mode)
+print('cold-integration: %d checks run, %d failed (logs in %s)' % (checks, fails, root), flush=True)
+sys.exit(1 if fails or not checks else 0)

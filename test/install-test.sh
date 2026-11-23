@@ -50,6 +50,7 @@ check '[ "$(x ProgramArguments.0)" = "$P/libexec/icuda/icuda-supervise" ] && [ "
   "the job is the supervisor, with the clear and icudad from the prefix"
 check '[ "$(x ProgramArguments.3)" = --real ]' "the socket is --real (confstr's DARWIN_USER_TEMP_DIR, not a TMPDIR baked in)"
 check '[ "$(x ProgramArguments.10)" = --card ] && [ "$(x ProgramArguments.11)" = --confirm-start ] && [ "$(x ProgramArguments.13)" = "$L" ]' "icudad --card --confirm-start --listen PATH"
+check '! plutil -p "$PL" | grep -q -- "--cold-helper"' "cold helper is off by default"
 check '! plutil -p "$PL" | grep -q -- "--upstream"' "no --upstream in the plist (the supervisor adds it)"
 check '[ "$(x KeepAlive.SuccessfulExit)" = false ] && [ "$(x RunAtLoad)" = true ]' "KeepAlive SuccessfulExit=false, RunAtLoad"
 check '[ "$(x LimitLoadToSessionType)" = Aqua ] && [ "$(x ProcessType)" = Interactive ]' "a GUI-session agent, Interactive"
@@ -99,6 +100,25 @@ ETO=$(x ExitTimeOut)
 check '[ $(( GRACE * 1000 + HARD_MS + 5000 + 2000 + 13000 + 8000 )) -lt $(( ETO * 1000 )) ]' "grace, clear, server stop/reap, process checks and snapshots fit ExitTimeOut"
 check 'grep -q "#define OWNER_SERVER_STOP_MS 5000" "$HERE/icudad/server_owner.inc" && grep -q "#define OWNER_REAP_MS 2000" "$HERE/icudad/server_owner.inc" && grep -q "now_ms() + 11000" "$HERE/icudad/server_owner.inc"' "the checked server and snapshot budgets match the implementation"
 check '[ ! -e "$D/launchctl.calls" ]' "own-server installation does not invoke launchctl"
+
+echo "9: cold helper opt-in, in a fake prefix only"
+inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --label local.icuda.cold --enable-cold-helper; rc=$?
+PL=$A/local.icuda.cold.plist
+check '[ $rc = 0 ] && plutil -lint "$PL" >/dev/null && cmp -s "$B/icuda-cold" "$P/libexec/icuda/icuda-cold"' "opt-in copies helper and writes a valid plist"
+check '[ "$(x ProgramArguments.14)" = --cold-helper ] && [ "$(x ProgramArguments.15)" = "$P/libexec/icuda/icuda-cold" ]' "the helper is an explicit icudad argument"
+check '[ "$(x ProgramArguments.5)" = 240 ] && [ "$(x ExitTimeOut)" = 300 ]' "helper stop grace and launchd timeout cover its bound"
+check '[ ! -e "$D/launchctl.calls" ]' "opt-in never invokes launchctl"
+mkdir "$D/nohelper-build"
+for f in icudad icuda-supervise icuda-bmclear; do cp "$B/$f" "$D/nohelper-build/$f"; done
+inst --i-understand-this-writes-a-launch-agent --prefix "$D/nohelper-prefix" --agents-dir "$D/nohelper-agents" --listen "$D/nohelper.sock" --log "$D/nohelper.log" --build "$D/nohelper-build" --enable-cold-helper; rc=$?
+check '[ $rc = 2 ] && [ ! -e "$D/nohelper-prefix" ] && [ ! -e "$D/nohelper-agents" ]' "missing helper refused before any installation writes"
+
+echo "10: combined server ownership and cold helper stop budget"
+inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --label local.icuda.both --own-server --enable-cold-helper; rc=$?
+PL=$A/local.icuda.both.plist
+GRACE=$(x ProgramArguments.5) ETO=$(x ExitTimeOut)
+check '[ $rc = 0 ] && plutil -lint "$PL" >/dev/null && [ "$(x ProgramArguments.8)" = --server ] && [ "$(x ProgramArguments.18)" = --cold-helper ]' "both options are passed to their respective processes"
+check '[ "$GRACE" = 240 ] && [ "$ETO" = 305 ] && [ $(( GRACE * 1000 + HARD_MS + 5000 + 2000 + 13000 + 8000 )) -lt $(( ETO * 1000 )) ]' "the combined stop budget fits ExitTimeOut"
 
 echo "test-install: $checks checks run, $fails failed (logs in $D)"
 [ $fails = 0 ] && [ $checks -gt 0 ]

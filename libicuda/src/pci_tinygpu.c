@@ -293,6 +293,47 @@ static int connect_guarded(const char *path, uint32_t timeout_ms) {
   }
 }
 
+static int open_connected(tgb_t *t, int fd, icd_dev_t **out) {
+  t->slot = icd_session_fd_add(fd);
+  if (t->slot < 0) {
+    close(fd);
+    icd_dev_discard(&t->dev);
+    free(t);
+    return icd_fail(ICD_EFULL, "tinygpu: too many sessions in this process");
+  }
+  t->fd = fd;
+  tg_conn_init(&t->conn, fd);
+  tg_conn_set_stop(&t->conn, &icd_crashed);
+  icd_lock_init(&t->lock);
+  *out = &t->dev;
+  return ICD_OK;
+}
+
+int icd_open_tinygpu_socketpair(int fd, icd_dev_t **out) {
+  if (!out) return ICD_EINVAL;
+  *out = NULL;
+  struct sockaddr_un local = {0}, peer = {0};
+  socklen_t ll = sizeof(local), pl = sizeof(peer), tl = sizeof(int);
+  int type = 0;
+  if (getsockname(fd, (struct sockaddr *)&local, &ll) || getpeername(fd, (struct sockaddr *)&peer, &pl) ||
+      getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tl) || local.sun_family != AF_UNIX || peer.sun_family != AF_UNIX ||
+      local.sun_path[0] || peer.sun_path[0] || type != SOCK_STREAM)
+    return icd_fail(ICD_EINVAL, "tinygpu: private channel must be an unnamed connected Unix stream socketpair");
+  int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  if (copy < 0) return icd_fail(ICD_EINVAL, "tinygpu: cannot duplicate private channel: %s", strerror(errno));
+  int one = 1;
+  setsockopt(copy, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+  tg_sockbuf(copy);
+  if (fcntl(copy, F_SETFL, fcntl(copy, F_GETFL) | O_NONBLOCK) < 0) {
+    close(copy);
+    return icd_fail(ICD_EINVAL, "tinygpu: cannot make private channel nonblocking: %s", strerror(errno));
+  }
+  tgb_t *t = calloc(1, sizeof(*t));
+  if (!t) { close(copy); return icd_fail(ICD_EFULL, "tinygpu: out of memory"); }
+  icd_dev_init(&t->dev, &tgb_ops, t, "tinygpu", ICD_CAP_LIVE);
+  return open_connected(t, copy, out);
+}
+
 int icd_open_tinygpu(const char *path, icd_dev_t **out) {
   if (!out) return ICD_EINVAL;
   *out = NULL;
@@ -306,18 +347,5 @@ int icd_open_tinygpu(const char *path, icd_dev_t **out) {
   icd_dev_init(&t->dev, &tgb_ops, t, "tinygpu", ICD_CAP_LIVE);
   int fd = connect_guarded(path, t->dev.timeout_ms);
   if (fd < 0) { icd_dev_discard(&t->dev); free(t); return ICD_EINVAL; }
-  t->slot = icd_session_fd_add(fd);
-  if (t->slot < 0) {
-    close(fd);
-    icd_dev_discard(&t->dev);
-    free(t);
-    return icd_fail(ICD_EFULL, "tinygpu: too many sessions in this process");
-  }
-  t->fd = fd;
-  tg_conn_init(&t->conn, fd);
-  // once the crash handler has run (on any thread) no new send starts: no header, no further piece of a payload
-  tg_conn_set_stop(&t->conn, &icd_crashed);
-  icd_lock_init(&t->lock);
-  *out = &t->dev;
-  return ICD_OK;
+  return open_connected(t, fd, out);
 }

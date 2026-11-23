@@ -19,7 +19,7 @@
     <string>@BMCLEAR@</string>
     <string>--real</string>
     <string>--grace-s</string>
-    <string>100</string>
+    <string>@GRACE@</string>
     <string>--clear-deadline-ms</string>
     <string>20000</string>
     @SERVERARGS@
@@ -29,6 +29,7 @@
     <string>--confirm-start</string>
     <string>--listen</string>
     <string>@LISTEN@</string>
+    @COLDARGS@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -47,7 +48,7 @@
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>ExitTimeOut</key>
-  <integer>165</integer>
+  <integer>@EXITTIMEOUT@</integer>
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>LimitLoadToSessionType</key>
