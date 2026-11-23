@@ -21,7 +21,7 @@ This is the current plan; the dated notes below preserve the project's history. 
 ### Phase 2 — public alpha
 
 - Owner decisions: whether to rewrite author-email history, and when to go public. Confirm distribution rights for compiled fixtures and dependencies before release.
-- Write a from-zero install guide and walk it on a clean account; fetch firmware and NVIDIA headers by script only.
+- Write a from-zero install guide and walk it on a clean account; fetch firmware and NVIDIA headers by script only (firmware: `toolchain/fetch-firmware.sh`, fdbf98e; headers: not yet).
 - Publish a support matrix for GA106 and the tested Macs and macOS versions.
 - Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test.
 
@@ -33,7 +33,7 @@ This is the current plan; the dated notes below preserve the project's history. 
 
 ### Phase 4 — beyond TinyGPU's limits
 
-- An upstream report about the dext not clearing bus master at Stop remains deferred by the owner.
+- The upstream report about the dext not clearing bus master at Stop was filed on 2026-11-23 with the owner's go: tinygrad/tinygpu_releases#3 (the dext fix in `Stop_Impl`, and a server-side clear in `cleanup()` that covers a killed client).
 - Evaluate an independent dext or an icudad-only server; Apple signing and SIP are the owner's decisions.
 
 ## Historical roadmap and notes
