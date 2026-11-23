@@ -29,6 +29,12 @@ cleanup() {
 }
 trap cleanup EXIT
 echo "test-card-mock: working in $D"
+# These fixtures are passed only to the fake-socket runs; none contains NVIDIA data.
+mkdir -p "$D/fw/nvidia" "$D/mbrepo"
+: > "$D/qwen2.5-0.5b-instruct-q8_0.gguf"
+git init -q "$D/mbrepo" || exit 1
+git -C "$D/mbrepo" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture || exit 1
+MB_COMMIT=$(git -C "$D/mbrepo" rev-parse --short=7 HEAD) || exit 1
 for x in mock_tg icudad robench card_fakeclient icuda-supervise icuda-bmclear; do [ -x "$B/$x" ] || { echo "test-card-mock: $B/$x missing"; exit 1; }; done
 
 # a preflight stand-in: records the TINYNV_/ICUDAD_ environment it was given, and says OK or ABORT per call
@@ -62,7 +68,7 @@ run_script() {
   local envs=()
   while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
   [ -f "$D/$name/preflight.sh" ] || make_preflight "$name" ok
-  env TMPDIR="$D/$name/" ICUDA_BUILD="$B" KC_LOGROOT="$D/$name/logs" KC_PREFLIGHT="$D/$name/preflight.sh" \
+  env TMPDIR="$D/$name/" ICUDA_BUILD="$B" KC_TEST_FW_DIR="$D/fw" KC_TEST_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_LOGROOT="$D/$name/logs" KC_PREFLIGHT="$D/$name/preflight.sh" \
     KC_SERVER_PGREP="mock_tg --listen $D/$name/tinygpu.sock" KC_GPU_PGREP="kc-fake-gpu-$name-$$" KC_FAKE_CLIENT="$B/card_fakeclient" \
     KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=200 KC_KILL_MAX_MS=500 \
     ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ${envs[@]+"${envs[@]}"} \
@@ -186,9 +192,16 @@ run_script gpu -- --owner-present; rc=$?
 check '[ $rc = 1 ] && has "$D/gpu.out" "a GPU process is running" && [ "$(conns gpu)" = 0 ]' "a GPU process running: stopped, nothing connected (rc $rc)"
 kill -KILL $GPUP 2>/dev/null
 REALTMP=$(getconf DARWIN_USER_TEMP_DIR)
-env TMPDIR="$REALTMP" KC_FAKE_CLIENT="$B/card_fakeclient" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realknob.out" 2>&1; rc=$?
-check '[ $rc = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) KC_FAKE_CLIENT=" && [ ! -e "$D/realknob" ]' \
-  "a test-only knob with the real server's socket: refused before anything (rc $rc)"
+knobs_ok=1
+for knob in KC_FAKE_CLIENT KC_TEST_FW_DIR KC_TEST_MODEL; do
+  env -u MACUDA -u ICUDA_BUILD TMPDIR="$REALTMP" "$knob=$D/stub" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realknob.out" 2>&1; rc=$?
+  [ "$rc" = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) $knob=" || knobs_ok=0
+done
+for knob in MB_TEST_MODEL MB_TEST_GIT_REPO; do
+  env -u MACUDA TMPDIR="$REALTMP" "$knob=$D/stub" bash "$HERE/test/card/macuda-bench.sh" --dry-run >"$D/realknob.out" 2>&1; rc=$?
+  [ "$rc" = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) $knob=" || knobs_ok=0
+done
+check '[ "$knobs_ok" = 1 ] && [ ! -e "$D/realknob" ]' "each test-only fixture knob is refused on the real socket before anything"
 env -u ICUDA_BUILD TMPDIR="$REALTMP" MACUDA="$D/not-macuda" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realmac.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/realmac.out" "refusing: test-only override(s) MACUDA=$D/not-macuda"' "MACUDA elsewhere with the real socket: refused (rc $rc)"
 env -u MACUDA TMPDIR="$REALTMP" ICUDA_BUILD="$D" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realbld.out" 2>&1; rc=$?
@@ -227,7 +240,10 @@ check 'has "$D/dry.out" "lsof -a -U -p <client pid>" && has "$D/dry.out" "(c) th
 check 'grep "robench $D/dry/tinygpu.sock 1 1" "$D/dry.out" | grep -q "IGNORE"' "the direct read is shown, under the wrapper that ignores INT, TERM and HUP"
 env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run --foreground >"$D/dry-fg.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/dry-fg.out" "refusing: --foreground with the real server.s socket" && [ ! -e "$D/dry-real" ]' "--foreground with the real socket: refused (rc $rc)"
-env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$SCRIPT" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
+# A private copy gives this real-socket dry-run a nonexistent default sibling, even if the caller has macuda.
+mkdir -p "$D/dry-isolated/icuda/test/card"
+cp "$SCRIPT" "$D/dry-isolated/icuda/test/card/kill-client.sh"
+env -u ICUDA_BUILD -u MACUDA TMPDIR="$REALTMP" KC_LOGROOT="$D/dry-real" bash "$D/dry-isolated/icuda/test/card/kill-client.sh" --dry-run >"$D/dry-real.out" 2>&1; rc=$?
 check '[ $rc = 0 ] && has "$D/dry-real.out" "(the real one)" && has "$D/dry-real.out" "llama-simple-null" && [ ! -e "$D/dry-real" ] && ! has "$D/dry-real.out" "TEST OVERRIDES"' \
   "the real run's plan, with no override (the real socket is only printed) (rc $rc)"
 
@@ -427,7 +443,7 @@ L=$(logdir rm)
 check '[ $rc = 0 ] && has "$D/rm.out" "VERDICT: PASS (first model: 32 tokens decoded on the card through icudad"' "run-model on the card: PASS (rc $rc; $D/rm.out)"
 check 'case "$L" in *-model) true ;; *) false ;; esac && has "$L/cpu-ref.out" "Paris. (cpu)" && has "$D/rm.out" "text (CPU reference): *The capital of France is Paris. (cpu)" && has "$D/rm.out" "text (card): *The capital of France is Paris. (card)"' \
   "the CPU reference ran first, with no socket, and both texts are in the result ($L)"
-check '[ "$(grep -c "^fake-llama: env " "$L/client.err")" = 2 ] && has "$L/client.err" "^fake-llama: env TINYNV_FW_DIR=.*/cuda-shim/libtinynv/third_party/firmware" && has "$L/client.err" "^fake-llama: env TINYNV_SOCKET=/tmp/icuda-card\." && ! grep -q "^fake-llama: env " "$L/cpu-ref.err" && ! ls "$D"/rm-must-not-record.* > /dev/null 2>&1' \
+check '[ "$(grep -c "^fake-llama: env " "$L/client.err")" = 2 ] && has "$L/client.err" "^fake-llama: env TINYNV_FW_DIR=$D/fw$" && has "$L/client.err" "^fake-llama: env TINYNV_SOCKET=/tmp/icuda-card\." && ! grep -q "^fake-llama: env " "$L/cpu-ref.err" && ! ls "$D"/rm-must-not-record.* > /dev/null 2>&1' \
   "the client's environment is scrubbed (the caller's TINYNV_ARCH_CHECK, TINYNV_REASSERT_BME, ICUDA_RECORD and other ICUDA_* gone; nothing recorded): TINYNV_FW_DIR and TINYNV_SOCKET only; the reference has none"
 check 'has "$D/rm.out" "vendor_device 0x250410de: GA106" && has "$D/rm.out" "offload: *offloaded 25/25 layers to GPU; on the card: yes" && has "$D/rm.out" "build: *\[icudart\] libicuda build $EXPECT"' "the result names the card, build and offload"
 # must-FAIL: each changes one thing (exit 1, the reason named; icudad still cleared)
@@ -447,8 +463,12 @@ run_script rmc KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu -- --owner-present --run-mo
 check '[ $rc = 1 ] && has "$D/rmc.out" "kill-client: refusing: the card.s vendor_device is 0x2b8510de, not an sm_86 RTX 3060" && has "$(logdir rmc)/DONE" "VERDICT: REFUSED" && has "$(logdir rmc)/icudad.log" "SIGTERM: bus master off and read back" && ! has "$(logdir rmc)/icudad.log" "client 2 connected" && [ ! -e "$(logdir rmc)/client.err" ]' \
   "another card (a 5090's id): icudad stopped with a verified clear after the probe, no client started (rc $rc)"
 start_mock rmf
-run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu MACUDA="$D/no-macuda" -- --owner-present --run-model; rc=$?
-check '[ $rc = 1 ] && has "$D/rmf.out" "no GSP firmware at $D/no-macuda/cuda-shim/libtinynv/third_party/firmware" && [ "$(conns rmf)" = 0 ]' "no firmware: refused before anything connects (rc $rc)"
+run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_TEST_FW_DIR="$D/no-firmware" -- --owner-present --run-model; rf=$?
+cp "$D/rmf.out" "$D/no-fw.out"
+run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_TEST_MODEL="$D/no-model" -- --owner-present --run-model; rm=$?
+cp "$D/rmf.out" "$D/no-model.out"
+run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_PREFLIGHT="$D/no-preflight" -- --owner-present --run-model; rp=$?
+check '[ $rf = 1 ] && has "$D/no-fw.out" "no GSP firmware at $D/no-firmware" && [ $rm = 1 ] && has "$D/no-model.out" "no model at $D/no-model" && [ $rp = 1 ] && has "$D/rmf.out" "no preflight at $D/no-preflight" && [ "$(conns rmf)" = 0 ]' "missing firmware, model and preflight: refused before anything connects"
 # the binary checks (KC_BIN, no stand-in): a file with another build's id, and one with this build's id and sm_120 code
 mkdir -p "$D/kb-old" "$D/kb-120" "$D/kb-ok"
 { echo "icuda 0123456789ab"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/kb-old/llama-simple"
@@ -544,8 +564,9 @@ done
 env TMPDIR="$D/bnd/" bash "$SCRIPT" --macuda-client > "$D/bnd0.out" 2>&1; rc=$?
 check '[ $rc = 2 ] && has "$D/bnd0.out" "goes with --run-bench only"' "--macuda-client alone is refused"
 env TMPDIR="$D/bnd/" bash "$SCRIPT" --dry-run --run-bench > "$D/bnd.out" 2>&1
-check 'has "$D/bnd.out" "client          $HERE/build/bench/bin/llama-bench" && has "$D/bnd.out" "$HERE/build/bench/bin/llama-bench -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && has "$D/bnd.out" "no pairing check"' \
-  "--dry-run --run-bench: iCuda's llama-bench, macuda's parameters"
+env -u ICUDA_FW_DIR TMPDIR="$D/bnd/" bash "$SCRIPT" --dry-run --run-model > "$D/bnd-fw.out" 2>&1
+check 'has "$D/bnd.out" "client          $HERE/build/bench/bin/llama-bench" && has "$D/bnd.out" "$HERE/build/bench/bin/llama-bench -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && has "$D/bnd.out" "no pairing check" && has "$D/bnd-fw.out" "TINYNV_FW_DIR=$HERE/build/firmware "' \
+  "dry runs: iCuda's bench and model, with build/firmware as the default"
 env TMPDIR="$D/bnd/" KC_BIN="$D/mcbin" bash "$SCRIPT" --dry-run --run-bench --macuda-client > "$D/bndm.out" 2>&1
 check 'has "$D/bndm.out" "client          $D/mcbin/llama-bench-null" && has "$D/bndm.out" "MACUDA.S binary"' "--dry-run --run-bench --macuda-client: macuda's llama-bench-null"
 
@@ -554,7 +575,7 @@ echo "23: test/card/macuda-bench.sh (the macuda baseline, straight on the socket
 # by a macuda commit id and an sm_86 cubin, so bin-sm.py and the build-id lookup see what they see in macuda's binary
 MBS="$HERE/test/card/macuda-bench.sh"
 mkdir -p "$D/mbbin"
-{ cat "$FB"; printf '\n7d3177c\n'; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/mbbin/llama-bench-null"; chmod +x "$D/mbbin/llama-bench-null"
+{ cat "$FB"; printf '\n%s\n' "$MB_COMMIT"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/mbbin/llama-bench-null"; chmod +x "$D/mbbin/llama-bench-null"
 mkdir -p "$D/mb120"
 { cat "$FB"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin" "$HERE/shim/kernels/copy1d.sm_120.cubin"; } > "$D/mb120/llama-bench-null"; chmod +x "$D/mb120/llama-bench-null"
 # run_mb NAME [ENV=VAL ...] -- ARGS...: macuda-bench.sh with the case's fake TMPDIR and the test-only stubs
@@ -563,7 +584,7 @@ run_mb() {
   local envs=()
   while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
   [ -f "$D/$name/preflight.sh" ] || make_preflight "$name" ok
-  env TMPDIR="$D/$name/" MB_LOGROOT="$D/$name/logs" MB_PREFLIGHT="$D/$name/preflight.sh" MB_BIN="$D/mbbin" \
+  env TMPDIR="$D/$name/" MB_TEST_GIT_REPO="$D/mbrepo" MB_TEST_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" MB_LOGROOT="$D/$name/logs" MB_PREFLIGHT="$D/$name/preflight.sh" MB_BIN="$D/mbbin" \
     MB_SERVER_PGREP="mock_tg --listen $D/$name/tinygpu.sock" MB_GPU_PGREP="mb-fake-gpu-$name-$$" MB_KERNLOG=0 \
     FB_MC=1 ${envs[@]+"${envs[@]}"} bash "$MBS" "$@" >"$D/$name.out" 2>&1
 }
@@ -572,7 +593,7 @@ start_mock mb
 run_mb mb FB_MODE=mc TINYNV_ARCH_CHECK=0 TINYCUBLAS_TC=0 -- --owner-present --foreground; rc=$?
 L=$(mbdir mb)
 check '[ $rc = 0 ] && has "$D/mb.out" "VERDICT: PASS (macuda baseline: pp256 12113.35 ± 329.82 t/s, tg128 282.40 ± 20.76 t/s on the GA106, libtinynv 7d3177c)"' "macuda-bench on the mock: PASS (rc $rc; $D/mb.out)"
-check 'has "$D/mb.out" "libtinynv build id(s) it carries that are macuda commits: 7d3177c" && has "$D/mb.out" "llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3"' "the build id named, and macuda's own bench arguments"
+check 'has "$D/mb.out" "libtinynv build id(s) it carries that are macuda commits: $MB_COMMIT" && has "$D/mb.out" "llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3"' "the build id named, and macuda's own bench arguments"
 check '[ -n "$L" ] && has "$L/bench.err" "card_fakeclient: env TINYNV_SOCKET=$D/mb/tinygpu.sock" && ! grep -q "^fake-bench: env TINYNV_ARCH_CHECK\|^fake-bench: env TINYCUBLAS_TC" "$L/bench.err" && has "$D/mb.out" "inherited env (scrubbed for the bench): TINYNV_ARCH_CHECK=0"' \
   "straight on the server's socket; the caller's TINYNV_*/TINYCUBLAS_* scrubbed (and said so)"
 check 'has "$D/mb.out" "TinyGPU server pid after: [0-9]* (before: [0-9]*); socket held by [0-9]* on 1 descriptor" && [ "$(grep -c "^call" "$D/mb/pf-env.txt")" = 2 ] && has "$L/DONE" "exit=0"' "preflight before and after, the server pid and its socket checked, DONE written"

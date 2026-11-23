@@ -7,14 +7,14 @@
 # checked their hashes, -Werror, -ffile-prefix-map.
 #
 # Inputs from outside this tree, each named when missing:
-#   CUDA_INC            the CUDA 13 headers: build/cuda/cuda-13/include (toolchain/fetch-cuda-headers.sh), else macuda's
+#   CUDA_INC            the CUDA 13 headers: build/cuda/cuda-13/include (toolchain/fetch-cuda-headers.sh)
 #   ICUDA_LLVM_PREFIX   Homebrew LLVM (LLVM's demangler: headers and libLLVMDemangle.a); default `brew --prefix llvm`
-#   MACUDA              macuda at pins.env ICUDA_MACUDA_COMMIT, for test-shim-red and test_pick_image's two cubins
+#   MACUDA              macuda at pins.env ICUDA_MACUDA_COMMIT, for test-shim-red
 # SHIM_ARCH picks the embedded cubins: sm_120 (default), sm_86 (RTX 30/40), or multi (both; the runtime picks).
 
 SB := $(B)/shim
 SHIM_ARCH ?= sm_120
-CUDA_INC ?= $(firstword $(wildcard build/cuda/cuda-13/include) $(wildcard $(MACUDA)/cuda-shim/cuda-13/include))
+CUDA_INC ?= build/cuda/cuda-13/include
 ifeq ($(origin ICUDA_LLVM_PREFIX),undefined)
 ICUDA_LLVM_PREFIX := $(shell brew --prefix llvm 2>/dev/null)
 endif
@@ -28,9 +28,8 @@ SHIM_H := $(wildcard shim/cudart/*.h) libicuda/include/tinynv.h
 # a named stop for each missing input, checked once per build
 $(SB)/.inputs: | $(B)
 	@mkdir -p $(SB)
-	@[ -n "$(CUDA_INC)" ] && [ -f "$(CUDA_INC)/cuda_runtime_api.h" ] || { echo "shim: no CUDA 13 headers (CUDA_INC='$(CUDA_INC)'): run toolchain/fetch-cuda-headers.sh, or set CUDA_INC or MACUDA" >&2; exit 1; }
+	@[ -n "$(CUDA_INC)" ] && [ -f "$(CUDA_INC)/cuda_runtime_api.h" ] || { echo "shim: no CUDA 13 headers (CUDA_INC='$(CUDA_INC)'): run toolchain/fetch-cuda-headers.sh, or set CUDA_INC" >&2; exit 1; }
 	@[ -f "$(SHIM_DEMANGLE)" ] && [ -f "$(SHIM_LLVM)/include/llvm/Demangle/Demangle.h" ] || { echo "shim: no LLVM demangler under ICUDA_LLVM_PREFIX='$(SHIM_LLVM)' (brew install llvm, or set ICUDA_LLVM_PREFIX)" >&2; exit 1; }
-	@[ -d "$(MACUDA)/cuda-shim/libtinycudart" ] || { echo "shim: no macuda at MACUDA='$(MACUDA)' (test_pick_image and test-shim-red read it)" >&2; exit 1; }
 	@touch $@
 
 # ---- the cubins: committed beside their sources (shim/kernels, shim/cublas), verified against
@@ -91,12 +90,12 @@ test-shim: shim
 	$(MAKE) --no-print-directory test-shim-run
 	$(MAKE) --no-print-directory test-shim-tsan
 # the runs alone, against whatever $(B) holds (test-asan calls this with B=build-asan after building it)
-test-shim-run:
+test-shim-run: $(SB)/cubins.verified
 	$(SHIM_RUN) $(SB)/findings
 	$(SHIM_RUN) $(SB)/threads
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/link_smoke
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/cublas_contract
-	$(SHIM_RUN) $(SB)/test_pick_image $(MACUDA)/cuda-shim/libtinycudart
+	$(SHIM_RUN) $(SB)/test_pick_image shim/kernels
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 sh $(SHIM_T)/splitk_check.sh $(SB)/splitk_dispatch
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 sh $(SHIM_T)/batched_capture_check.sh $(SB)/batched_capture
 	bash shim/tools/coverage.sh --check $(B)
@@ -143,7 +142,8 @@ $(SO)/mock_tinynv.o: $(SHIM_T)/mock_tinynv.c $(SHIM_T)/mock_tinynv.h | $(SB)/.in
 	$(CC) $(SO_FLAGS) -Ilibicuda/include -I$(SHIM_T) -c $< -o $@
 $(SO)/findings: $(SHIM_T)/findings.c $(SHIM_T)/harness.h $(SHIM_T)/fixture.h $(SO_OBJ) $(SO)/mock_tinynv.o
 	$(CC) $(SO_FLAGS) -Ilibicuda/include -I$(SHIM_T) -DSHIM_OLD -o $@ $< $(SO_OBJ) $(SO)/mock_tinynv.o $(SHIM_LINK)
-test-shim-red: $(SO)/findings $(SB)/findings
+test-shim-red: check-macuda-shim
+	+$(MAKE) --no-print-directory $(SO)/findings $(SB)/findings
 	@git -C $(MACUDA) log -1 --format='test-shim-red: macuda %h %s' 2>/dev/null || true
 	$(SHIM_RUN) ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 UBSAN_OPTIONS=halt_on_error=1 $(SO)/findings --old
 

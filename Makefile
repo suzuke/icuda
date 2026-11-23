@@ -251,11 +251,18 @@ test-red: $(B)/mock_tg $(B)/conntest-old $(B)/owntest $(B)/icudad-p0
 # wild read is a failure and not luck), and the handler reachability check on tinynv.c's quiesce_and_continue.
 # Passes only when every case marked RED fails there and every case marked GREEN passes. Not part of `make test`.
 MACUDA ?= $(abspath ../macuda)
+# Check at invocation time, even when an old red build is cached. The pinned revision is documented in pins.env;
+# verifying the checkout's revision belongs to the separate historical-baseline work.
+MACUDA_PIN := $(shell sed -n 's/^ICUDA_MACUDA_COMMIT=//p' toolchain/pins.env)
+check-macuda-shim check-macuda-xport:
+	@[ -d "$(MACUDA)/cuda-shim/$(if $(filter check-macuda-shim,$@),libtinycudart,libtinynv)" ] && git -C "$(MACUDA)" rev-parse --git-dir >/dev/null 2>&1 || { \
+	  echo "$@: no macuda checkout at MACUDA='$(MACUDA)'; set MACUDA=/path/to/macuda to a checkout of pinned commit $(MACUDA_PIN) (toolchain/pins.env ICUDA_MACUDA_COMMIT)" >&2; exit 1; }
+.PHONY: check-macuda-shim check-macuda-xport
 MOLD := $(B)/macuda-old
 MSRC := cuda-shim/libtinynv
 MFLAGS := -std=c11 -g -O1 -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter \
           -I$(MOLD)/include -I$(MOLD)/cuda-shim/include -I$(MOLD)/src -DTINYNV_BMCLEAR_DEFAULT=\"/nonexistent/tinynv-bmclear\"
-$(MOLD)/.copied: | $(B)
+$(MOLD)/.copied: | $(B) check-macuda-xport
 	rm -rf $(MOLD) && mkdir -p $(MOLD)/src $(MOLD)/include $(MOLD)/cuda-shim/include
 	cp $(MACUDA)/$(MSRC)/src/*.c $(MACUDA)/$(MSRC)/src/*.h $(MOLD)/src/
 	cp $(MACUDA)/$(MSRC)/include/*.h $(MOLD)/include/
@@ -274,7 +281,8 @@ RED1_REPLAY := dma_small num_space threads
 RED2 ?= 3ac45b5
 RED2_XPORT := fork_locks_replay fork_locks_null
 RED2_REPLAY :=
-test-xport-red: $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
+test-xport-red: check-macuda-xport
+	+$(MAKE) --no-print-directory $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
 	CC="$(CC)" CFLAGS="$(CFLAGS)" bash libicuda/test/red_prev.sh $(B) $(RED1) "$(RED1_XPORT)" "$(RED1_REPLAY)"
 	CC="$(CC)" CFLAGS="$(CFLAGS)" bash libicuda/test/red_prev.sh $(B) $(RED2) "$(RED2_XPORT)" "$(RED2_REPLAY)"
 	@cat $(MOLD)/.copied

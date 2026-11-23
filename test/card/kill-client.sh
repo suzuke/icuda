@@ -104,7 +104,7 @@
 # TEST-ONLY, refused when the server socket is the real one: KC_PREFLIGHT, KC_SERVER_PGREP, KC_GPU_PGREP,
 # KC_FAKE_CLIENT (run in place of llama-simple-null, KC_FAKE_MODE its argument), KC_FAKE_REPLAY (--record-boot: run in
 # place of test_dev, given the trace's prefix), KC_KERNLOG, KC_KERNLOG_CMD; and MACUDA or ICUDA_BUILD
-# naming anything but the default (../macuda, build/). Internal: KC_DETACHED, KC_RUN_DIR (the detached run's).
+# naming anything but the default (../macuda, build/). KC_TEST_FW_DIR and KC_TEST_MODEL are mock fixtures, refused on the real socket. Internal: KC_DETACHED, KC_RUN_DIR (the detached run's).
 set -u
 
 ARGS=("$@")
@@ -169,11 +169,17 @@ REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
-for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_KERNLOG KC_KERNLOG_CMD; do
+for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_TEST_FW_DIR KC_TEST_MODEL KC_KERNLOG KC_KERNLOG_CMD; do
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
-[ "$(canon_dir "$MACUDA")" = "$(canon_dir "$DEF_MACUDA")" ] || TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"
+# On fake sockets a non-default path is only a label. Avoid probing the default sibling; on the real socket,
+# retain canonical comparison for an existing alternate spelling of the same checkout.
+if [ "$MACUDA" != "$DEF_MACUDA" ]; then
+  if [ "$IS_REAL" != 1 ] || [ ! -d "$MACUDA" ] || [ "$(canon_dir "$MACUDA")" != "$(canon_dir "$DEF_MACUDA")" ]; then
+    TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"
+  fi
+fi
 [ "$(canon_dir "$B")" = "$(canon_dir "$DEF_B")" ] || TEST_KNOBS="$TEST_KNOBS ICUDA_BUILD=$B"
 if [ "$IS_REAL" = 1 ] && [ -n "$TEST_KNOBS" ]; then
   die0 "refusing: test-only override(s)$TEST_KNOBS with the real server's socket $SOCK"
@@ -203,14 +209,14 @@ TOKENS_NOKILL=${KC_TOKENS:-128}
 BENCH_P=${KC_BENCH_P:-256}
 BENCH_N=${KC_BENCH_N:-128}
 BENCH_R=${KC_BENCH_R:-3}
-MODEL=${KC_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}
+MODEL=${KC_TEST_MODEL:-${KC_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}}
 PROMPT="Write a very long, detailed history of the Thunderbolt bus, chapter by chapter."
 # --run-model: a prompt with one right answer, so a human can call the output coherent at a glance; llama-simple
 # samples greedily, and the same binary with no card (the CPU reference, step 1) shows what to expect
 [ "$RUNMODEL" = 1 ] && PROMPT="The capital of France is"
 # the GSP firmware iCuda boots the card with: macuda's pinned images (libicuda checks each against its sha256 pin and
 # bakes in no default directory; test_fw passed on this directory with ICUDA_FW_DIR)
-FWDIR=$MACUDA/cuda-shim/libtinynv/third_party/firmware
+FWDIR=${KC_TEST_FW_DIR:-${ICUDA_FW_DIR:-$HERE/build/firmware}}
 # --run-model: the build the client must be (the shim prints libicuda's id at init, the Makefile bakes `git describe`
 # of this tree into it), and the card it must run on. The binaries are linked for sm_86 only, so the card must be an
 # sm_86 3060: its PCI device id (robench's vendor_device through icudad, step 2) names the chip, and the shim's device
@@ -472,7 +478,7 @@ fi
 [ -n "${KC_FAKE_CLIENT:-}" ] || [ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at $MODEL"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
 if [ "$ICLIENT" = 1 ]; then
-  [ -d "$FWDIR/nvidia" ] || die0 "no GSP firmware at $FWDIR (macuda's pinned images; iCuda bakes in no default)"
+  [ -d "$FWDIR/nvidia" ] || die0 "no GSP firmware at $FWDIR (fetch with toolchain/fetch-firmware.sh)"
 fi
 [ "$CARDCHK" = 1 ] && [ "$RECBOOT" = 0 ] && { [ -f "$MODEL" ] || die0 "no model at $MODEL"; }
 if [ "$RECBOOT" = 1 ]; then

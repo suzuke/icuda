@@ -32,7 +32,7 @@
 # Knobs: MB_BIN (binary directory), MB_MODEL, MB_P / MB_N / MB_R (256 / 128 / 3), MB_LOGROOT ($ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name),
 # MB_CLIENT_WAIT_S (600: how long the run waits for the bench before it stops waiting; it never kills it).
 # TEST-ONLY, refused when the socket is the real one: MB_PREFLIGHT, MB_SERVER_PGREP, MB_GPU_PGREP, MB_KERNLOG=0, and
-# MACUDA naming anything but ../macuda. Internal: MB_DETACHED, MB_RUN_DIR.
+# MACUDA naming anything but ../macuda. MB_TEST_MODEL and MB_TEST_GIT_REPO are mock fixtures, refused on the real socket. Internal: MB_DETACHED, MB_RUN_DIR.
 set -u
 
 ARGS=("$@")
@@ -73,11 +73,17 @@ REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
-for k in MB_PREFLIGHT MB_SERVER_PGREP MB_GPU_PGREP MB_KERNLOG; do
+for k in MB_PREFLIGHT MB_SERVER_PGREP MB_GPU_PGREP MB_KERNLOG MB_TEST_MODEL MB_TEST_GIT_REPO; do
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
-[ "$(canon_dir "$MACUDA")" = "$(canon_dir "$DEF_MACUDA")" ] || TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"
+# On fake sockets a non-default path is only a label. Avoid probing the default sibling; on the real socket,
+# retain canonical comparison for an existing alternate spelling of the same checkout.
+if [ "$MACUDA" != "$DEF_MACUDA" ]; then
+  if [ "$IS_REAL" != 1 ] || [ ! -d "$MACUDA" ] || [ "$(canon_dir "$MACUDA")" != "$(canon_dir "$DEF_MACUDA")" ]; then
+    TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"
+  fi
+fi
 [ "$IS_REAL" = 1 ] && [ -n "$TEST_KNOBS" ] && die0 "refusing: test-only override(s)$TEST_KNOBS with the real server's socket $SOCK"
 [ "$IS_REAL" = 1 ] && [ "$FG" = 1 ] && [ "$DETACHED" != 1 ] && die0 "refusing: --foreground with the real server's socket $SOCK (the real run always launches detached)"
 
@@ -86,7 +92,7 @@ SERVER_PAT=${MB_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU
 GPU_PAT=${MB_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
 BMCLEAR_PAT='(^|/)tinynv-bmclear( |$)'
 KERNLOG=${MB_KERNLOG:-1}
-MODEL=${MB_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}
+MODEL=${MB_TEST_MODEL:-${MB_MODEL:-$MACUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}}
 P=${MB_P:-256} N=${MB_N:-128} R=${MB_R:-3}
 WAIT_S=${MB_CLIENT_WAIT_S:-600}
 for n in P N R WAIT_S; do eval "v=\$$n"; case $v in ''|*[!0-9]*) die0 "$n must be a whole number (got '$v')" ;; esac; done
@@ -228,7 +234,7 @@ sm=$(python3 "$HERE/test/card/bin-sm.py" "$CLIENT_BIN" 2>&1)
 case "$sm" in "sm=86 images="[1-9]*" other_entries=0") ;; *) die0 "refusing: $CLIENT_BIN is not sm_86 code only ($sm)" ;; esac
 IDS=
 for c in $(strings -a "$CLIENT_BIN" | grep -E '^[0-9a-f]{7,12}(-dirty)?$' | sort -u); do
-  git -C "$MACUDA" cat-file -e "${c%-dirty}^{commit}" 2>/dev/null && IDS="$IDS $c"
+  git -C "${MB_TEST_GIT_REPO:-$MACUDA}" cat-file -e "${c%-dirty}^{commit}" 2>/dev/null && IDS="$IDS $c"
 done
 IDS=${IDS# } DIRTY=
 case "$IDS" in *-dirty*) DIRTY=' (DIRTY: built from uncommitted source)' ;; esac
