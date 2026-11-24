@@ -20,6 +20,9 @@ env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" >"$T/o" 2>&
 check '[ $rc = 0 ] && cmp "$T/src/model" "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"' "--from copies and verifies"
 check '[ ! -e "$stale" ] && [ ! -e "$legacy" ] && [ -f "$recent" ] && grep -Fq "$stale" "$T/o" && grep -Fq "$legacy" "$T/o"' "remove and log stale partials, keeping recent ones"
 check '[ "$(stat -f %Lp "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf")" = 644 ]' "installed model mode is 0644"
+chmod 0600 "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"
+env $E bash "$T/repo/toolchain/fetch-model.sh" >"$T/mode" 2>&1; rc=$?
+check '[ "$rc" = 0 ] && [ "$(stat -f %Lp "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf")" = 644 ] && grep -q "mode.*0644" "$T/mode"' "repair and log existing model mode"
 rm "$recent"
 env $E bash "$T/repo/toolchain/fetch-model.sh" --verify >>"$T/o" 2>&1; rc=$?
 check '[ $rc = 0 ]' "--verify accepts a good file"

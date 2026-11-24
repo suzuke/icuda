@@ -112,11 +112,11 @@ spellings by matching the filename.
     ''|*[!0-9]*) echo "not removing: invalid standalone server PID"; exit 1 ;;
   esac
   if ! [ "$test_server_pid" -gt 1 ] || ! ps -p "$test_server_pid" -o command=; then
-    echo "not removing: cannot identify standalone server PID $test_server_pid"
+    echo "not removing: standalone server PID $test_server_pid has exited or cannot be identified"
     exit 1
   fi
   printf 'Type yes if this is the standalone TinyGPU server you started: ' >/dev/tty
-  read -r confirmed </dev/tty && [ "$confirmed" = yes ] || exit 1
+  read -r confirmed </dev/tty && [ "$confirmed" = yes ] || { echo "not confirmed; nothing removed"; exit 1; }
   kill -TERM "$test_server_pid" || exit 1
   seconds=0
   while kill -0 "$test_server_pid" 2>/dev/null; do

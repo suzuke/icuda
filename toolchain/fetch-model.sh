@@ -54,7 +54,14 @@ fi
 
 icb_log "model licence: apache-2.0"
 if [ -e "$out" ] || [ -L "$out" ]; then
-  matches "$out" && { icb_log "already there and verified: $out"; exit 0; }
+  if matches "$out"; then
+    if [ "$(stat -f %Lp "$out")" != 644 ]; then
+      chmod 0644 "$out"
+      icb_log "corrected model mode to 0644: $out"
+    fi
+    icb_log "already there and verified: $out"
+    exit 0
+  fi
   icb_die "$out exists but does not match the pinned size/sha256; move it away, then rerun"
 fi
 [ "$verify" = 0 ] || icb_die "model missing: $out"

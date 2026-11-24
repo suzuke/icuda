@@ -21,5 +21,22 @@ for target in test-xport-red test-shim-red; do
     fi
   done
 done
+# The archive must use the requested pin even when HEAD has moved on.
+for dir in include libtinycudart libtinycublas libtinynv; do
+  mkdir -p "$tmp/repo/cuda-shim/$dir"
+  printf 'pinned\n' > "$tmp/repo/cuda-shim/$dir/content"
+done
+git -C "$tmp/repo" add cuda-shim
+git -C "$tmp/repo" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qm pin
+pin=$(git -C "$tmp/repo" rev-parse HEAD)
+printf 'head\n' > "$tmp/repo/cuda-shim/include/content"
+git -C "$tmp/repo" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit -qam head
+stamp="$tmp/build/macuda-$(printf '%.12s' "$pin")/.archived"
+n=$((n+1))
+if "${MAKE:-make}" --no-print-directory -j1 "$stamp" B="$tmp/build" MACUDA="$tmp/repo" MACUDA_PIN="$pin" >"$tmp/output" 2>&1 && [ "$(cat "${stamp%/.archived}/cuda-shim/include/content")" = pinned ]; then
+  echo 'PASS: archive uses pin'
+else
+  cat "$tmp/output"; echo 'FAIL: archive uses pin'; f=$((f+1))
+fi
 printf 'macuda-pin-test: %d checks run, %d failed\n' "$n" "$f"
 [ "$f" = 0 ]

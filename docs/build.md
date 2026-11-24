@@ -180,7 +180,7 @@ make test-toolchain                                      # the three tests below
 
 ### Optional/dev-only comparison
 
-When a separate development baseline checkout exists, this comparison is optional and is not part of an iCuda build:
+When a separate macuda development baseline checkout exists, this comparison is optional and is not part of an iCuda build:
 
 ```sh
 toolchain/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # reference bytes only
