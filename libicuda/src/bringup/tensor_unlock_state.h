@@ -1,6 +1,7 @@
 #ifndef TINYNV_TENSOR_UNLOCK_STATE_H
 #define TINYNV_TENSOR_UNLOCK_STATE_H
 // SPDX-License-Identifier: GPL-2.0-only
+// From physicsdolphin/nv-uefi-unlocker
 #include <stdint.h>
 
 #define TINYNV_FEAT_BADF 0xbadf5040u
