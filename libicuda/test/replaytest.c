@@ -1,8 +1,4 @@
-
-
-
-// Two clients, one case list, as xporttest.c: NEW libicuda; OLD macuda 523fe40's cuda-shim/libtinynv/src/pci_replay.c,
-// err.c and sha256.c from a scratch copy (`make test-xport-red`, which builds it with AddressSanitizer).
+// OLD macuda 523fe40's cuda-shim/libtinynv/src/pci_replay.c, err.c and sha256.c from a scratch copy
 #include "../../common/tgc.h"
 #ifdef REPLAY_OLD
 #include "tinynv_pci.h"

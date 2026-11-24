@@ -1,6 +1,7 @@
 // Ported from macuda 523fe40 cuda-shim/libtinynv/src/pci_replay.c (audit verdict: keep, fix L13).
 
 
+// Ops keep macuda's semantics under the status-returning interface
 #include "../include/icuda_replay.h"
 #include "internal.h"
 #include <errno.h>

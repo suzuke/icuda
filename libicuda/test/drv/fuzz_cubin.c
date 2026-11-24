@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (fuzzing F7)
 #include "cubin.h"
 #include <stdint.h>
 #include <stdlib.h>

@@ -1,6 +1,4 @@
-
-
-
+// Written for iCuda (docs/boot-trace.zh-TW.md)
 #include "gpu.h"
 #include "icuda_record.h"
 #include "icuda_replay.h"

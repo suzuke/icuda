@@ -1,9 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/mmu.c.
 
 
-// Video memory is carved into three regions, mirroring tinygrad's MemoryManager: a small boot region at the bottom for
-// everything the firmware needs before the GPU can map anything itself, then a region reserved for page tables, then the
-// rest.
+// mirroring tinygrad's MemoryManager
 #include <time.h>
 #include "mmu.h"
 #include "tinynv_internal.h"
@@ -249,6 +247,7 @@ static int mm_init(tinynv_mm_t *mm, tinynv_dev_t *dev) {
 }
 
 
+// This mirrors the oracle's _alloc_boot_mem exactly
 static void boot_mem_unwind(tinynv_mm_t *mm, tinynv_bootmem_t *m) {
   if (!m->in_sysmem && m->paddr != TINYNV_BAD_ADDR) tinynv_tlsf_release(mm->pa.alloc, m->paddr);
   tinynv_free_boot_mem(mm, m);

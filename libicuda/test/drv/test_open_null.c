@@ -1,6 +1,3 @@
-
-
-
 // Written for the port (phase 1b skeleton; libicuda/docs/port-status.md): not from macuda.
 #include "gpu.h"
 #include "nv_regs.h"

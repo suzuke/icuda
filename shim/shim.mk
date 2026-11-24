@@ -1,6 +1,4 @@
-
-
-
+# Origin: macuda cuda-shim/Makefile @ 4dfe821 (its shim rules only).
 SB := $(B)/shim
 SHIM_ARCH ?= sm_120
 CUDA_INC ?= build/cuda/cuda-13/include

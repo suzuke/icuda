@@ -1,6 +1,4 @@
-
-
-
+// Written for module C (docs/audit/C-bringup.md M6, M7, F6)
 #ifndef TINYNV_GSPSEQ_H
 #define TINYNV_GSPSEQ_H
 #include <stddef.h>

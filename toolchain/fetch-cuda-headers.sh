@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda cuda-shim/build/fetch-cuda-headers.sh @ 4dfe821.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-H3, the submit half)
 #include "gpu.h"
 #include "gsp.h"
 #include "submit.h"

@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda cuda-shim/build/build-backend-reg.sh @ 4dfe821.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 lb=""

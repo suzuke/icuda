@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/libtinycudart/hostpool.c @ 4dfe821.
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>

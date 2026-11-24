@@ -1,6 +1,3 @@
-
-
-
 #ifndef TINYNV_EXEC_INTERNAL_H
 #define TINYNV_EXEC_INTERNAL_H
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/exec.c.

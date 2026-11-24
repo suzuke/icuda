@@ -1,9 +1,5 @@
-
-
-
-// It speaks the protocol of server.c (macuda
-// tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c) and answers every command at once from memory: a
-// 4 KB config space, two BARs, and shared-memory DMA buffers handed over as real fds.
+// It speaks the protocol of server.c (macuda tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c)
+// Kept from server.c on purpose
 #include "../common/tg.h"
 #include <errno.h>
 #include <fcntl.h>

@@ -1,4 +1,4 @@
-
+# Origin: macuda tools/pci-preflight.py @ 4dfe821.
 """Read an exact NVIDIA display node from an ioreg XML snapshot; never open hardware."""
 import plistlib
 import sys

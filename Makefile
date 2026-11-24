@@ -14,6 +14,7 @@ all: $(B)/icudad $(B)/icuda-cold $(B)/cold-test $(B)/cold-reap-test $(B)/cold-fa
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
 
+# libicuda's driver: macuda's libtinynv ported onto the transport (libicuda/docs/port-status.md)
 DRV_INC := -Ilibicuda/include -Ilibicuda/src/drv -Ilibicuda/src/bringup -Ilibicuda/src/exec
 DRV_H := $(wildcard libicuda/include/*.h libicuda/src/*.h libicuda/src/drv/*.h libicuda/src/bringup/*.h libicuda/src/exec/*.h)
 

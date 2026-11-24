@@ -1,11 +1,8 @@
-
-
-
-// Kept from macuda 523fe40 cuda-shim/libtinynv/src/exe_path.h (audit verdict: keep; L9 is a caller fix: resolve at open,
-// never in a handler). Unchanged below this line, except the layout's directory names: macuda's share/macuda and
-// libexec/macuda are share/icuda and libexec/icuda here (feat/first-model).
 #ifndef TINYNV_EXE_PATH_H
 #define TINYNV_EXE_PATH_H
+// Kept from macuda 523fe40 cuda-shim/libtinynv/src/exe_path.h
+// Unchanged below this line, except the layout's directory names: macuda's share/macuda and libexec/macuda are
+// share/icuda and libexec/icuda here (feat/first-model).
 
 
 #if !defined(__APPLE__) && !defined(_DEFAULT_SOURCE) && !defined(_GNU_SOURCE) && !defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE)

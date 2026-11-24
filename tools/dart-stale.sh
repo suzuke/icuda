@@ -1,6 +1,7 @@
 #!/bin/sh
 
 
+# Origin: macuda tools/dart-stale.sh @ 4dfe821.
 STATE_DIR=${ICUDA_STATE_DIR:-$HOME/Library/Application Support/icuda}
 SNAP=${DART_STALE:-$STATE_DIR/dart-stale}
 DEXT_SEEN=${DEXT_SEEN:-$(dirname "$SNAP")/dext-seen}

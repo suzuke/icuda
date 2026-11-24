@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-H6, D-H7, D-H8, D-M3, D-M4's exec half)
 #include "exec_harness.h"
 #include "cubin.h"
 #include "mmu.h"

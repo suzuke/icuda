@@ -1,9 +1,5 @@
-
-
-
-// The recorder: a session's ops written down as pci_replay.c reads them back (include/icuda_record.h has the contract,
-// docs/boot-trace.zh-TW.md the card runbook). Written for iCuda; macuda recorded in python, inside tinygrad
-// (cuda-shim/libtinynv/tools/nv_trace.py), and this keeps that recorder's line format and its rules:
+// Written for iCuda; macuda recorded in python, inside tinygrad (cuda-shim/libtinynv/tools/nv_trace.py), and this keeps
+// that recorder's line format and its rules
 #include "../include/icuda_record.h"
 #include "../include/icuda_replay.h"
 #include "internal.h"

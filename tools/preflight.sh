@@ -1,5 +1,6 @@
 #!/bin/sh
 
+# Origin: macuda tools/preflight.sh @ 4dfe821.
 R=$(cd "$(dirname "$0")/.." && pwd)
 STATE_DIR=${ICUDA_STATE_DIR:-$HOME/Library/Application Support/icuda}
 DART_STALE=${DART_STALE:-$STATE_DIR/dart-stale}

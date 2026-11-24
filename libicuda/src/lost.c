@@ -1,6 +1,7 @@
 // Ported from macuda 523fe40 cuda-shim/libtinynv/src/lost.c. The classification is kept as it was (audit: "sound"):
 
 
+// The emergency bus-master clear (macuda's tinynv_gpu_rescue, tinynv-bmclear) is gone from this process
 #include "../include/icuda_lost.h"
 #include "internal.h"
 

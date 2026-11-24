@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-H1, D-H2, D-M4, D-M7 in docs/audit/D-execution.md)
 #include "cubin.h"
 #include <signal.h>
 #include <stdio.h>

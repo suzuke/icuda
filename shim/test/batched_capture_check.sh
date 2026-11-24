@@ -1,6 +1,7 @@
 #!/bin/sh
 
 
+# Origin: macuda cuda-shim/test/batched_capture_check.sh @ 4dfe821.
 set -u
 BIN="${1:?usage: batched_capture_check.sh <path to batched_capture binary>}"
 OUT=$(env -u TINYNV_SOCKET -u TINYNV_PCI TINYCUDART_TRACE=1 "$BIN" 2>&1); rc=$?

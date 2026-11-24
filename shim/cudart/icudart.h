@@ -1,6 +1,4 @@
-
-
-
+// New file (no macuda origin).
 #ifndef ICUDART_H
 #define ICUDART_H
 #include <pthread.h>

@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/test/test_pick_image.c @ 4dfe821.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

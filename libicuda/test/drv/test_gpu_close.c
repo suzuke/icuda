@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-H4, port-status gpu.c:149)
 #include "gpu.h"
 #include "gsp.h"
 #include "tinynv_internal.h"

@@ -1,9 +1,6 @@
-
-
-// The GPU is lost: classified once, from the cheapest evidence up, and latched (macuda 523fe40
-// cuda-shim/libtinynv/src/lost.c, M2 of the 2026-11-18 DART panic analysis). See src/lost.c.
 #ifndef ICUDA_LOST_H
 #define ICUDA_LOST_H
+// (macuda 523fe40 cuda-shim/libtinynv/src/lost.c, M2 of the 2026-11-18 DART panic analysis)
 #include "icuda_pci.h"
 
 enum {

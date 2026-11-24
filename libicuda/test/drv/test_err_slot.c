@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (port-status: the per-thread first-cause slot, nv_io.h:22 / err.c:55)
 #include "tinynv_internal.h"
 #include "nv_io.h"
 #include <pthread.h>

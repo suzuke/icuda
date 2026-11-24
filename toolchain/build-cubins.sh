@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda cuda-shim/libtinycublas/bf16-20260921/build-gemm-cubin.sh @ 4dfe821
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

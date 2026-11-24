@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/libtinycudart/graph.c @ 4dfe821.
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>

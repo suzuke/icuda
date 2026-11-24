@@ -1,11 +1,8 @@
-
-
-
-// Reshaped from macuda 523fe40 cuda-shim/libtinynv/include/tinynv_pci.h per docs/audit/A-B-transport-teardown.md
-// ("Interface recommendation"; findings M4, M5, M8, L1, L12, L13, H5). libicuda/docs/transport.md maps macuda's call
-// sites onto it.
 #ifndef ICUDA_PCI_H
 #define ICUDA_PCI_H
+// the PCI boundary the driver (macuda's libtinynv, imported module by module) runs on
+// Reshaped from macuda 523fe40 cuda-shim/libtinynv/include/tinynv_pci.h per docs/audit/A-B-transport-teardown.md
+// ("Interface recommendation"; findings M4, M5, M8, L1, L12, L13, H5).
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>

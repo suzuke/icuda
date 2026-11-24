@@ -1,5 +1,4 @@
-
-
+// Written for module C (docs/audit/C-bringup.md H1, L7)
 #include "gspq.h"
 #include <stdarg.h>
 #include <stdio.h>

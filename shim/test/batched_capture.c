@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/test/batched_capture.c @ 4dfe821.
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>

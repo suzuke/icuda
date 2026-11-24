@@ -1,9 +1,9 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/nv_structs.h.
 
 
-// These are NVIDIA's, from open-gpu-kernel-modules at the pinned commit.
 #ifndef TINYNV_NV_STRUCTS_H
 #define TINYNV_NV_STRUCTS_H
+// These are NVIDIA's, from open-gpu-kernel-modules at the pinned commit.
 #include <stdint.h>
 #include <stddef.h>
 

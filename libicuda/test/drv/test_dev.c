@@ -146,6 +146,7 @@ int main(int argc, char **argv) {
   if (icd_open_replay(argv[1], &pci) != ICD_OK) { fprintf(stderr, "replay: %s\n", icd_last_error()); return 1; }
 
 
+// The recording is of the oracle's boot (tinygrad's NV driver through the wire proxy)
   static const char *why_notifier = "channel-alloc params: the error notifier is described as FB memory with its real "
                                     "size, and the PBDMA acquire timeout is asked for; the recording carries the oracle's bug";
   int declared[3] = {450516, 454026, 0}, declared_here[3] = {0, 0, 0}, ndeclared = 2;

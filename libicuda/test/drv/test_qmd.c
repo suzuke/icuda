@@ -1,6 +1,12 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_qmd.c (phase 1b skeleton; libicuda/docs/port-status.md).
 
 
+// The reference comes from tools/nv_reference_qmd.py, which runs tinygrad's own NVProgramData and QMD classes against
+// the same cubin.
+// The reference comes from tools/nv_reference_qmd.py, which runs tinygrad's own NVProgramData and QMD classes against
+// the same cubin.
+// The reference comes from tools/nv_reference_qmd.py, which runs tinygrad's own NVProgramData and QMD classes against
+// the same cubin.
 #include "qmd.h"
 #include "cubin.h"
 #include "tinynv_internal.h"

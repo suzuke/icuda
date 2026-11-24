@@ -285,6 +285,7 @@ int tinynv_cubin_image(const tinynv_cubin_t *c, const char *kernel, int with_byt
     const tinynv_section_t *symtab = &c->sections[s->link];
 
 
+    // `.eh_frame` is the one exception, kept from the oracle
     int unplaced = !placed(&c->sections[t]), eh = !strcmp(c->sections[t].sname, ".eh_frame");
     if (unplaced || eh) {
       int same = 0;

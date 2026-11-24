@@ -1,6 +1,4 @@
-
-
-
+// New in iCuda (macuda's null device sat above the PCI layer, in tinynv.c).
 #include "internal.h"
 #include <stdlib.h>
 #include <string.h>

@@ -1,4 +1,4 @@
-
+// New file.
 #ifndef MOCK_TINYNV_H
 #define MOCK_TINYNV_H
 #include <stddef.h>

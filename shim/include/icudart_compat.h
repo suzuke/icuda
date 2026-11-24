@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/spike/tinycudart_compat.h @ 4dfe821.
 #pragma once
 #include <cuda_runtime.h>
 extern "C" {

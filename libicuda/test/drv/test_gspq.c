@@ -1,6 +1,4 @@
-
-
-
+// Written for module C (docs/audit/C-bringup.md H1, L7)
 #include "gpu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"

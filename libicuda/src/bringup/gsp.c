@@ -1,9 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/gsp.c.
 
 
-// This mirrors tinygrad's NV_GSP.init_sw allocation by allocation, because the addresses end up inside the structures the
-// boot firmware reads: the chain of trust message names the metadata block, the metadata block names the image, and the
-// image is described by a page table the GPU walks.
+// This mirrors tinygrad's NV_GSP.init_sw allocation by allocation
 #include "gpu.h"
 #include "tinynv_internal.h"
 #include "nv_regs.h"

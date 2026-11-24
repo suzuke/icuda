@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# New file (no macuda origin).
 set -euo pipefail
 mode="${1:-}"; B="${2:-}"
 [ "$mode" = --write ] || [ "$mode" = --check ] && [ -n "$B" ] || { echo "usage: $0 --write|--check <build dir>" >&2; exit 2; }

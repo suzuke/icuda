@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-M6, D-H9)
 #include "tinynv.h"
 #include <pthread.h>
 #include <stdatomic.h>

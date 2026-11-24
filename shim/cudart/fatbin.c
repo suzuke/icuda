@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/libtinycudart/fatbin.c @ 4dfe821.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

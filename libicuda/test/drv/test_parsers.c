@@ -1,6 +1,4 @@
-
-
-
+// Written for module C (docs/audit/C-bringup.md M5, M8, L1, L2)
 #include "flcn.h"
 #include "fw.h"
 #include "gsp.h"

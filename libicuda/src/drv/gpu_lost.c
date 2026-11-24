@@ -1,6 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/lost.c: the driver's half only (the tinynv_gpu_* wrappers).
 
 
+// The classification itself was ported in phase 1a as libicuda/src/lost.c (icd_lost_*)
 #include "gpu.h"
 #include "tinynv_internal.h"
 

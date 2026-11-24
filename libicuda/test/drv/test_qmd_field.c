@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (found by fuzz_qmd)
 #include "qmd.h"
 #include "tinynv_internal.h"
 #include <stdio.h>

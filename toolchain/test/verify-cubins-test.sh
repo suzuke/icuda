@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# New file.
 set -u
 case "${1:-}" in -h|--help) sed -n '/^# [a-z]*\//,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;; esac
 tool=${1:-$(cd "$(dirname "$0")/.." && pwd -P)}

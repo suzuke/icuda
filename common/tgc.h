@@ -1,6 +1,4 @@
-
-
-
+// shaped like macuda's (pci_tinygpu.c rpc(), tg_wr32, tg_rd32_send)
 #ifndef ICUDA_TGC_H
 #define ICUDA_TGC_H
 #include "tg.h"

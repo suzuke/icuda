@@ -53,6 +53,7 @@ int tinynv_fail_xport(icd_dev_t *d, int rc, const char *what) {
 }
 
 
+// Written for the port
 void tinynv_io_fail(icd_bar_t *m, int rc, int pre, const char *op, uint64_t off, size_t n) {
   char what[160];
   snprintf(what, sizeof what, "register %s of %zu bytes at bar %d + 0x%llx", op, n, m->index, (unsigned long long)off);
