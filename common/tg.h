@@ -1,6 +1,9 @@
 // Wire structs and command numbers ported from macuda 523fe40 (cuda-shim/libtinynv/src/pci_tinygpu.c:67-76).
 
 
+// The TinyGPU socket protocol as icudad, the mock and the test clients see it, plus the guard that keeps all of them
+// off the real server's socket. Wire format: macuda cuda-shim/libtinynv/src/pci_tinygpu.c:68-76 (client) and
+// tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c (the AF_UNIX server TinyGPU.app runs).
 #ifndef ICUDA_TG_H
 #define ICUDA_TG_H
 #include <stddef.h>
@@ -29,6 +32,8 @@ _Static_assert(sizeof(tg_resp_t) == 17, "response is 17 packed bytes");
 #define TG_MAX_BARS 6
 
 #define TG_MAX_ERRMSG 4096
+// FRAMING, FROM server.c ONLY (macuda tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c, the server
+// TinyGPU.app runs; its handle_client switch is server.c:203-253).
 
 static inline int tg_cmd_known(uint8_t cmd) {
   return cmd == CMD_MAP_BAR || cmd == CMD_MAP_SYSMEM_FD || cmd == CMD_CFG_READ || cmd == CMD_CFG_WRITE ||
@@ -74,6 +79,8 @@ static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_res
 }
 
 
+// THE ONE VALIDATION every reply goes through, the counterpart of tg_req_check. Derived from server.c only
+// (handle_client, server.c:185-253; the dext lines where server.c passes a value through).
 #define TG_TAIL_UNKNOWN UINT64_MAX
 #define TG_MAX_SYSMEM 128
 enum { TG_RESP_OK = 0, TG_RESP_BAD = 1, TG_RESP_BROKEN = -1, TG_RESP_REFUSED = 2 };

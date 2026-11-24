@@ -1,6 +1,7 @@
 
 
 
+// Written for the port (phase 1b skeleton; libicuda/docs/port-status.md): not from macuda.
 #include "dev.h"
 #include "gpu.h"
 #include "gsp.h"

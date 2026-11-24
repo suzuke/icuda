@@ -1,6 +1,9 @@
 
 
 
+// Installing the crash handler (crash_handler.c). Replaces macuda's catch_the_ways_out / quiesce_and_continue
+// (macuda 523fe40 cuda-shim/libtinynv/src/tinynv.c:200-321), which ran the whole teardown on the session socket from
+// the handler (audit C1, H3) and installed over anything (M6).
 #include "internal.h"
 #include <errno.h>
 #include <pthread.h>

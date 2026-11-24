@@ -1,6 +1,9 @@
 
 
 
+// Written for module C (docs/audit/C-bringup.md M6, M7, F6): GSP-RM's register sequences, bounded. gspseq.h has the
+// rules; the operations and their encoding are the oracle's (tinygrad NV_GSP.run_cpu_seq) and NVIDIA's
+// (rpc_run_cpu_sequencer_v17_00, GSP_SEQ_BUF_OPCODE_*).
 #include "gspseq.h"
 #include "tinynv_internal.h"
 #include <stdio.h>

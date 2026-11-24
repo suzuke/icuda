@@ -173,6 +173,11 @@ int tinynv_qmd_program(tinynv_qmd_t *q, const tinynv_qmd_program_t *p) {
     if (!p->constbuf_used[i]) continue;
 
 
+    // The unit is NVIDIA's: Kepler's CONSTANT_BUFFER_SIZE is 17 bits of
+    // raw bytes (cla0c0qmd.h:207, open-gpu-kernel-modules 81fe4fb), and from Ampere on the field is SHIFTED4 and 13
+    // bits reaching the same 128 KiB - 13 bits x 16 = 17 bits of bytes (clc6c0qmd.h:222, clcec0qmd.h:267,
+    // tinygrad 084d89582) - so the shift is in the name and the width both, AND clc6c0 is the Ampere class: the unit
+    // holds at both of pair_t's positions, which settles the question the port had left for upstream.
     uint64_t units = ((uint64_t)p->constbuf_size[i] + 15) >> 4;
     uint64_t maxu = field_mask(cb_size[i][q->v3][0], cb_size[i][q->v3][1]);
     if (units > maxu)

@@ -1,6 +1,7 @@
 
 
 
+// The cut sites, by their macuda 4dfe821 lines:
 #ifndef TINYNV_TENSOR_CUT_H
 #define TINYNV_TENSOR_CUT_H
 #include "tinynv_internal.h"

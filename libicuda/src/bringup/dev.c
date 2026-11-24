@@ -1,6 +1,8 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/dev.c.
 
 
+// This mirrors tinygrad's NVDev._early_ip_init and _early_mmu_init operation for operation, because the python driver is
+// the oracle: run this against a recorded boot and any difference is a difference in logic.
 #include "dev.h"
 #include "tinynv_internal.h"
 #include <stdlib.h>
@@ -171,6 +173,7 @@ static int early_init(tinynv_dev_t *d, icd_dev_t *pci) {
   d->wpr2_was_up = wpr2 != 0 && wpr2 != 0xffffffff;
 
 
+  // RESET ON EVERY OPEN, not only when firmware is resident (B, 2026-10-14; ported from EGPU/cuda-shim 7655bf9).
   const char *sr = getenv("TINYNV_START_RESET"), *ul = getenv("TINYNV_UNLOAD");
   int unload_flow = ul && !strcmp(ul, "1");
 

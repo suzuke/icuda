@@ -1,6 +1,8 @@
 
 
 
+// The TinyGPU backend, rewritten on common/tg_conn (the one validated implementation of the wire, shared with
+// icudad). From macuda 523fe40 cuda-shim/libtinynv/src/pci_tinygpu.c, whose policies are kept as they were:
 #include "internal.h"
 #include "../../common/tg_conn.h"
 #include <errno.h>

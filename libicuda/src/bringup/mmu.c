@@ -1,6 +1,9 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/mmu.c.
 
 
+// Video memory is carved into three regions, mirroring tinygrad's MemoryManager: a small boot region at the bottom for
+// everything the firmware needs before the GPU can map anything itself, then a region reserved for page tables, then the
+// rest.
 #include <time.h>
 #include "mmu.h"
 #include "tinynv_internal.h"

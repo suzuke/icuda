@@ -637,6 +637,8 @@ static void reloc_records(void) {
 }
 
 
+// tinygrad-stable 33cd373 tinygrad/runtime/ops_nv.py:278-280 independently applies types 0x38/0x39 as
+// little-endian 32-bit low/high halves at r_offset + 4.
 static void cuda_half_relocations(void) {
   begin("cuda_half_relocations");
   uint8_t bytes[32], want[32];

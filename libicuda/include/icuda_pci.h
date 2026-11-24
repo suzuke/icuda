@@ -1,6 +1,9 @@
 
 
 
+// Reshaped from macuda 523fe40 cuda-shim/libtinynv/include/tinynv_pci.h per docs/audit/A-B-transport-teardown.md
+// ("Interface recommendation"; findings M4, M5, M8, L1, L12, L13, H5). libicuda/docs/transport.md maps macuda's call
+// sites onto it.
 #ifndef ICUDA_PCI_H
 #define ICUDA_PCI_H
 #include <stdatomic.h>

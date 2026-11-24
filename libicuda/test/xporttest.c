@@ -1,6 +1,8 @@
 
 
 
+//   OLD  macuda 523fe40's cuda-shim/libtinynv/src/pci_tinygpu.c and err.c, compiled from a scratch copy into
+//        xporttest-old (`make test-xport-red`).
 #include "../../common/tg.h"
 #include "../../common/tgc.h"
 #ifdef XPORT_OLD
