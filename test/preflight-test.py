@@ -122,10 +122,13 @@ class Preflight(unittest.TestCase):
         fake_preflight.write_text('#!/bin/sh\necho "   no dext record exists at fixture; first sighting will be recorded"\necho "   dext instances: 1, recorded (first sighting)"\necho "VERDICT: OK to proceed"\n')
         model = self.d / 'model.gguf'
         model.touch()
+        firmware = self.d / 'firmware'
+        (firmware / 'nvidia').mkdir(parents=True)
         env = {k: v for k, v in self.env.items() if not k.startswith(('KC_', 'ICUDAD_', 'MB_'))}
         env.update(ICUDA_BUILD=str(BUILD), MACUDA='/nonexistent', KC_MODEL=str(model), KC_FAKE_CLIENT=str(BUILD / 'card_fakeclient'),
                    KC_PREFLIGHT=str(fake_preflight), KC_SERVER_PGREP='^icuda-test-no-such-server$',
                    KC_GPU_PGREP='^icuda-test-no-such-gpu$', KC_LOGROOT=str(self.d / 'logs'), KC_KERNLOG='0',
+                   KC_TEST_FW_DIR=str(firmware),
                    ICUDAD_REAL_CARD_OK='1', ICUDAD_REAL_READONLY_OK='1')
         r = subprocess.run(['bash', str(ROOT / 'test/card/kill-client.sh'), '--owner-present', '--foreground'],
                            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)

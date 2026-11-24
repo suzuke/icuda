@@ -72,7 +72,7 @@ icb_mountable() {
 # pins.env: KEY=value lines, values without quotes, spaces or expansions; nothing in it is executed. Only the keys in
 # ICB_PIN_KEYS are accepted: a pin can only narrow what is built. Every switch that loosens a check
 # (ICUDA_ALLOW_*, ICUDA_CUDA_IMAGE, ICUDA_OUT ...) is read from the environment only, never from this file.
-ICB_PIN_KEYS="ICUDA_CUDA_IMAGE_REPO ICUDA_CUDA_IMAGE_TAG ICUDA_CUDA_IMAGE_DIGEST ICUDA_CUDA_IMAGE_ID ICUDA_CUDA_IMAGE_PLATFORM ICUDA_CUDA_VERSION ICUDA_LLAMA_COMMIT ICUDA_LLVM_MAJOR ICUDA_MACUDA_COMMIT"
+ICB_PIN_KEYS="ICUDA_CUDA_IMAGE_REPO ICUDA_CUDA_IMAGE_TAG ICUDA_CUDA_IMAGE_DIGEST ICUDA_CUDA_IMAGE_ID ICUDA_CUDA_IMAGE_PLATFORM ICUDA_CUDA_VERSION ICUDA_LLAMA_COMMIT ICUDA_LLVM_MAJOR ICUDA_MACUDA_COMMIT ICUDA_MODEL_NAME ICUDA_MODEL_URL ICUDA_MODEL_SHA256 ICUDA_MODEL_SIZE"
 icb_load_pins() {
   local f=$ICB_DIR/pins.env line key val n=0
   [ -f "$f" ] || icb_die "missing $f"

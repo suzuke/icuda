@@ -51,6 +51,8 @@ done
 
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SELF=$HERE/test/card/macuda-bench.sh
+. "$HERE/toolchain/lib.sh"
+icb_load_pins
 DEF_MACUDA=$(cd "$HERE/.." && pwd)/macuda
 MACUDA=${MACUDA:-$DEF_MACUDA}
 DETACHED=${MB_DETACHED:-0}
@@ -93,9 +95,9 @@ SERVER_PAT=${MB_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU
 GPU_PAT=${MB_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
 BMCLEAR_PAT='(^|/)tinynv-bmclear( |$)'
 KERNLOG=${MB_KERNLOG:-1}
-MODEL=${MB_TEST_MODEL:-${MB_MODEL:-}}
+MODEL=${MB_TEST_MODEL:-${MB_MODEL:-$HERE/models/$ICUDA_MODEL_NAME}}
 if [ "$DRY" = 0 ] && [ ! -f "$MODEL" ]; then
-  die0 "no model at ${MODEL:-<unset>}; set MB_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M"
+  die0 "no model at $MODEL; run bash $HERE/toolchain/fetch-model.sh (or set MB_MODEL)"
 fi
 P=${MB_P:-256} N=${MB_N:-128} R=${MB_R:-3}
 WAIT_S=${MB_CLIENT_WAIT_S:-600}
@@ -135,7 +137,7 @@ if [ "$DRY" = 1 ]; then
 macuda-bench --dry-run: the macuda baseline's plan; nothing below is run now.
   server socket   $SOCK$([ "$IS_REAL" = 1 ] && echo '   (the real one)')
   macuda          $MACUDA   (read only)
-$([ ! -f "$MODEL" ] && echo "  REFUSED: set MB_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M")
+$([ ! -f "$MODEL" ] && echo "  REFUSED: model missing; run bash $HERE/toolchain/fetch-model.sh (or set MB_MODEL)")
   binary          $CLIENT_BIN   (macuda's bench binary; NOT llama-bench-mc, which also carries Metal)
   run directory   $LOGROOT/macuda-bench-<YYYYmmdd-HHMMSS>/   (run.log, run.pid, DONE, bench.out, bench.err, preflight-*.txt, kern-*.log)
 $([ -n "$TEST_KNOBS" ] && echo "  TEST OVERRIDES:$TEST_KNOBS")

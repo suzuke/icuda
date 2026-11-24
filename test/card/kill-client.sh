@@ -134,6 +134,8 @@ CARDCHK=$ICLIENT
 [ "$NOKILL$KICUDAD" != 11 ] || { echo "kill-client: --no-kill and --kill-icudad are two different stages" >&2; usage 2; }
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SELF=$HERE/test/card/kill-client.sh
+. "$HERE/toolchain/lib.sh"
+icb_load_pins
 DEF_B=$HERE/build
 DEF_MACUDA=$(cd "$HERE/.." && pwd)/macuda
 B=${ICUDA_BUILD:-$DEF_B}
@@ -169,7 +171,7 @@ REAL_TMP=$(env -u TMPDIR getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
-for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_TEST_CLIENT KC_FAKE_REPLAY KC_TEST_FW_DIR KC_TEST_MODEL KC_KERNLOG KC_KERNLOG_CMD; do
+for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_TEST_CLIENT KC_FAKE_REPLAY KC_TEST_FW_DIR KC_TEST_MODEL KC_TEST_MODEL_DEST ICUDA_TEST_MODEL_URL ICUDA_TEST_MODEL_SHA256 ICUDA_TEST_MODEL_SIZE KC_KERNLOG KC_KERNLOG_CMD; do
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
@@ -210,9 +212,19 @@ TOKENS_NOKILL=${KC_TOKENS:-128}
 BENCH_P=${KC_BENCH_P:-256}
 BENCH_N=${KC_BENCH_N:-128}
 BENCH_R=${KC_BENCH_R:-3}
-MODEL=${KC_TEST_MODEL:-${KC_MODEL:-}}
-if [ "$DRY" = 0 ] && [ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ]; then
-  die0 "no model at ${MODEL:-<unset>}; set KC_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M"
+MODEL_DEST=${KC_TEST_MODEL_DEST:-$HERE/models}
+MODEL_EXPLICIT=0
+if [ -n "${KC_TEST_MODEL:-}" ]; then MODEL=$KC_TEST_MODEL
+elif [ -n "${KC_MODEL:-}" ]; then MODEL=$KC_MODEL; MODEL_EXPLICIT=1
+else MODEL=$MODEL_DEST/$ICUDA_MODEL_NAME
+fi
+FETCH_MODEL_CMD=(bash "$HERE/toolchain/fetch-model.sh" --dest "$MODEL_DEST")
+if [ "$DRY" = 0 ] && [ "$RECBOOT" = 0 ]; then
+  if [ "$MODEL_EXPLICIT" = 1 ]; then
+    [ -f "$MODEL" ] || die0 "no model at $MODEL (explicit KC_MODEL is never downloaded); omit KC_MODEL to use the pinned default $HERE/models/$ICUDA_MODEL_NAME"
+  elif [ -z "${KC_TEST_MODEL:-}" ]; then
+    "${FETCH_MODEL_CMD[@]}" || die0 "pinned model fetch/verification failed; rerun: bash $HERE/toolchain/fetch-model.sh"
+  fi
 fi
 PROMPT="Write a very long, detailed history of the Thunderbolt bus, chapter by chapter."
 # --run-model: a prompt with one right answer, so a human can call the output coherent at a glance; llama-simple
@@ -382,7 +394,7 @@ kill-client --dry-run: the real run's plan; nothing below is run now.
 $([ "$CLIENT_MISSING" = 1 ] && { echo "  build command:    cd $(printf '%q' "$HERE") && $MISSING_HINT"; [ "$RECBOOT" = 1 ] || echo "  pipeline command: $PIPELINE_CMD"; })
   bmclear helper  $HELPER   (for the operator steps only; the run never starts it)
   firmware        $FWDIR (verify: bash $HERE/toolchain/fetch-firmware.sh --dest $(printf '%q' "$FWDIR") --verify)
-$([ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ] && echo "  REFUSED: set KC_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M")
+$([ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ] && { if [ "$MODEL_EXPLICIT" = 1 ]; then echo "  REFUSED: explicit KC_MODEL is missing: $MODEL (omit it to use the pinned default)"; elif [ -z "${KC_TEST_MODEL:-}" ]; then echo "  missing: the real run downloads it with: bash $HERE/toolchain/fetch-model.sh"; fi; })
   binaries built  $(ls -d "$MACUDA"/cuda-shim/build/bin* 2>/dev/null | tr '\n' ' ')
 $([ -n "$TEST_KNOBS" ] && echo "  TEST OVERRIDES:$TEST_KNOBS")
 
@@ -483,7 +495,7 @@ $([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timest
   7 PASS: verified clear within a 5000 ms kill-to-supervisor-exit upper bound, no DART fault lines before or after the mark,
     read, preflight, server pid; INCONCLUSIVE: the kill did not reach icudad, or bus master was off at the clear
 EOF
-  [ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || exit 1
+  [ "$RECBOOT" = 1 ] || [ "$MODEL_EXPLICIT" = 0 ] || [ -f "$MODEL" ] || exit 1
   exit 0
 fi
 
@@ -496,7 +508,7 @@ if [ "$KICUDAD" = 1 ]; then
   [ "${ICUDA_BMCLEAR_REAL_OK:-}" = 1 ] || die0 "refusing: stage 3 needs ICUDA_BMCLEAR_REAL_OK=1, the human's opt-in for the supervisor's one-shot clear on the real server; not set"
   for x in icuda-supervise icuda-bmclear; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first)"; done
 fi
-[ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at ${MODEL:-<unset>}; set KC_MODEL to an existing model; tested: Qwen2.5-0.5B-Instruct q8_0 and Qwen2.5-7B-Instruct Q4_K_M"
+[ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at $MODEL; rerun: bash $HERE/toolchain/fetch-model.sh"
 [ -x "$CLIENT_BIN" ] || die0 "no client binary at $CLIENT_BIN"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
 if [ "$ICLIENT" = 1 ]; then

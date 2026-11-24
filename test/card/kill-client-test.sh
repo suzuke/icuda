@@ -12,6 +12,8 @@ B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SCRIPT="$HERE/test/card/kill-client.sh"
 D=$(mktemp -d /tmp/icuda-cardtest.XXXXXX)
+AUTODEST=$HERE/models/.kill-client-test.$$
+Q4_CASE=${3:-all}
 checks=0 fails=0
 check() { checks=$((checks + 1)); if eval "$1"; then :; else fails=$((fails + 1)); echo "FAIL: $2"; fi; }
 PIDS=()
@@ -22,6 +24,7 @@ cleanup() {
   # stage 3's pair, if a case left it (patterns anchored to this run's directory: nothing else can match)
   pkill -KILL -f "icuda-supervise --bmclear .* --sock $D/" 2>/dev/null
   pkill -KILL -f "icudad --card --confirm-start --listen /tmp/icuda-card\..* --upstream $D/" 2>/dev/null
+  rm -rf -- "$AUTODEST"
   # the private icudad socket directories this run's scripts named (a stopped run leaves its own in place)
   sleep 0.2
   cat "$D"/*.out "$D"/*/logs/*/run.log 2>/dev/null | sed -n 's|.*icudad socket \(/tmp/icuda-card\.[A-Za-z0-9]\{6\}\)/icudad.sock.*|\1|p' | sort -u |
@@ -65,10 +68,11 @@ start_mock() {
 # run_script NAME [ENV=VAL ...] -- ARGS...: the script with the case's fake TMPDIR and the test-only stubs
 run_script() {
   local name=$1; shift
-  local envs=()
+  local envs=() modelenv=(KC_TEST_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf") e
   while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
+  for e in ${envs[@]+"${envs[@]}"}; do case "$e" in KC_TEST_MODEL_DEST=*) modelenv=();; esac; done
   [ -f "$D/$name/preflight.sh" ] || make_preflight "$name" ok
-  env TMPDIR="$D/$name/" ICUDA_BUILD="$B" KC_TEST_FW_DIR="$D/fw" KC_TEST_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" KC_LOGROOT="$D/$name/logs" KC_PREFLIGHT="$D/$name/preflight.sh" \
+  env TMPDIR="$D/$name/" ICUDA_BUILD="$B" KC_TEST_FW_DIR="$D/fw" ${modelenv[@]+"${modelenv[@]}"} KC_LOGROOT="$D/$name/logs" KC_PREFLIGHT="$D/$name/preflight.sh" \
     KC_SERVER_PGREP="mock_tg --listen $D/$name/tinygpu.sock" KC_GPU_PGREP="kc-fake-gpu-$name-$$" KC_FAKE_CLIENT="$B/card_fakeclient" \
     KC_KERNLOG=0 KC_TRIGGER_BYTES=300 KC_KILL_MIN_MS=200 KC_KILL_MAX_MS=500 \
     ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ${envs[@]+"${envs[@]}"} \
@@ -202,10 +206,10 @@ for knob in MB_TEST_MODEL MB_TEST_GIT_REPO; do
   [ "$rc" = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) $knob=" || knobs_ok=0
 done
 check '[ "$knobs_ok" = 1 ] && [ ! -e "$D/realknob" ]' "each test-only fixture knob is refused on the real socket before anything"
-env -u ICUDA_BUILD -u KC_MODEL -u KC_TEST_MODEL TMPDIR="$REALTMP" MACUDA=/nonexistent KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run --run-model >"$D/realmac.out" 2>&1; rc=$?
-check '[ $rc = 1 ] && has "$D/realmac.out" "REFUSED: set KC_MODEL" && has "$D/realmac.out" "$HERE/tools/preflight.sh" && has "$D/realmac.out" "icuda-bmclear --sock" && [ ! -e "$D/realknob" ]' "an alternate MACUDA on a real-socket dry run prints the plan and refuses the missing model"
-env -u MB_MODEL -u MB_TEST_MODEL TMPDIR="$REALTMP" MACUDA=/nonexistent bash "$HERE/test/card/macuda-bench.sh" --dry-run >"$D/realmb.out" 2>&1; rc=$?
-check '[ $rc = 1 ] && has "$D/realmb.out" "REFUSED: set MB_MODEL" && has "$D/realmb.out" "$HERE/tools/preflight.sh"' "the baseline dry run also prints the in-tree preflight and refuses a missing model"
+env -u ICUDA_BUILD -u KC_TEST_MODEL TMPDIR="$REALTMP" MACUDA=/nonexistent KC_MODEL="$D/absent-real-model" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run --run-model >"$D/realmac.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/realmac.out" "REFUSED: explicit KC_MODEL is missing" && has "$D/realmac.out" "$HERE/tools/preflight.sh" && has "$D/realmac.out" "icuda-bmclear --sock" && [ ! -e "$D/realknob" ]' "an alternate MACUDA on a real-socket dry run prints the plan and refuses an explicit missing model"
+env -u MB_TEST_MODEL TMPDIR="$REALTMP" MACUDA=/nonexistent MB_MODEL="$D/absent-real-model" bash "$HERE/test/card/macuda-bench.sh" --dry-run >"$D/realmb.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/realmb.out" "run bash .*toolchain/fetch-model.sh" && has "$D/realmb.out" "$HERE/tools/preflight.sh"' "the baseline dry run also prints the in-tree preflight and model-fetch instruction"
 env -u MACUDA TMPDIR="$REALTMP" ICUDA_BUILD="$D" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realbld.out" 2>&1; rc=$?
 check '[ $rc = 1 ] && has "$D/realbld.out" "refusing: test-only override(s) ICUDA_BUILD=$D"' "ICUDA_BUILD elsewhere with the real socket: refused (rc $rc)"
 
@@ -262,6 +266,24 @@ check '[ $rc = 0 ] && has "$D/dry-real.out" "first-model/sm_86/bin/llama-simple.
 pipeline_cmd=$(sed -n 's/^  pipeline command: //p' "$D/dry-real.out" | head -1)
 ( cd "$HERE" && eval "$pipeline_cmd --dry-run cubins" ) >"$D/hint-run.out" 2>&1; hint_rc=$?
 check '[ -n "$pipeline_cmd" ] && [ "$hint_rc" = 0 ] && has "$D/dry-real.out" "toolchain/fetch-cuda-headers.sh; bash .*toolchain/fetch-llama.sh"' "the printed absolute pipeline command works from the repo root with --dry-run (rc $hint_rc)"
+
+mkdir -p "$AUTODEST/missing-default"
+env TMPDIR="$D/dry/" ICUDA_BUILD="$B" KC_TEST_MODEL_DEST="$AUTODEST/missing-default" bash "$SCRIPT" --dry-run >"$D/missing-default.out" 2>&1; rc=$?
+check '[ $rc = 0 ] && has "$D/missing-default.out" "missing: the real run downloads it with: bash .*toolchain/fetch-model.sh"' \
+  "a missing pinned default is downloadable and does not fail dry-run (rc $rc)"
+env TMPDIR="$D/dry/" ICUDA_BUILD="$B" KC_MODEL="$D/does-not-exist.gguf" bash "$SCRIPT" --dry-run >"$D/missing-explicit.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/missing-explicit.out" "REFUSED: explicit KC_MODEL is missing"' "a missing explicit KC_MODEL remains refused (rc $rc)"
+
+printf 'offline model fixture\n' > "$D/model-source"
+MSHA=$(shasum -a 256 "$D/model-source" | cut -d' ' -f1); MSIZE=$(wc -c < "$D/model-source" | tr -d ' ')
+mkdir -p "$AUTODEST/auto-model"
+start_mock autodl
+run_script autodl KC_TEST_MODEL_DEST="$AUTODEST/auto-model" ICUDA_TEST_MODEL_URL="file://$D/model-source" ICUDA_TEST_MODEL_SHA256="$MSHA" ICUDA_TEST_MODEL_SIZE="$MSIZE" KC_FAKE_MODE=finish -- --owner-present --no-kill; rc=$?
+check '[ $rc = 0 ] && has "$D/autodl.out" "VERDICT: PASS" && cmp "$D/model-source" "$AUTODEST/auto-model/qwen2.5-0.5b-instruct-q8_0.gguf"' \
+  "a real mock run auto-fetches the pinned default from the offline test URL (rc $rc)"
+mkdir -p "$AUTODEST/bad-model"; printf bad > "$AUTODEST/bad-model/qwen2.5-0.5b-instruct-q8_0.gguf"
+env TMPDIR="$D/dry/" ICUDA_BUILD="$B" KC_TEST_MODEL_DEST="$AUTODEST/bad-model" ICUDA_TEST_MODEL_URL="file://$D/model-source" ICUDA_TEST_MODEL_SHA256="$MSHA" ICUDA_TEST_MODEL_SIZE="$MSIZE" bash "$SCRIPT" --owner-present --foreground >"$D/bad-model.out" 2>&1; rc=$?
+check '[ $rc = 1 ] && has "$D/bad-model.out" "exists but does not match.*move it away"' "a bad pinned default fails closed before the card path (rc $rc)"
 
 mkdir -p "$D/no-getconf"
 printf '#!/bin/sh\nexit 1\n' > "$D/no-getconf/getconf"; chmod +x "$D/no-getconf/getconf"
@@ -505,14 +527,17 @@ env TMPDIR="$D/rmd/" KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT
 check 'has "$D/rmd.out" "client          $HERE/build/first-model/sm_86/bin/llama-simple" && has "$D/rmd.out" "$HERE/build/first-model/sm_86/bin/llama-simple -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -n 32 The.*capital"' \
   "--dry-run --run-model: iCuda's binary, the model, 32 tokens, the CPU reference"
 
-# No model must refuse in the plan and before attempting even the client selector.
-for model in unset missing; do
-  model_path=; [ "$model" = missing ] && model_path="$D/absent-model"
-  env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$model_path" bash "$SCRIPT" --dry-run --run-model > "$D/model-$model.out" 2>&1; rc=$?
-  check '[ "$rc" = 1 ] && has "$D/model-$model.out" "REFUSED: set KC_MODEL" && has "$D/model-$model.out" "Qwen2.5-7B-Instruct Q4_K_M" && has "$D/model-$model.out" "$HERE/tools/preflight.sh" && has "$D/model-$model.out" "ICUDA_BMCLEAR_REAL_OK=1 .*icuda-bmclear --sock"' "run-model dry-run refuses $model model and shows preflight and clear"
-  env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$model_path" bash "$SCRIPT" --owner-present --no-kill > "$D/model-$model-live.out" 2>&1; rc=$?
-  check '[ "$rc" = 1 ] && has "$D/model-$model-live.out" "set KC_MODEL" && ! has "$D/model-$model-live.out" "pick-bin"' "model $model refused before client selection"
-done
+# An unset model uses the pinned default; dry-run plans its download and a failed offline fetch stops before selection.
+mkdir -p "$AUTODEST/rmd-unset"
+env -u KC_TEST_MODEL -u KC_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_TEST_MODEL_DEST="$AUTODEST/rmd-unset" bash "$SCRIPT" --dry-run --run-model > "$D/model-unset.out" 2>&1; rc=$?
+check '[ "$rc" = 0 ] && has "$D/model-unset.out" "missing: the real run downloads it with: bash .*fetch-model.sh" && has "$D/model-unset.out" "$HERE/tools/preflight.sh"' "run-model dry-run plans the unset pinned model download"
+env -u KC_TEST_MODEL -u KC_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_TEST_MODEL_DEST="$AUTODEST/rmd-unset" ICUDA_TEST_MODEL_URL="file://$D/no-such-model" ICUDA_TEST_MODEL_SHA256=0000000000000000000000000000000000000000000000000000000000000000 ICUDA_TEST_MODEL_SIZE=1 bash "$SCRIPT" --owner-present --no-kill > "$D/model-unset-live.out" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && has "$D/model-unset-live.out" "pinned model fetch/verification failed" && ! has "$D/model-unset-live.out" "pick-bin"' "failed offline pinned fetch stops before client selection"
+# An explicit missing KC_MODEL is never downloaded.
+env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$D/absent-model" bash "$SCRIPT" --dry-run --run-model > "$D/model-missing.out" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && has "$D/model-missing.out" "REFUSED: explicit KC_MODEL is missing" && has "$D/model-missing.out" "$HERE/tools/preflight.sh"' "run-model dry-run refuses an explicit missing model"
+env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$D/absent-model" bash "$SCRIPT" --owner-present --no-kill > "$D/model-missing-live.out" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && has "$D/model-missing-live.out" "explicit KC_MODEL is never downloaded" && ! has "$D/model-missing-live.out" "pick-bin"' "explicit missing model is refused before client selection"
 
 echo "22: --run-bench: a stand-in for llama-bench; PASS only for this build, on the card, with a pp and a tg row"
 # fake-bench MODE: what iCuda's llama-bench prints around card_fakeclient (which opens the session, turns bus mastering
@@ -652,11 +677,8 @@ run_mb mbd FB_MODE=mc -- --owner-present; rc=$?
 MD=$(mbdir mbd)
 ( eval "$(sed -n 's/^  watch: *//p' "$D/mbd.out")" ) > "$D/mbd.watch" 2>&1
 check '[ $rc = 0 ] && has "$D/mbd.out" "running DETACHED, pid" && has "$D/mbd.watch" "VERDICT: PASS (macuda baseline" && has "$MD/DONE" "exit=0" && has "$MD/run.log" "VERDICT: PASS"' "detached launch: returns at once, the watch command prints DONE's PASS (rc $rc)"
-for model in unset missing; do
-  model_path=; [ "$model" = missing ] && model_path="$D/absent-model"
-  env -u MB_TEST_MODEL TMPDIR="$D/mbdry/" MACUDA=/nonexistent MB_MODEL="$model_path" bash "$MBS" --dry-run > "$D/mb-model-$model.out" 2>&1; rc=$?
-  check '[ "$rc" = 1 ] && has "$D/mb-model-$model.out" "REFUSED: set MB_MODEL" && has "$D/mb-model-$model.out" "Qwen2.5-7B-Instruct Q4_K_M"' "bench dry-run refuses $model model"
-done
+env -u MB_TEST_MODEL TMPDIR="$D/mbdry/" MACUDA=/nonexistent MB_MODEL="$D/absent-model" bash "$MBS" --dry-run > "$D/mb-model-missing.out" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && has "$D/mb-model-missing.out" "run bash .*toolchain/fetch-model.sh"' "bench dry-run explains how to fetch an explicit missing model"
 env TMPDIR="$D/mbdry/" MB_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$MBS" --dry-run > "$D/mbdry.out" 2>&1; rc=$?
 check '[ $rc = 0 ] && has "$D/mbdry.out" "pick-bin.sh.*/llama-bench-null -m .*qwen2.5-0.5b-instruct-q8_0.gguf -ngl 99 -p 256 -n 128 -r 3" && ! has "$D/mbdry.out" "tools/nv_quiesce.sh" && [ ! -e "$D/mbdry" ]' "macuda-bench --dry-run: the plan, macuda's binary and parameters, nothing created"
 env TMPDIR="$D/mbdry/" MB_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$MBS" --dry-run --quiesce > "$D/mbdryq.out" 2>&1
@@ -734,7 +756,7 @@ check '[ $rc = 2 ] && has "$D/rbx.out" "separate runs; pick one" && [ "$(conns r
 env TMPDIR="$D/rbd/" bash "$SCRIPT" --dry-run --record-boot > "$D/rbd.out" 2>&1
 check 'has "$D/rbd.out" "client          $HERE/build/bootrec" && grep -q "ICUDA_RECORD=.*/card-fault-[0-9-]*-record/boot" "$D/rbd.out" && has "$D/rbd.out" "bootrec --check" && has "$D/rbd.out" "drv/test_dev"' \
   "--dry-run --record-boot: bootrec, ICUDA_RECORD in the run directory, the check and the replay"
-mkdir -p "$D/rbd-missing/icuda/test/card"; cp "$SCRIPT" "$D/rbd-missing/icuda/test/card/kill-client.sh"
+mkdir -p "$D/rbd-missing/icuda/test/card" "$D/rbd-missing/icuda/toolchain"; cp "$SCRIPT" "$D/rbd-missing/icuda/test/card/kill-client.sh"; cp "$HERE/toolchain/lib.sh" "$HERE/toolchain/pins.env" "$D/rbd-missing/icuda/toolchain/"
 TMPDIR="$D/rbd/" bash "$D/rbd-missing/icuda/test/card/kill-client.sh" --dry-run --record-boot > "$D/rbd-missing.out" 2>&1; rc=$?
 check '[ "$rc" = 0 ] && has "$D/rbd-missing.out" "bootrec.*MISSING" && has "$D/rbd-missing.out" "make -j2 build/bootrec build/drv/test_dev" && ! has "$D/rbd-missing.out" "pipeline command"' \
   "missing --record-boot artifacts get the bootrec-specific build hint and a full plan"
@@ -820,7 +842,6 @@ check '[ $rc = 1 ] && has "$D/s3-real-knob.out" "refusing: test-only override(s)
 fi
 
 # Each case changes just one post-kill observation. The script still runs against a private mock server.
-Q4_CASE=${3:-all}
 if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = stream ]; then
   cat > "$D/q4-stream" <<'FAKE'
 #!/bin/bash

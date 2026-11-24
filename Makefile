@@ -330,6 +330,7 @@ test-toolchain:
 	bash toolchain/test/pins-test.sh
 	bash toolchain/test/fetch-firmware-test.sh
 	bash toolchain/test/fetch-llama-test.sh
+	bash toolchain/test/fetch-model-test.sh
 
 # Run recursively so make propagates the caller's jobserver and flags.
 gate:

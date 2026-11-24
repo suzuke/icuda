@@ -1,0 +1,32 @@
+#!/bin/bash
+set -u
+R=$(cd "${1:-$(dirname "$0")/../..}" && pwd)
+T=$(mktemp -d /private/tmp/fetch-model-test.XXXXXX) || exit 2
+trap 'rm -rf -- "$T"' EXIT
+n=0 f=0
+check() { n=$((n+1)); if eval "$1"; then :; else f=$((f+1)); echo "FAIL: $2"; fi; }
+mkdir -p "$T/repo/toolchain/test" "$T/repo/models" "$T/src"
+cp "$R/toolchain/fetch-model.sh" "$R/toolchain/lib.sh" "$R/toolchain/pins.env" "$T/repo/toolchain/"
+printf 'fixture model bytes\n' > "$T/src/model"
+sha=$(shasum -a 256 "$T/src/model" | cut -d' ' -f1); size=$(wc -c < "$T/src/model" | tr -d ' ')
+E="ICUDA_TEST_MODEL_SHA256=$sha ICUDA_TEST_MODEL_SIZE=$size"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" >"$T/o" 2>&1; rc=$?
+check '[ $rc = 0 ] && cmp "$T/src/model" "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"' "--from copies and verifies"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --verify >>"$T/o" 2>&1; rc=$?
+check '[ $rc = 0 ]' "--verify accepts a good file"
+printf bad > "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" >"$T/bad" 2>&1; rc=$?
+check '[ $rc != 0 ] && [ "$(cat "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf")" = bad ] && grep -q "move it away" "$T/bad"' "bad existing file is refused and not overwritten"
+rm "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"
+env $E ICUDA_TEST_MODEL_URL="file://$T/src/model" bash "$T/repo/toolchain/fetch-model.sh" >"$T/url" 2>&1; rc=$?
+check '[ $rc = 0 ] && cmp "$T/src/model" "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"' "file:// test download succeeds"
+rm "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"
+env $E ICUDA_TEST_MODEL_URL="file://$T/src/missing" bash "$T/repo/toolchain/fetch-model.sh" >"$T/fail" 2>&1; rc=$?
+check '[ $rc != 0 ] && [ ! -e "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf" ] && ! find "$T/repo/models" -name "*.part.*" | grep -q .' "failed download leaves no final or part file"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --verify >"$T/missing" 2>&1; rc=$?
+check '[ $rc != 0 ] && grep -q "model missing" "$T/missing"' "--verify refuses a missing file"
+escape="$T/repo/models/../escape"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --dest "$escape" --verify >"$T/escape" 2>&1; rc=$?
+check '[ $rc != 0 ] && [ ! -e "$escape" ] && grep -q "inside .*models" "$T/escape"' "--dest cannot escape models"
+printf 'fetch-model-test: %d checks run, %d failed\n' "$n" "$f"
+[ "$f" = 0 ]
