@@ -78,6 +78,8 @@ books:
 #define TRACE_SHA "f031b84cb4fa180cbec1315a9203cd5f46efacd5fc1ae22281d9defda7543caf"
 
 
+// port: macuda's tinynv_replay_fingerprint (pci_replay.c:571-588) was not ported with the replay backend (it needs
+// sha256.c, module C; include/icuda_replay.h), so the test carries it
 static int replay_fingerprint(const char *prefix, char out[65]) {
   tinynv_sha256_t c;
   tinynv_sha256_init(&c);

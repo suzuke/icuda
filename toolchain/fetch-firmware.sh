@@ -4,10 +4,6 @@
 # Written for iCuda (macuda's cuda-shim/libtinynv/tools/fetch_firmware.sh @ 4dfe821 does the same job; nothing of it is
 # copied).
 # The images are NVIDIA's and never enter the repository.
-# Written for iCuda (macuda's cuda-shim/libtinynv/tools/fetch_firmware.sh @ 4dfe821 does the same job; nothing of it is
-# copied).
-# Written for iCuda (macuda's cuda-shim/libtinynv/tools/fetch_firmware.sh @ 4dfe821 does the same job; nothing of it is
-# copied).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 die() { echo "fetch-firmware: $*" >&2; exit 2; }

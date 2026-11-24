@@ -66,6 +66,8 @@ if [ -n "$dart_all" ]; then
   present=1; cur=$dart_all
 
 
+  # Found in the macuda tree 2026-09-17 (A had already fixed it in the EGPU tree; this is that fix, keeping this tree's
+  # portable SNAP resolution).
   [ $snapshot = 1 ] && [ "$(tail -n 1 "$SNAP")" = "$cur" ] && matches=1
 fi
 case $(dart_verdict $present $snapshot $matches) in

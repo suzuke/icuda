@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/tensor_unlock.c; behavioural port of
 // physicsdolphin/nv-uefi-unlocker (GPL-2.0-only), adapted for icuda's transport.
-// Ported from macuda 4dfe821 cuda-shim/libtinynv/src/tensor_unlock.c; behavioural port of
-// physicsdolphin/nv-uefi-unlocker (GPL-2.0-only), adapted for icuda's transport.
 #include "tensor_unlock.h"
 #include "tensor_unlock_state.h"
 #include "tinynv_internal.h"
@@ -24,6 +22,7 @@ static void tu_usleep(int us) {
 #define FLD(reg, f) ((uint32_t)(((1ull << (reg##_##f##_HI - reg##_##f##_LO + 1)) - 1) << reg##_##f##_LO))
 
 
+// ---- FEAT / speed-select registers (undocumented, from nv-uefi-unlocker) ----
 #define FEAT_OVR_PLM    0x00823804u
 #define FEAT_READOUT_1  0x00823818u
 #define FEAT_SS0        0x0082381cu

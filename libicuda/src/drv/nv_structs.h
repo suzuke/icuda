@@ -487,6 +487,7 @@ TINYNV_AT(tinynv_memory_virtual_alloc_t, limit, 8);
 TINYNV_AT(tinynv_memory_virtual_alloc_t, hVASpace, 16);
 
 
+// The four PCF encodings this driver writes into a leaf page-table entry, from NVIDIA's dev_mmu.h
 #define TINYNV_PCF_RW_CACHED   0x0u
 #define TINYNV_PCF_RW_UNCACHED 0x1u
 

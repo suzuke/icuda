@@ -1,4 +1,5 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_global.c (phase 1b skeleton; libicuda/docs/port-status.md).
+// Fixture: libcublasLt.so.12 from nvidia-cublas-cu12 12.8.4.1 (the bench's x86 copy)
 
 
 #include "cubin.h"

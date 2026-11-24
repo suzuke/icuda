@@ -1,9 +1,5 @@
 // Reviewed against macuda's tinynv-bmclear (cuda-shim/libtinynv/tools/tinynv_bmclear.c @ 4dfe821) and kept to its
 // clear()
-// Reviewed against macuda's tinynv-bmclear (cuda-shim/libtinynv/tools/tinynv_bmclear.c @ 4dfe821) and kept to its
-// clear()
-// Reviewed against macuda's tinynv-bmclear (cuda-shim/libtinynv/tools/tinynv_bmclear.c @ 4dfe821) and kept to its
-// clear()
 #include "../common/tg_conn.h"
 #include <errno.h>
 #include <signal.h>
