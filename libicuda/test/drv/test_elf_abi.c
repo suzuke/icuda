@@ -1,4 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_elf_abi.c (phase 1b skeleton; libicuda/docs/port-status.md).
+// One PTX (fixtures/abi-kfat.ptx, from abi-kfat.cu) compiled by two ptxas: 12.8 (the cu128 site's Triton bundle, V12.8.93)
+// and 13.0 (V13.0.88).
 
 
 #include "cubin.h"

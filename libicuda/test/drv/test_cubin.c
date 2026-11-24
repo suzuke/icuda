@@ -1,4 +1,5 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_cubin.c (phase 1b skeleton; libicuda/docs/port-status.md).
+// Reads a real cubin (the sm_120 vecadd from cuda-shim/spike)
 
 
 #include "cubin.h"

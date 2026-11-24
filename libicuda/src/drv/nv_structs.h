@@ -231,6 +231,7 @@ TINYNV_AT(tinynv_unloading_guest_driver_t, newLevel, 4);
 #define TINYNV_CLASS_VASPACE 0x90f1
 
 
+// Transcribed from class/cl00de.h in the pinned tree.
 #define TINYNV_CLASS_USER_SHARED_DATA 0x00de
 
 

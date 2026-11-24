@@ -20,6 +20,7 @@
 #define TINYNV_QMD_CBUF0_MIN_DWORDS 224
 
 
+// From the oracle, and confirmed against descriptors captured off a 3060.
 #define TINYNV_QMD_V3_CBUF0_MIN_DWORDS 12
 
 

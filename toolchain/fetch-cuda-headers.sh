@@ -2,6 +2,7 @@
 
 
 # Origin: macuda cuda-shim/build/fetch-cuda-headers.sh @ 4dfe821.
+# They are NVIDIA's (CUDA Toolkit EULA) and never enter the repository.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

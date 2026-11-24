@@ -10,6 +10,7 @@
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
 
 
+// What a real decode launch carries, taken from the 27B's own kernels rather than invented
 #define PARAM_BYTES 160
 #define CBUF0_BYTES 896
 #define REPS 200000
