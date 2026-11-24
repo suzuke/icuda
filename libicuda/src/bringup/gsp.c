@@ -40,6 +40,7 @@ static uint64_t id8_of(const char *s) {
 }
 
 
+// this path is written from the oracle and has not been exercised by the replay
 static int seq_rd(void *ctx, uint32_t off, uint32_t *v) {
   tinynv_gpu_t *g = ctx;
   *v = tinynv_rd32(&g->dev, off);

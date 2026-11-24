@@ -29,6 +29,7 @@ static int rom_get(const uint8_t *rom, size_t rom_len, size_t off, void *dst, si
 }
 
 
+// Reproduced from the oracle including its arithmetic
 static int find_expansion_rom(const uint8_t *rom, size_t rom_len, size_t *out) {
   size_t off = 0, block_size = 0;
   int saw_base = 0;

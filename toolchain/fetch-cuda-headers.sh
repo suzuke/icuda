@@ -2,7 +2,8 @@
 
 
 # Origin: macuda cuda-shim/build/fetch-cuda-headers.sh @ 4dfe821.
-# They are NVIDIA's (CUDA Toolkit EULA) and never enter the repository.
+# toolchain/fetch-cuda-headers.sh - copy the CUDA Toolkit headers the host compile needs out of the pinned CUDA image into
+# <out>/cuda-13 (include/, version.txt). They are NVIDIA's (CUDA Toolkit EULA) and never enter the repository.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
