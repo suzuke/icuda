@@ -9,6 +9,7 @@ mkdir -p "$t/repo/build/cuda" "$t/other" "$t/llama"
 mkdir -p "$t/repo/shim" "$t/repo/libicuda/test/drv" "$t/repo/test/card" "$t/bin"
 cp "$root/Makefile" "$t/repo/Makefile"
 cp "$root/shim/shim.mk" "$t/repo/shim/shim.mk"
+cp -R "$root/libicuda/test/drv/fixtures" "$t/repo/libicuda/test/drv/fixtures"
 cp "$root/libicuda/test/drv/run.sh" "$t/repo/libicuda/test/drv/run.sh"
 cp "$root/test/card/kill-client-test.sh" "$t/repo/test/card/kill-client-test.sh"
 cp -R "$root/toolchain" "$t/repo/toolchain"
@@ -18,7 +19,7 @@ n=0 f=0
 check() {
   local name=$1 key=$2; shift 2
   local out rc
-  out=$(env -u SHIM_CUBIN_DIR -u DRIVER_FIXTURE_DIR ICUDA_OUT="$t/other" "$@" 2>&1); rc=$?
+  out=$(env -u SHIM_CUBIN_DIR -u DRIVER_FIXTURE_DIR -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES ICUDA_OUT="$t/other" "$@" 2>&1); rc=$?
   n=$((n+1))
   if [ "$rc" -eq 0 ] && [[ $out == *"$key"* ]]; then echo "PASS $name";
   else echo "FAIL $name rc=$rc: $out"; f=$((f+1)); fi
@@ -47,6 +48,31 @@ check cubins_install_default "$t/repo/build/cuda/shim-cubins/shim/kernels/" env 
 check cubins_install_override "$t/custom/shim/kernels/" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker SHIM_CUBIN_DIR="$t/custom" bash "$t/repo/toolchain/build-cubins.sh" --install --dry-run
 check fixtures_install_default "$t/repo/build/cuda/driver-fixtures" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker bash "$t/repo/toolchain/build-driver-fixtures.sh" --dry-run
 check fixtures_install_override "$t/custom-fixtures" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker DRIVER_FIXTURE_DIR="$t/custom-fixtures" bash "$t/repo/toolchain/build-driver-fixtures.sh" --dry-run
+# Fake Docker publishes known verified fixtures to the container output mount.
+cat > "$t/bin/docker" <<'STUB'
+#!/bin/bash
+if [ "$1" = image ]; then sed -n 's/^ICUDA_CUDA_IMAGE_ID=//p' "$TEST_PINS"; exit; fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -v ]; then
+    case "$2" in *:/o) out=${2%:/o};; esac
+    shift
+  fi
+  shift
+done
+cp -R "$TEST_FIXTURES"/. "$out"/
+printf 'fake nvcc\n' > "$out/nvcc-version.txt"
+STUB
+chmod +x "$t/bin/docker"
+out=$(env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker TEST_PINS="$t/repo/toolchain/pins.env" TEST_FIXTURES="$t/repo/build/cuda/driver-fixtures" ICUDA_OUT="$t/other" DRIVER_FIXTURE_DIR="$t/published" bash "$t/repo/toolchain/build-driver-fixtures.sh" 2>&1); rc=$?
+n=$((n+1))
+if [ "$rc" -eq 0 ] && [ -f "$t/published/nvcc-version.txt" ] && DRIVER_FIXTURE_DIR="$t/published" bash "$t/repo/toolchain/verify-driver-fixtures.sh" required >/dev/null 2>&1; then echo 'PASS fixtures_publish_override'
+else echo "FAIL fixtures_publish_override rc=$rc: $out"; f=$((f+1)); fi
+for args in '--candidate --candidate' '--dry-run --dry-run' "''"; do
+  eval "set -- $args"
+  out=$(env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker bash "$t/repo/toolchain/build-driver-fixtures.sh" "$@" 2>&1); rc=$?
+  n=$((n+1))
+  if [ "$rc" -ne 0 ] && [[ $out == *usage:* ]]; then echo "PASS fixtures_reject_$args"; else echo "FAIL fixtures_reject_$args rc=$rc"; f=$((f+1)); fi
+done
 # The driver stub prints its arguments, exposing the path passed to a real test invocation.
 printf '#!/bin/bash\nprintf "%%s\\n" "$*"\n' > "$t/fake/stub"
 check driver_default 'build/cuda/driver-fixtures/spike/vecadd.sm120.cubin' bash -c 'cd "$1" && NV_FIXTURES="$2" bash libicuda/test/drv/run.sh "$3"' _ "$t/repo" "$t/empty" "$t/fake"

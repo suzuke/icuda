@@ -23,7 +23,7 @@ echo "$step" >> "$GATE_TEST_CALLS"
 printf '%s\n' "${ICUDA_FW_DIR:-}" >> "$GATE_TEST_FW_SEEN"
 if [ "$step" = test ]; then
   case ${GATE_TEST_TOOLCHAIN:-} in
-    gnu3) echo 'make[2]: *** [test-toolchain] Error 1'; exit 2 ;;
+    gnu3) echo 'output-roots-test: 7 checks run, 1 failed'; echo 'make[2]: *** [test-toolchain] Error 1'; exit 2 ;;
     gnu4) echo 'gmake[2]: *** [Makefile:7: test-toolchain] Error 1'; exit 2 ;;
   esac
 fi
@@ -56,6 +56,7 @@ check trace_required fail 'gate: FAILED at trace' ICUDA_FW_DIR="$t/fw" GATE_REQU
 check trace_required_nonzero fail 'gate: FAILED at trace' ICUDA_FW_DIR="$t/fw" GATE_REQUIRE_TRACE=yes
 check trace_required_zero pass 'gate: PASS (reduced:' ICUDA_FW_DIR="$t/fw" GATE_REQUIRE_TRACE=0
 check toolchain_gnu3 fail 'gate: FAILED at test-toolchain' ICUDA_FW_DIR="$t/fw" GATE_TEST_TOOLCHAIN=gnu3
+check toolchain_failed_counts fail 'gate: test-toolchain: failed (included in test); output-roots-test: 7 checks run, 1 failed' ICUDA_FW_DIR="$t/fw" GATE_TEST_TOOLCHAIN=gnu3
 check toolchain_gnu4 fail 'gate: FAILED at test-toolchain' ICUDA_FW_DIR="$t/fw" GATE_TEST_TOOLCHAIN=gnu4
 check failing_step fail 'gate: FAILED at test-card-mock' ICUDA_FW_DIR="$t/fw" GATE_TEST_FAIL=test-card-mock
 n=$((n + 1))

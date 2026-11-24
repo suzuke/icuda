@@ -7,10 +7,11 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
 name=driver-fixtures
+seen_candidate=0 seen_dry=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --candidate) name=driver-fixtures-candidate;;
-    --dry-run) ICB_DRY=1;;
+    --candidate) [ "$seen_candidate" = 0 ] || icb_die "usage: duplicate --candidate"; seen_candidate=1; name=driver-fixtures-candidate;;
+    --dry-run) [ "$seen_dry" = 0 ] || icb_die "usage: duplicate --dry-run"; seen_dry=1; ICB_DRY=1;;
     *) icb_die "usage: bash toolchain/build-driver-fixtures.sh [--candidate] [--dry-run]";;
   esac
   shift
