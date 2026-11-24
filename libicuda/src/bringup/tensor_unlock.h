@@ -1,6 +1,7 @@
 #ifndef TINYNV_TENSOR_UNLOCK_H
 #define TINYNV_TENSOR_UNLOCK_H
 // SPDX-License-Identifier: GPL-2.0-only
+// From physicsdolphin/nv-uefi-unlocker
 #include "gpu.h"
 
 
