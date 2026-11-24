@@ -11,7 +11,7 @@ int d0_stop(d0_core *c, uint64_t generation, const d0_stop_ops *o) {
   if (generation != c->generation || (c->state != D0_OPEN && c->state != D0_STOPPING)) return -1;
   c->state = D0_STOPPING;
   if (!o || !o->disable_and_verify || !o->complete_dma || o->disable_and_verify(o->ctx)) return -1;
-  /* A partially failed completion cannot safely be repeated without per-map accounting. */
+
   if (o->complete_dma(o->ctx)) { c->state = D0_FAILED; return -1; }
   c->state = c->terminating ? D0_DEAD : D0_READY;
   return 0;

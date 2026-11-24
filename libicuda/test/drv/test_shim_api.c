@@ -1,14 +1,6 @@
-// Written for iCuda (no macuda origin): the driver API the runtime shim asked for (shim/docs/README.md, "Driver API
-// wanted from libicuda"), held through the public tinynv.h on the null device and, for the card-side answers that need
-// no boot, on a test-made session attached with tinynv_test_attach (its every op refused, as TinyGPU's status 1).
-//   ptr_kind     tinynv_ptr_kind: DEVICE / HOST / BAD at every edge; tinynv_free refuses what is not an allocation
-//   null_stream  a NULL stream is the null device's host path, and refused by name on a card, with nothing written
-//   lost         tinynv_device_lost: NONE on the null device and on a healthy session, TRANSPORT on a latched one
-//   sm_fits      tinynv_sm_fits is the arch_compat rule; tinynv_module_kernel_count/_name list what get_kernel finds
-//   boot_gate    a boot on that session gets past the crash handler's install and fails at the card's first refused
-//                op instead (the install returns how many handlers it set; the boot took any count above 0 for an
-//                error, so no card could ever be opened: found by the first model's offline run against mock_tg)
-//   usage: test_shim_api <vecadd cubin> [case ...]      (no case: all five; boot_gate last, the boot touches g_dev)
+
+
+
 #include "tinynv.h"
 #include "tinynv_internal.h"
 #include "arch_compat.h"
@@ -23,7 +15,7 @@ static int fails, checks;
 static tinynv_device_t dev;
 static const char *cubin_path;
 
-// a session whose every op is refused: nothing below may reach it (a NULL stream is refused before the boot)
+
 static int nops;
 static int m_cfg_rd(icd_dev_t *d, uint32_t o, uint32_t s, uint32_t *v) { (void)d; (void)o; (void)s; *v = 0; nops++; return ICD_REFUSED; }
 static int m_cfg_wr(icd_dev_t *d, uint32_t o, uint32_t s, uint32_t v) { (void)d; (void)o; (void)s; (void)v; nops++; return ICD_REFUSED; }
@@ -71,14 +63,14 @@ static void ptr_kind(void) {
 }
 
 static void null_stream(void) {
-  // the null device: NULL is its host stream
+
   char src[64], dst[64];
   memset(src, 0x5a, sizeof src); memset(dst, 0, sizeof dst);
   CHECK(tinynv_memcpy_htod(NULL, (tinynv_devptr_t)(uintptr_t)dst, src, sizeof src) == TINYNV_OK && dst[63] == 0x5a,
         "null device: a NULL stream copies host memory");
   CHECK(tinynv_stream_sync(NULL) == TINYNV_OK, "null device: sync of the NULL stream");
 
-  // a card: every call taking a stream refuses NULL, writes nothing, and touches no device op
+
   attach_card(0);
   memset(dst, 0, sizeof dst);
   tinynv_devptr_t d = (tinynv_devptr_t)(uintptr_t)dst;

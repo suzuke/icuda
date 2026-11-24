@@ -21,7 +21,7 @@ for target in test-xport-red test-shim-red; do
     fi
   done
 done
-# The archive must use the requested pin even when HEAD has moved on.
+
 for dir in include libtinycudart libtinycublas libtinynv; do
   mkdir -p "$tmp/repo/cuda-shim/$dir"
   printf 'pinned\n' > "$tmp/repo/cuda-shim/$dir/content"

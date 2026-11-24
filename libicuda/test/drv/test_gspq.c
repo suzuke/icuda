@@ -1,16 +1,6 @@
-// Written for module C (docs/audit/C-bringup.md H1, L7): the GSP message queues, against card-written memory that lies.
-//
-// Both queues live in one host allocation the GPU writes too, so everything read out of it is the card's word: the
-// status queue's header, its write pointer, every record's element header, length and body, and the read pointer GSP-RM
-// keeps for our command queue. This runs the driver's own entry points (tinynv_gsp_init_hw, tinynv_gsp_poll,
-// tinynv_gsp_unload) over a window that is the allocation plus a megabyte of slack, so an access the driver should never
-// make lands somewhere this test can see it instead of being refused by the transport:
-//   - any access at or past the allocation's end is an overrun (the old gsp.c:296 read; audit appendix probe_gsp);
-//   - any write into the status queue's half is a write into memory only GSP-RM writes;
-//   - a write into the command ring while GSP-RM has not read it is an overwrite of an unread command (L7).
-// Positive controls first: a one-slot record and a three-slot record wrapped across the ring's end must be delivered
-// byte for byte with the read pointer advanced by the record's element count, so a reader that refuses everything does
-// not pass. Each case is a fresh null device, because a latch is sticky.
+
+
+
 #include "gpu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
@@ -21,25 +11,25 @@
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
-#define QSZ 0x40000ull        // one queue, as init_rm_args sizes it
-#define PT 0x2000ull          // where the command queue starts: the queues' own page table sits below it
+#define QSZ 0x40000ull
+#define PT 0x2000ull
 #define CMD PT
 #define STAT (PT + QSZ)
-#define END (PT + 2 * QSZ)    // the allocation's end
+#define END (PT + 2 * QSZ)
 #define SPAN (END + (1ull << 20))
 #define SLOTS 63u
 #define MSG 0x1000u
-#define STAT_RP (CMD + 32)    // our read pointer of the status queue, in the command queue's header page
-#define CMD_RP (STAT + 32)    // gsp-rm's read pointer of the command queue, in the status queue's header page
+#define STAT_RP (CMD + 32)
+#define CMD_RP (STAT + 32)
 
 static uint8_t mem[SPAN];
 static int overrun, stat_written, ring_written;
 static uint64_t first_overrun;
-// the double fetch: reads covering `flip_at` return `flip_val` once `flip_after` reads of it have been answered
+
 static uint64_t flip_at;
 static uint32_t flip_val;
 static int flip_after, flip_reads;
-// a peer that never reads: after this many reads of its read pointer the session is latched, which must end the wait
+
 static int latch_after, peer_reads;
 static icd_dev_t *cur;
 
@@ -75,8 +65,7 @@ static void header(uint64_t at, uint32_t wp) {
   memcpy(mem + at, &h, sizeof h);
 }
 
-// One record as GSP-RM writes it: element header, rpc header, payload, `elems` slots from `slot`, wrapping per element.
-// The checksum is NVIDIA's (_checkSum32 over the record at its natural length, padded to eight); `bad_sum` spoils it.
+
 static uint8_t recbuf[16 * MSG];
 static void put_rec(uint64_t q, uint32_t slot, uint32_t elems, uint32_t seq, uint32_t func, const void *payload,
                     uint32_t plen, uint32_t length_override, int bad_sum) {
@@ -102,8 +91,7 @@ static void put_rec(uint64_t q, uint32_t slot, uint32_t elems, uint32_t seq, uin
 static tinynv_gpu_t g;
 static icd_dev_t *d;
 
-// The state tinynv_gsp_init_sw leaves: both queues' memory, our command queue's header written and attached, nothing
-// from gsp-rm yet. The status queue's header is the test's to write.
+
 static int setup(void) {
   memset(mem, 0, sizeof mem);
   overrun = stat_written = ring_written = 0;
@@ -127,7 +115,7 @@ static void done(void) { icd_close(d); d = NULL; }
 
 static int latched(char *why, size_t n) { return icd_state(d, why, n); }
 
-// 1. positive control: one INIT_DONE in one slot
+
 static void ok_one(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -140,7 +128,7 @@ static void ok_one(void) {
   done();
 }
 
-// M9 (audit C-M9): RPC replies. After a good start-up, gsp-rm's answer to the next call is the test's: slot 1, seq 1.
+
 static int booted(void) {
   if (setup()) return -1;
   header(STAT, 1);
@@ -152,7 +140,7 @@ static void answer(uint32_t func, const void *payload, uint32_t len) {
   put_rec(STAT, 1, 1, 1, func, payload, len, 0, 0);
   header(STAT, 2);
 }
-static void m9_control_ok(void) {   // the control: a full reply's values arrive
+static void m9_control_ok(void) {
   if (booted()) return;
   struct { tinynv_rpc_rm_control_t h; tinynv_gsp_free_heap_t p; } r;
   memset(&r, 0, sizeof r);
@@ -166,7 +154,7 @@ static void m9_control_ok(void) {   // the control: a full reply's values arrive
         rc ? tinynv_last_error() : "");
   done();
 }
-static void m9_short_reply(void) {   // the header alone, no parameters: the caller's zeroed struct must not pass for them
+static void m9_short_reply(void) {
   if (booted()) return;
   tinynv_rpc_rm_control_t h;
   memset(&h, 0, sizeof h);
@@ -178,13 +166,13 @@ static void m9_short_reply(void) {   // the header alone, no parameters: the cal
         "(rc %d, heap %#llx)", rc, (unsigned long long)heap);
   done();
 }
-static void m9_promote_0x57(void) {   // the status every working boot gets on GPU_PROMOTE_CTX passes; others do not
+static void m9_promote_0x57(void) {
   CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_CMD_GPU_PROMOTE_CTX, 0x57) == 0, "m9_promote_0x57: 0x57 on PROMOTE_CTX failed the boot");
   CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_CMD_GPU_PROMOTE_CTX, 0x1f) == 1, "m9_promote_0x57: 0x1f on PROMOTE_CTX passed");
   CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_GET_GSP_RM_FREE_HEAP, 0x57) == 1, "m9_promote_0x57: 0x57 passed on another fatal control");
   CHECK(tinynv_gsp_control_status_fatal(TINYNV_CTRL_CMD_GPU_PROMOTE_CTX, 0) == 0, "m9_promote_0x57: status 0 failed");
 }
-static void m9_control_status(void) {   // a full reply carrying RM's refusal of a control whose output is used
+static void m9_control_status(void) {
   if (booted()) return;
   struct { tinynv_rpc_rm_control_t h; tinynv_gsp_free_heap_t p; } r;
   memset(&r, 0, sizeof r);
@@ -198,7 +186,7 @@ static void m9_control_status(void) {   // a full reply carrying RM's refusal of
         "(rc %d, heap %#llx)", rc, (unsigned long long)heap);
   done();
 }
-static void m9_root_status(void) {   // RM refused the root client: nothing after it may run on its handle
+static void m9_root_status(void) {
   if (booted()) return;
   struct { tinynv_rpc_rm_alloc_t h; tinynv_nv0000_alloc_t p; } r;
   memset(&r, 0, sizeof r);
@@ -213,9 +201,7 @@ static void m9_root_status(void) {   // RM refused the root client: nothing afte
   done();
 }
 
-// port-status open item (gsp.c:1850 in macuda, now the restore after INIT_DONE in tinynv_gsp_init_hw): a card whose
-// windows were cleared and cannot be put back fails the boot, not a line on stderr. A live session (the check runs only
-// on one) whose config writes the "transport" refuses, and a snapshot that no longer matches the card.
+
 static int refuse_cfg_wr(icd_dev_t *dd, uint32_t off, uint32_t size, uint32_t v) { (void)dd; (void)off; (void)size; (void)v; return ICD_REFUSED; }
 static void restore_fails(void) {
   if (setup()) return;
@@ -228,7 +214,7 @@ static void restore_fails(void) {
   icd_cfg_rd(d, 0, 4, &vd);
   g.dev.cfg_saved = 1;
   g.dev.cfg_cmd = 0x6;
-  for (int i = 0; i < 6; i++) g.dev.cfg_bars[i] = 0xdead0000u + (uint32_t)i * 0x10;   // not what the card holds now
+  for (int i = 0; i < 6; i++) g.dev.cfg_bars[i] = 0xdead0000u + (uint32_t)i * 0x10;
   header(STAT, 1);
   put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
   int rc = tinynv_gsp_init_hw(&g);
@@ -238,9 +224,7 @@ static void restore_fails(void) {
   done();
 }
 
-// 2. positive control: sixty one-slot records and the notice, then a three-slot register sequence wrapped across the
-// ring's end (slots 61, 62, 0). Its last operations live in the wrapped slot; the register they write proves the payload
-// arrived whole, and the read pointer must land on 1.
+
 static void ok_wrapped(void) {
   if (setup()) return;
   uint32_t seq = 0;
@@ -251,7 +235,7 @@ static void ok_wrapped(void) {
   CHECK(rc == 0, "ok_wrapped: sixty fillers and the notice: %s", rc ? tinynv_last_error() : "");
   CHECK(get32(STAT_RP) == 61, "ok_wrapped: read pointer 61 after them (%u)", get32(STAT_RP));
 
-  // rpc_run_cpu_sequencer: bufferSizeDWord, cmdIndex (words of commands), eight save words, then op 0 (write) triples
+
   enum { NOPS = 700 };
   static uint32_t w[10 + 3 * NOPS];
   memset(w, 0, sizeof w);
@@ -278,8 +262,7 @@ static void ok_wrapped(void) {
   done();
 }
 
-// A corrupt status queue: the boot must fail, without touching memory outside the queue, and the session must be
-// latched lost (not MISUSE: the driver made no bad access, the card's memory is garbage).
+
 static void corrupt_case(const char *name, const char *needle) {
   int rc = tinynv_gsp_init_hw(&g);
   char why[256] = "";
@@ -293,7 +276,7 @@ static void corrupt_case(const char *name, const char *needle) {
   done();
 }
 
-// 3. the audit's probe: a record claiming 1 MB in a 256 KB queue (old gsp.c:296 read past the queue)
+
 static void bad_length(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -301,7 +284,7 @@ static void bad_length(void) {
   corrupt_case("bad_length", "status queue");
 }
 
-// 4. a record whose element count is past what NVIDIA allows (16)
+
 static void bad_elems(void) {
   if (setup()) return;
   header(STAT, 20);
@@ -309,7 +292,7 @@ static void bad_elems(void) {
   corrupt_case("bad_elems", "status queue");
 }
 
-// 5. a checksum that does not fold to zero
+
 static void bad_checksum(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -317,7 +300,7 @@ static void bad_checksum(void) {
   corrupt_case("bad_checksum", "checksum");
 }
 
-// 6. a sequence number that is not the next one
+
 static void bad_seq(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -325,8 +308,7 @@ static void bad_seq(void) {
   corrupt_case("bad_seq", "sequence");
 }
 
-// 7. a record of 4,052 bytes: header and body need two slots, and the element count says so. The old reader advanced by
-// ceil(length / slot), one slot, and read the record's second half as a record.
+
 static void two_slot_record(void) {
   if (setup()) return;
   static uint8_t body[4020];
@@ -339,7 +321,7 @@ static void two_slot_record(void) {
   done();
 }
 
-// 8. the status queue's header describes slots that do not fit the queue
+
 static void bad_header_count(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -354,9 +336,8 @@ static void bad_header_size(void) {
   put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
   corrupt_case("bad_header_size", "status queue");
 }
-// 8b. an entry offset that GSP-RM has written and is not 0x1000 (the verifier's gspq_exact v_entry_unaligned). Zero
-// means "not written yet" and is waited for; anything else is a header that will never become right. It was waited on
-// for 60 s and then refused without latching. Refused at once now, and the session latched like any corrupt queue.
+
+
 static void bad_entry_off(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -367,7 +348,7 @@ static void bad_entry_off(void) {
   double took = tinynv_now_s() - t0;
   CHECK(took < 1.0, "bad_entry_off: refused at once, not after the start-up wait (%.1f s)", took);
 }
-// 9. its read-header offset, which the driver used as an offset into the allocation, points past it
+
 static void bad_rxhdr(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -375,15 +356,14 @@ static void bad_rxhdr(void) {
   put_rec(STAT, 0, 1, 0, TINYNV_MSG_EVENT_GSP_INIT_DONE, NULL, 0, 0, 0);
   corrupt_case("bad_rxhdr", "status queue");
 }
-// 10. a status write pointer outside the ring
+
 static void bad_wp(void) {
   if (setup()) return;
   header(STAT, 200);
   corrupt_case("bad_wp", "status queue");
 }
 
-// 11. the double fetch: our read pointer reads 0 the first time and 70 after. The old drain compared one read with the
-// write pointer and indexed the ring with a second. The driver owns this pointer and must not take it back from memory.
+
 static void double_fetch(void) {
   if (setup()) return;
   header(STAT, 1);
@@ -397,8 +377,7 @@ static void double_fetch(void) {
   done();
 }
 
-// An up gsp-rm with one notice consumed, for the send cases. The reply to the unload notice is already in the queue
-// and the falcon's mailbox already says halted, so a send that goes through finishes at once.
+
 static int up(void) {
   if (setup()) return -1;
   header(STAT, 1);
@@ -412,7 +391,7 @@ static int up(void) {
   return 0;
 }
 
-// 12. control: the unload notice goes out into slot 0 and the reply is taken
+
 static void send_ok(void) {
   if (up()) return;
   int rc = tinynv_gsp_unload(&g);
@@ -424,8 +403,7 @@ static void send_ok(void) {
   done();
 }
 
-// 13. our command queue's write pointer, in shared memory, reads 100: the old send indexed the ring with it and wrote a
-// record into the status queue
+
 static void send_bad_wp(void) {
   if (up()) return;
   put32(CMD + offsetof(tinynv_msgq_tx_header_t, writePtr), 100);
@@ -435,8 +413,7 @@ static void send_bad_wp(void) {
   done();
 }
 
-// 14. gsp-rm has read nothing and the ring is full (its read pointer is one past our write pointer): a send waits, and a
-// session lost while it waits ends the wait at once. The old send wrote over the unread command.
+
 static void send_full(void) {
   if (up()) return;
   put32(CMD_RP, 1);
@@ -450,7 +427,7 @@ static void send_full(void) {
   done();
 }
 
-// 15. gsp-rm's read pointer of our queue is outside the ring
+
 static void send_bad_peer(void) {
   if (up()) return;
   put32(CMD_RP, 1000);
@@ -462,9 +439,7 @@ static void send_bad_peer(void) {
   done();
 }
 
-// --- the register sequencer (audit M6): run with the argument "seq" ---------------------------------------------
-// A sequence request then the start-up notice, through tinynv_gsp_init_hw with a 0.5 s start-up wait. The sequence must
-// stay inside BAR0 and inside the wait's own deadline.
+
 static uint32_t seqw[64];
 static void seq_case(const char *name, const uint32_t *ops, uint32_t nwords, int expect_ok, const char *needle) {
   if (setup()) return;
@@ -490,19 +465,19 @@ static void seq_case(const char *name, const uint32_t *ops, uint32_t nwords, int
 static void seq_cases(void) {
   setenv("TINYNV_INIT_TIMEOUT", "0.5", 1);
   const uint32_t R = NV_THERM_I2CS_SCRATCH;
-  {   // control: a write, a short delay, a poll that matches at once, a save
+  {
     uint32_t ops[] = {0, R, 0x11, 3, 1000, 2, R, 0x11, 0x11, 0, 0, 4, R, 2};
     seq_case("seq_ok", ops, sizeof ops / 4, 1, NULL);
   }
-  {   // a write far outside BAR0: the old sequencer handed it to the transport, which refused it and latched MISUSE
+  {
     uint32_t ops[] = {0, 0xfffffff0u, 1};
     seq_case("seq_bad_reg", ops, sizeof ops / 4, 0, "BAR0");
   }
-  {   // a five second delay: the old sequencer slept it
+  {
     uint32_t ops[] = {3, 5000000};
     seq_case("seq_long_delay", ops, sizeof ops / 4, 0, "delay");
   }
-  {   // three polls that never match: the old sequencer waited ten seconds for each
+  {
     uint32_t ops[] = {2, R, 1, 1, 0, 0, 2, R, 1, 1, 0, 0, 2, R, 1, 1, 0, 0};
     seq_case("seq_polls", ops, sizeof ops / 4, 0, NULL);
   }

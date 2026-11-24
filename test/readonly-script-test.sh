@@ -1,9 +1,6 @@
 #!/bin/bash
-# make test-readonly: bench/real-readonly.sh end to end, with mocks standing in for the real server. Each mock
-# listens at a fake ${TMPDIR}tinygpu.sock (the TMPDIR given to the script is a fresh directory), so the script, robench
-# and icudad all take the real-socket path - and its guard bypass - while the real server's socket is never named.
-#   usage: test/readonly-script-test.sh BUILD_DIR
-# Prints "N checks run, F failed"; fails unless F is 0 and N is not.
+
+
 set -u
 B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,8 +13,7 @@ cleanup() { for p in "${MOCKS[@]}"; do kill -TERM "$p" 2>/dev/null; wait "$p" 2>
 trap cleanup EXIT
 echo "test-readonly: working in $D"
 
-# start_mock NAME [ENV=VAL ...]: a mock at $D/NAME/tinygpu.sock, started under the normal TMPDIR (the mock refuses to
-# listen at its own ${TMPDIR}tinygpu.sock), tracing every request it reads
+
 start_mock() {
   local name=$1; shift
   mkdir -p "$D/$name"
@@ -25,7 +21,7 @@ start_mock() {
   MOCKS+=($!)
   for _ in $(seq 1 300); do [ -S "$D/$name/tinygpu.sock" ] && break; sleep 0.01; done
 }
-# run_script NAME [ENV=VAL ...] -- ARGS...: the script with TMPDIR set to $D/NAME/, so $D/NAME/tinygpu.sock is "real"
+
 run_script() {
   local name=$1; shift
   local envs=()
@@ -93,9 +89,8 @@ check '! grep -q "proxied-1" "$D/flip.out" && [ $(icudads flip) = 0 ]' "no proxi
 check 'grep -q "^server_pid_after=" "$D/flip.out" && grep -q "^load_after=" "$D/flip.out"' "the after record is printed on the abort"
 
 echo "5: exit 4 inside a proxied block: the script stops icudad, and nothing runs after"
-# the flip lands 50 requests into proxied-1. A whole robench block with N=200, K=4 is: PCI_COMMAND, MAP_BAR, one
-# chip-id read, one vendor read, 100 + 200 CFG_READ, 100 + 200 MMIO_READ, (10 + 200) x 4 pipelined, PCI_COMMAND
-# again = 1445 requests
+
+
 start_mock pflip MOCK_TG_FLIP_AFTER=$((1445 + 50))
 run_script pflip ICUDAD_REAL_READONLY_OK=1 -- "$D/pflip/tinygpu.sock" "$D/pflip-icudad.sock" 2 200 4
 rc=$?

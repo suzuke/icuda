@@ -1,14 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_image.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// Checks the loadable image against the one tinygrad's elf_loader builds for the same cubin.
-//
-// This is the stage between reading a cubin and launching from it, and it is the one where a mistake does not announce
-// itself: a kernel whose constant bank is placed at the wrong offset loads fine, launches fine, and reads a lookup table
-// that is not there. Every IQ-quantised llama.cpp kernel depends on it - eleven relocated pointers each into a 26 KB
-// table of __device__ data - which is why the corpus here is a real ggml cubin rather than the vector add.
-//
-// The image is compared by hash rather than byte by byte because it is 150 KB of code and constants; what is compared
-// piece by piece is everything a launch is built out of - each kernel's program offset, each constant bank's offset and
-// size, and every relocation's place, target and kind.
+
+
 #include "cubin.h"
 #include "sha256.h"
 #include "tinynv_internal.h"
@@ -43,8 +35,7 @@ int main(int argc, char **argv) {
   FILE *r = fopen(ref_path, "r");
   if (!r) { printf("  cannot open %s: run tools/nv_reference_image.py\n", ref_path); return 1; }
 
-  // The image is the same whichever kernel it is laid out for, so it is built once here from the first kernel named in
-  // the reference and every kernel's offsets are read out of that one layout - which is also what module_load will do.
+
   tinynv_image_t im = {0};
   int have_image = 0, relocs_seen = 0, kernels_seen = 0;
   char line[4096];
@@ -62,7 +53,7 @@ int main(int argc, char **argv) {
 
       tinynv_image_t k = {0};
       if (tinynv_cubin_image(&cb, name, 1, &k)) { CHECK(0, "%s: %s", name, tinynv_last_error()); continue; }
-      if (!have_image) { im = k; have_image = 1; } // keep the first, for the image and relocation checks below
+      if (!have_image) { im = k; have_image = 1; }
 
       CHECK(k.text_off == (uint64_t)num_after(line, "text="), "%s: code at %#llx, the oracle placed it at %#llx",
             name, (unsigned long long)k.text_off, (unsigned long long)num_after(line, "text="));
@@ -84,7 +75,7 @@ int main(int argc, char **argv) {
     }
 
     if (!strncmp(line, "image ", 6)) {
-      // built from the first kernel in the file, which the loop above has not reached yet, so do it here
+
       if (!have_image) {
         const char *first = NULL;
         long pos = ftell(r);
@@ -98,16 +89,12 @@ int main(int argc, char **argv) {
         if (tinynv_cubin_image(&cb, name, 1, &im)) { CHECK(0, "%s: %s", name, tinynv_last_error()); continue; }
         have_image = 1;
       }
-      // THE ORACLE LAYS OUT SHT_PROGBITS ONLY, AND THIS LOADER NOW DOES NOT, DELIBERATELY. Zero-initialised `.nv.global`
-      // (SHT_NOBITS) used to be placed nowhere - here and in the oracle alike - so relocations against it resolved into
-      // another section's bytes (image.c place()). It is now appended as zeroes after every PROGBITS section. So the
-      // comparison is: the first `len=` bytes are the oracle's image byte for byte (the hash), and what follows is
-      // exactly the NOBITS sections at their alignment - a length worked out here from the section table, not read back
-      // from the loader - and nothing but zeroes.
+
+
       size_t olen = (size_t)num_after(line, "len="), want_len = olen;
       for (int i = 0; i < cb.nsections; i++) {
         const tinynv_section_t *z = &cb.sections[i];
-        if (z->type != 8 /* SHT_NOBITS */ || !z->size || z->addr) continue;
+        if (z->type != 8 || !z->size || z->addr) continue;
         uint64_t al = z->align > 128 ? z->align : 128;
         want_len += (size_t)((al - want_len % al) % al) + (size_t)z->size;
       }
@@ -149,7 +136,7 @@ int main(int argc, char **argv) {
   }
   fclose(r);
 
-  // and the addresses actually land in the image once it has one
+
   if (have_image && im.nrelocs) {
     uint64_t va = 0x7f0011220000ull;
     uint64_t at = im.relocs[0].at, expect = va + im.relocs[0].target + (uint64_t)im.relocs[0].addend;

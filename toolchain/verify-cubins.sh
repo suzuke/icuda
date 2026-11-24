@@ -1,15 +1,6 @@
 #!/bin/bash
-# toolchain/verify-cubins.sh - check GPU binaries against the manifests: the shim cubins (toolchain/cubins.manifest)
-# and, with --fatbins, ggml-cuda's per-TU fatbins (toolchain/ggml-cuda-sm_86.fatbins).
-# New file (no macuda origin). Audit E/F M15: "commit a SHA256SUMS file" and "build checks: cubin SHA256SUMS match".
-# Fails on a hash or size mismatch, on a missing file, on a symlink at a listed path, and when no row was checked.
-#
-# Usage:
-#   verify-cubins.sh [--arch sm_86|sm_120|all] [--root <dir>]       files on disk, <dir>/<path> (default: SHIM_CUBIN_DIR
-#                                                                    or build/cuda/shim-cubins under this repository)
-#   verify-cubins.sh [--arch ...] --git <repo> [--commit <rev>]      blobs in git (default rev: HEAD)
-#   verify-cubins.sh --fatbins <dir> [--fatbin-manifest <file>]      <dir>/<base>.fatbin or <dir>/tinycc_<base>.fatbin
-#   --manifest <file>   another cubin manifest (same columns)
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -35,15 +26,14 @@ case "$arch" in sm_86|sm_120|all) ;; *) icb_die "--arch must be sm_86, sm_120 or
 icb_load_pins
 T=$(printf '\t')
 
-# A manifest path: relative, components of [A-Za-z0-9_.-] only, no empty, "." or ".." component (so no row can name
-# a file outside the tree it is checked in).
+
 check_relpath() {
   case "$1" in ''|/*|*/) return 1;; esac
   case "$1" in *[!A-Za-z0-9_./-]*) return 1;; esac
   case "/$1/" in *//*|*/./*|*/../*) return 1;; esac
 }
-# Every component below the (resolved) root must be a real directory or, for the last, a regular file: a symlink
-# anywhere on the way would let the check read a file outside the root.
+
+
 no_symlink_below() {
   local cur=$1 rest=$2 comp
   while [ -n "$rest" ]; do
@@ -92,7 +82,7 @@ else
   [ -d "$root" ] || icb_die "no directory $root (pass --root)"
   root=$(cd "$root" && pwd -P)   # the root itself may be reached through a symlink; nothing below it may
 fi
-# the whole manifest is checked before any file is: every row well-formed, every path listed once
+
 seen="$T" rows=0
 while IFS="$T" read -r path a sum bytes _first _src _srcsum _args st; do
   case "$path" in ''|'#'*) continue;; esac

@@ -1,22 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/vbios.c.
-// Audit: docs/audit/C-bringup.md (vbios.c: keep; fix L1, M5).
-// Port (phase 1b skeleton): moved onto icuda_pci.h per libicuda/docs/transport.md; audit findings are NOT fixed here.
-// Lines the port had to touch that carry a finding say so with an "AUDIT <module>-<id>" marker
-// (libicuda/docs/port-status.md). Macuda line numbers in markers and audits refer to the origin file.
-// Finding FWSEC in the card's own VBIOS, and patching it to place the write-protected region.
-//
-// An Ampere card is not released from lockdown by a separate security processor the way a Blackwell one is. Instead the
-// driver runs a signed image that is already ON the card - FWSEC, which NVIDIA ships inside the VBIOS - and asks it to
-// place the firmware's write-protected region (FRTS). Only then can booter_load unpack GSP-RM. So this file's job is to
-// read a megabyte of ROM, walk three nested tables to find that image, and rewrite four fields in it.
-//
-// Every structure here is packed and none of the offsets are naturally aligned, which is why they are read with memcpy
-// into the generated declarations in vbios_structs.h rather than by casting a pointer into the buffer.
-//
-// The oracle (tinygrad's NV_FLCN.prep_ucode) does not bounds-check the walk, because a VBIOS that fails these reads is
-// a card that is not going to boot anyway. It is checked here: the difference between "the ROM does not contain what
-// this driver expects" and a read three megabytes past a one-megabyte buffer is the difference between a message and a
-// crash, and the walk is driven entirely by numbers that came off the card.
+
+
 #include "vbios.h"
 #include "fwsec_signature.h"
 #include "gpu.h"
@@ -25,18 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The ROM appears in the register window at this offset, a megabyte of it, and that is where the oracle reads it from -
-// not the PCI expansion ROM BAR. The whole megabyte is taken in ONE block read: the recording of a boot contains a
-// single operation for it, and reading it in pieces would diverge from that on the first piece.
+
 #define VBIOS_MMIO_BASE 0x00300000u
 #define VBIOS_SIZE 0x00100000u
-#define BIT_HEADER_OFFSET 0x1b0     // where the BIT table is, which is not discoverable: it is this address
-#define BIT_SIGNATURE 0x00544942u   // "BIT\0", checked so a wrong offset is reported rather than walked
-#define FWSEC_FRTS_CMD 0x15         // the command id that means "place the write-protected region"
-#define FWSEC_SB_CMD 0x19           // and the one that means "put the pre-os applications back", run at unload
-#define FWSEC_SIG_BYTES 0x180       // how much of the descriptor's signature block the boot ROM reads
+#define BIT_HEADER_OFFSET 0x1b0
+#define BIT_SIGNATURE 0x00544942u
+#define FWSEC_FRTS_CMD 0x15
+#define FWSEC_SB_CMD 0x19
+#define FWSEC_SIG_BYTES 0x180
 
-// read a packed structure out of the rom buffer, refusing anything that would run off the end
+
 static int rom_get(const uint8_t *rom, size_t rom_len, size_t off, void *dst, size_t n, const char *what) {
   if (off > rom_len || n > rom_len - off) {
     tinynv_fail("the vbios %s is at %#zx+%#zx, past the %#zx byte rom", what, off, n, rom_len);
@@ -46,12 +28,11 @@ static int rom_get(const uint8_t *rom, size_t rom_len, size_t off, void *dst, si
   return 0;
 }
 
-// Walk the PCI expansion ROM chain to find where the extended image begins. Reproduced from the oracle including its
-// arithmetic: the base image's length is remembered, and the extended image's offset is measured back from it.
+
 static int find_expansion_rom(const uint8_t *rom, size_t rom_len, size_t *out) {
   size_t off = 0, block_size = 0;
   int saw_base = 0;
-  for (int image = 0; image < 64; image++) { // a real rom has a handful; the bound is so a malformed one ends
+  for (int image = 0; image < 64; image++) {
     uint16_t pci_blck, img_blocks;
     uint8_t code_type;
     if (rom_get(rom, rom_len, off + TINYNV_OFFSETOF_PCI_EXP_ROM_PCI_DATA_STRUCT_PTR, &pci_blck, 2, "rom data structure pointer")) return -1;
@@ -61,8 +42,8 @@ static int find_expansion_rom(const uint8_t *rom, size_t rom_len, size_t *out) {
 
     if (code_type == TINYNV_NV_BCRT_HASH_INFO_BASE_CODE_TYPE_VBIOS_BASE) { block_size = img_len; saw_base = 1; }
     else if (code_type == TINYNV_NV_BCRT_HASH_INFO_BASE_CODE_TYPE_VBIOS_EXT) {
-      // the oracle measures the extended image back from the base's length. reaching this before a base image would
-      // subtract a zero it never set, so that is refused rather than producing a plausible offset.
+
+
       if (!saw_base) return tinynv_fail("the vbios extended image comes before the base image, so its offset cannot be measured");
       if (block_size > off) return tinynv_fail("the vbios base image is %#zx bytes but the extended one is at %#zx", block_size, off);
       *out = off - block_size;
@@ -74,9 +55,9 @@ static int find_expansion_rom(const uint8_t *rom, size_t rom_len, size_t *out) {
   return tinynv_fail("no extended image in the first 64 images of the vbios");
 }
 
-// Find the production FWSEC entry through the BIT table and its falcon ucode table, and return where its descriptor is.
+
 static int find_fwsec_desc(const uint8_t *rom, size_t rom_len, size_t exp_off, size_t *desc_off, size_t *desc_size) {
-  tinynv_bit_header_t bit = {0};   // zeroed so the analyzer can see every path initialises it (C-SA7)
+  tinynv_bit_header_t bit = {0};
   if (rom_get(rom, rom_len, BIT_HEADER_OFFSET, &bit, sizeof bit, "bit header")) return -1;
   if (bit.Signature != BIT_SIGNATURE)
     return tinynv_fail("the bit table at %#x has signature %#x, not %#x: this is not a vbios this driver can read",
@@ -101,7 +82,7 @@ static int find_fwsec_desc(const uint8_t *rom, size_t rom_len, size_t exp_off, s
       tinynv_falcon_ucode_desc_hdr_t dh = {0};
       if (rom_get(rom, rom_len, exp_off + ent.DescPtr, &dh, sizeof dh, "falcon ucode descriptor header")) return -1;
       *desc_off = exp_off + ent.DescPtr;
-      *desc_size = dh.vDesc >> 16; // the descriptor's own length, signature block included
+      *desc_size = dh.vDesc >> 16;
       if (*desc_size < TINYNV_FALCON_UCODE_DESC_V3_SIZE_44)
         return tinynv_fail("the fwsec descriptor declares %#zx bytes, less than the %#x byte v3 layout", *desc_size,
                            TINYNV_FALCON_UCODE_DESC_V3_SIZE_44);
@@ -111,14 +92,11 @@ static int find_fwsec_desc(const uint8_t *rom, size_t rom_len, size_t exp_off, s
   return tinynv_fail("no production fwsec image in the vbios falcon ucode table");
 }
 
-// Patch one copy of FWSEC for one command. One image, two commands: FRTS takes the whole command (where the region
-// goes); SB takes only its first part, the vbios descriptor, exactly as NVIDIA's kgspPrepareForFwsec builds the two.
-// Three writes into the image: the command id the mapper is to run, the command itself, and the signature the boot
-// ROM will check. A wrong offset for any of them is a card that refuses the image and says nothing about why.
+
 static int fwsec_patch(uint8_t *image, size_t image_len, const tinynv_falcon_ucode_desc_v3_t *desc, uint32_t cmd_id,
                        uint64_t frts_offset, const uint8_t *sig) {
-  // The command, and where in the image's data segment it goes. The region is named in 4K units and the firmware
-  // decides its own contents; the driver only says where and how big.
+
+
   tinynv_fwsec_frts_cmd_t cmd;
   memset(&cmd, 0, sizeof cmd);
   cmd.readVbiosDesc.version = 1;
@@ -130,9 +108,8 @@ static int fwsec_patch(uint8_t *image, size_t image_len, const tinynv_falcon_uco
   cmd.frtsRegionDesc.frtsRegionSize = 0x100;
   cmd.frtsRegionDesc.frtsRegionMediaType = 2;
 
-  // Where the image keeps its interface table, and in it, the entry that says where its command buffer is. Everything
-  // is relative to the end of the code segment, because that is where the data segment starts.
-  size_t app_hdr_off = (size_t)desc->IMEMLoadSize + desc->InterfaceOffset;   // audit L1: widened before the sum
+
+  size_t app_hdr_off = (size_t)desc->IMEMLoadSize + desc->InterfaceOffset;
   tinynv_falcon_app_if_hdr_t app;
   if (app_hdr_off > image_len || sizeof app > image_len - app_hdr_off) return tinynv_fail("the fwsec interface table is outside its own image");
   memcpy(&app, image + app_hdr_off, sizeof app);
@@ -166,8 +143,7 @@ static int fwsec_patch(uint8_t *image, size_t image_len, const tinynv_falcon_uco
   return 0;
 }
 
-// The parse, on its own: a ROM image in host memory and a fuse reader in, the descriptor and both patched images out.
-// No device and no video memory, so the fuzz harness (test/fuzz/fuzz_fwsec.c, F1) runs exactly this.
+
 int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_offset, tinynv_fuse_rd_t fuse_rd,
                              void *ctx, tinynv_fwsec_parsed_t *out) {
   memset(out, 0, sizeof *out);
@@ -178,13 +154,12 @@ int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_o
   if (find_fwsec_desc(rom, rom_len, exp_off, &desc_off, &desc_size)) goto done;
   if (rom_get(rom, rom_len, desc_off, &out->desc, sizeof out->desc, "fwsec descriptor")) goto done;
 
-  // The signature block sits after the v3 layout, followed by the image.
-  // Each 0x180-byte signature corresponds to a set bit in SignatureVersions.
+
   size_t sig_len = desc_size - TINYNV_FALCON_UCODE_DESC_V3_SIZE_44;
   size_t sig_off = desc_off + TINYNV_FALCON_UCODE_DESC_V3_SIZE_44;
   if (sig_len < FWSEC_SIG_BYTES) { tinynv_fail("the fwsec signature block is %#zx bytes, under the %#x the boot rom reads", sig_len, FWSEC_SIG_BYTES); goto done; }
-  // NVIDIA kgspReadUcodeFuseVersion_GA100 and kgspPrepareForFwsec:
-  // choose the signature matching the hardware rollback fuse, not the last one.
+
+
   unsigned uid = out->desc.UcodeId;
   if (!uid || uid > 16) { tinynv_fail("invalid FWSEC ucode id %u", uid); goto done; }
   uint32_t fuse = fuse_rd(ctx, 0x008241c0u + 4u * (uid - 1));
@@ -200,16 +175,15 @@ int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_o
   const uint8_t *sig = rom + sig_off + selected;
 
   size_t image_len = ((size_t)out->desc.StoredSize + 0xff) & ~(size_t)0xff;
-  // audit M5: the falcon loads IMEMLoadSize bytes of code from the image's start and DMEMLoadSize bytes of data right
-  // after it, so both must be inside the image (NVIDIA's s_vbiosNewFwsecUcodeDescV3: imem <= size, data offset < size,
-  // data end <= size). The DMA loop would otherwise fetch whatever VRAM follows, and before it was u64 it never ended.
+
+
   if (out->desc.IMEMLoadSize >= image_len || out->desc.DMEMLoadSize > image_len - out->desc.IMEMLoadSize) {
     tinynv_fail("the fwsec descriptor loads %#x bytes of code and %#x of data from a %#zx byte image",
                 out->desc.IMEMLoadSize, out->desc.DMEMLoadSize, image_len);
     goto done;
   }
-  // the image is inside the rom before anything is allocated for it: StoredSize is the card's word, and a 4 GB malloc
-  // on its say-so was the first thing the fuzzer found (F1)
+
+
   if (desc_off + desc_size > rom_len || image_len > rom_len - desc_off - desc_size) {
     tinynv_fail("the fwsec image (%#zx bytes at %#zx) runs past the %#zx byte rom", image_len, desc_off + desc_size, rom_len);
     goto done;
@@ -217,10 +191,7 @@ int tinynv_vbios_fwsec_parse(const uint8_t *rom, size_t rom_len, uint64_t frts_o
   if (!(image = malloc(image_len ? image_len : 1))) { tinynv_fail("no memory for the fwsec image"); goto done; }
   if (rom_get(rom, rom_len, desc_off + desc_size, image, image_len, "fwsec image")) goto done;
 
-  // The SB variant is built now, from the same bytes, and kept in host memory until the driver unloads. NVIDIA's driver
-  // and nouveau both prepare it at init rather than read the ROM again at unload, after GSP-RM has had the card; and it
-  // costs the recorded boot nothing, because nothing about it reaches the device until then. A failure here only
-  // means there will be no SB step at unload, so it is recorded rather than allowed to fail the boot.
+
   if ((sb = malloc(image_len ? image_len : 1))) {
     memcpy(sb, image, image_len);
     if (fwsec_patch(sb, image_len, &out->desc, FWSEC_SB_CMD, 0, sig)) {
@@ -262,7 +233,7 @@ int tinynv_vbios_fwsec_frts(tinynv_gpu_t *g, uint64_t frts_offset, tinynv_fwsec_
   if (rc) return -1;
   out->desc = p.desc;
   snprintf(out->sb_error, sizeof out->sb_error, "%s", p.sb_error);
-  // Video memory, not host memory: the falcon's own DMA engine fetches this, and it is told a physical address.
+
   if (tinynv_alloc_boot_mem(&g->mm, p.image_len, p.image, 0, &out->image)) { tinynv_vbios_fwsec_parsed_free(&p); return -1; }
   out->image_len = p.image_len;
   out->sb_image = p.sb_image;

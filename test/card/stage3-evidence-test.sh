@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline stage-3 evidence checks: out-of-order log delivery and exact preflight reasons.
+
 set -u
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 E="$HERE/test/card/stage3-evidence.sh"

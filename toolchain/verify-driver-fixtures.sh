@@ -1,5 +1,5 @@
 #!/bin/bash
-# Validate driver fixture inputs and resolve optional paths for the offline test runners.
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

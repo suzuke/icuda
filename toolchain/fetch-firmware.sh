@@ -1,22 +1,6 @@
 #!/bin/bash
-# toolchain/fetch-firmware.sh - get the NVIDIA firmware images libicuda boots a card with, and keep only bytes that
-# hash to toolchain/firmware.manifest's pins. Written for iCuda (macuda's cuda-shim/libtinynv/tools/fetch_firmware.sh
-# @ 4dfe821 does the same job; nothing of it is copied). The images are NVIDIA's and never enter the repository.
-#
-# Usage: fetch-firmware.sh [--dest DIR] [--chip ga102|ad102|gb202|all] [--from DIR] [--verify] [--dry-run]
-#   --dest DIR   where the tree goes (default <repo>/build/firmware): DIR/nvidia/<chip-dir>/gsp/<name>, the layout
-#                libicuda reads (TINYNV_FW_DIR=DIR, ICUDA_FW_DIR=DIR for the tests, <prefix>/share/icuda/firmware in a release)
-#   --chip X     only the images that card family needs (default all, about 64 MB, nearly all of it GSP-RM)
-#   --from DIR   take the images from a local tree instead of the network: any file under DIR with the pinned size and
-#                hash, whatever its name (a macuda checkout's third_party/firmware, another machine's copy)
-#   --verify     check DEST against the pins and fetch nothing; exit 1 if anything is missing or wrong
-#   --dry-run    say what would be fetched; touch nothing
-#   --manifest F another manifest (the test suite's; file:// mirrors are accepted only with this option)
-#
-# The rules: a file reaches its final name only after its size and SHA-256 matched the pin (it is fetched into a
-# staging directory inside DEST and renamed); a mismatch deletes the fetched bytes and fails; a wrong file already at
-# the final name is replaced only by a verified one; mirrors are https only, bounded by the pinned size; nothing
-# fetched is ever executed; no request carries anything about this machine beyond curl's defaults.
+
+
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 die() { echo "fetch-firmware: $*" >&2; exit 2; }
@@ -45,11 +29,11 @@ elif command -v sha256sum >/dev/null 2>&1; then sha_of() { sha256sum "$1" | cut 
 else die "neither shasum nor sha256sum is installed"; fi
 size_of() { wc -c < "$1" | tr -d ' '; }
 
-# ---- the manifest: validated in full before anything is touched ----
+
 COMMIT= MIRRORS=() FILES=()
 while IFS= read -r line || [ -n "$line" ]; do
   case $line in ''|'#'*) continue ;; esac
-  # shellcheck disable=SC2086
+
   set -- $line
   case $1 in
     commit) [ $# = 2 ] && [[ $2 =~ ^[0-9a-f]{40}$ ]] || die "manifest: bad commit line: $line"; COMMIT=$2 ;;
@@ -74,7 +58,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
 done < "$MANIFEST"
 [ ${#FILES[@]} -gt 0 ] || die "manifest: no file lines"
-# --chip must name a family the manifest knows
+
 FAMILIES=$(for e in "${FILES[@]}"; do printf '%s\n' "${e%% *}" | tr ',' '\n'; done | sort -u | tr '\n' ' ')
 case " all $FAMILIES" in *" $CHIP "*) ;; *) die "--chip must be one of: all $FAMILIES(got '$CHIP')" ;; esac
 [ -n "$FROM" ] || [ "$VERIFY" = 1 ] || { [ -n "$COMMIT" ] && [ ${#MIRRORS[@]} -gt 0 ]; } || die "manifest: no commit or no mirror to fetch from"
@@ -87,7 +71,7 @@ trap cleanup EXIT
 
 have=0 got=0 missing=0
 for entry in "${FILES[@]}"; do
-  # shellcheck disable=SC2086
+
   set -- $entry
   fams=$1 chip=$2 name=$3 sha=$4 size=$5
   wanted "$fams" || continue
@@ -108,7 +92,7 @@ for entry in "${FILES[@]}"; do
   rm -f -- "$part"
   ok=0
   if [ -n "$FROM" ]; then
-    # by content, not by name: the pinned size narrows the candidates, the hash decides
+
     while IFS= read -r cand; do
       if matches "$cand" "$sha" "$size"; then cp -- "$cand" "$part"; ok=1; say "copying $chip/$name from $cand"; break; fi
     done < <(find "$FROM" -type f -size "${size}c" 2>/dev/null)
@@ -123,7 +107,7 @@ for entry in "${FILES[@]}"; do
     done
     [ "$ok" = 1 ] || die "every mirror failed for $chip/$name"
   fi
-  # the gate: only bytes with the pinned size and hash get the final name
+
   gsize=$(size_of "$part"); gsha=$(sha_of "$part")
   if [ "$gsize" != "$size" ] || [ "$gsha" != "$sha" ]; then
     rm -f -- "$part"

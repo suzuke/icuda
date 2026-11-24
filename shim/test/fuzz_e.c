@@ -1,15 +1,6 @@
-// shim/test/fuzz_e.c - `make fuzz-e`: a deterministic loop (fixed seed) over the shim's two input-parsing surfaces, built
-// with ASan and UBSan, on the recording driver. New file (no macuda origin). Audit E/F H5 and M1.
-//  1. GEMM arguments: random shapes, transposes, leading dimensions, strides, batch counts and operand pointers (inside,
-//     straddling or past a device allocation, host memory, NULL) through cublasSgemm and cublasSgemmStridedBatched,
-//     against an oracle written here from cuBLAS's documented contract. A refused call must have reached the driver with
-//     nothing (mock_count of every record kind unchanged); an accepted one must have launched.
-//  2. Fatbin and cubin parsing: the embedded copy1d cubin wrapped as clang wraps one, with random bytes of the fatbin
-//     header, entry header and ELF header/section table overwritten and the length cut at random. The fatbin's header
-//     and size fields are then fixed to the buffer (a fatbin has no length of its own outside them), and icudart_extract_cubin
-//     and icudart_pick_image must stay inside the buffer (ASan) and return a sub-range of it. (The kernel names are the
-//     driver's to read now, tinynv_module_kernel_name; libicuda's fuzz_cubin covers that reader.)
-// Usage: fuzz_e [iterations]   (default 20000 of each; the count run is printed and 0 fails)
+
+
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,21 +20,20 @@ static int pick(int n) { return (int)(rnd() % (uint64_t)n); }
 static int fails;
 #define FAIL(...) do { if (fails++ < 20) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-// ---- 1. GEMM arguments
 
 enum { NBUF = 3 };
 static const size_t buf_bytes[NBUF] = { 4096, 64 * 1024, 1 << 20 };
 static char *bufs[NBUF];
 static float host_mem[4096];
 
-typedef struct { const float *p; int dev; size_t avail; } operand_t;   // avail: bytes from p to its allocation's end
+typedef struct { const float *p; int dev; size_t avail; } operand_t;
 static operand_t random_operand(void) {
   operand_t o = { NULL, 0, 0 };
   int r = pick(20);
-  if (r == 0) return o;                                                       // NULL
-  if (r == 1) { o.p = host_mem + pick(64); return o; }                        // host memory
+  if (r == 0) return o;
+  if (r == 1) { o.p = host_mem + pick(64); return o; }
   int b = pick(NBUF);
-  size_t off = (size_t)pick((int)(buf_bytes[b] / 4) + 8) * 4;                 // inside, or up to 8 floats past the end
+  size_t off = (size_t)pick((int)(buf_bytes[b] / 4) + 8) * 4;
   o.p = (const float *)(bufs[b] + off); o.dev = off < buf_bytes[b]; o.avail = o.dev ? buf_bytes[b] - off : 0;
   return o;
 }
@@ -52,9 +42,9 @@ static int rand_ld(int need) { int r = pick(8); return r == 0 ? need - pick(3) -
 static cublasOperation_t rand_op(void) { int r = pick(12); return r == 0 ? (cublasOperation_t)(3 + pick(5)) : (cublasOperation_t)(r % 3); }
 static long long rand_stride(void) { int r = pick(8); return r == 0 ? -(long long)pick(100) - 1 : r == 1 ? 0 : pick(4096); }
 
-// cuBLAS's contract for C = alpha op(A) op(B) + beta C, column-major, alpha/beta read on the host
+
 static int max1(int v) { return v > 1 ? v : 1; }
-static long long span(long long rows, long long cols, long long ld, int batch, long long stride) {   // elements; -1: invalid
+static long long span(long long rows, long long cols, long long ld, int batch, long long stride) {
   if (!rows || !cols || !batch) return 0;
   long long e = (cols - 1) * ld + rows;
   if (batch > 1) { if (stride < 0) return -1; e += (long long)(batch - 1) * stride; }
@@ -109,7 +99,6 @@ static int gemm_fuzz(cublasHandle_t h, int iters) {
   return ran;
 }
 
-// ---- 2. fatbin and cubin parsing
 
 static void put16(unsigned char *p, uint16_t v) { memcpy(p, &v, 2); }
 static void put32(unsigned char *p, uint32_t v) { memcpy(p, &v, 4); }
@@ -127,7 +116,7 @@ static int fatbin_fuzz(int iters) {
   put32(seed, 0xBA55ED50u); put16(seed + 4, 1); put16(seed + 6, 16); put64(seed + 8, eh + clen);
   put16(seed + 16, 2); put32(seed + 20, (uint32_t)eh); put64(seed + 24, clen); put32(seed + 44, 120);
   memcpy(seed + 16 + eh, cubin, clen);
-  // the ELF header's section-table fields, where a lie sends a reader off the end
+
   uint64_t shoff; memcpy(&shoff, cubin + 0x28, 8);
   int ran = 0, images = 0;
   for (int it = 0; it < iters; it++) {
@@ -138,15 +127,15 @@ static int fatbin_fuzz(int iters) {
     for (int j = 0; j < muts; j++) {
       size_t at;
       int where = pick(5);
-      if (where == 0) at = (size_t)pick(16 + (int)eh);                                     // fatbin and entry headers
-      else if (where == 1) at = 16 + eh + (size_t)pick(64);                               // the ELF header
-      else if (where == 2 && shoff < clen) at = 16 + eh + shoff + (size_t)pick(64 * 8);   // the first section headers
+      if (where == 0) at = (size_t)pick(16 + (int)eh);
+      else if (where == 1) at = 16 + eh + (size_t)pick(64);
+      else if (where == 2 && shoff < clen) at = 16 + eh + shoff + (size_t)pick(64 * 8);
       else at = (size_t)pick((int)len);
       if (at >= len) continue;
       int r = pick(4);
       b[at] = r == 0 ? 0xff : r == 1 ? 0 : (unsigned char)rnd();
     }
-    if (len >= 16) {   // header size + fatbin size bound the walk (clang's fatbin has no other length): keep them to the buffer
+    if (len >= 16) {
       uint16_t hs; memcpy(&hs, b + 6, 2);
       if (hs > len) { hs = 16; put16(b + 6, hs); }
       put64(b + 8, len - hs);

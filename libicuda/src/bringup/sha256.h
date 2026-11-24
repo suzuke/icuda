@@ -1,9 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/sha256.h.
-// Audit: docs/audit/C-bringup.md (sha256.c: keep).
-// Port (phase 1b skeleton): moved onto icuda_pci.h per libicuda/docs/transport.md; audit findings are NOT fixed here.
-// Lines the port had to touch that carry a finding say so with an "AUDIT <module>-<id>" marker
-// (libicuda/docs/port-status.md). Macuda line numbers in markers and audits refer to the origin file.
-// SHA-256 over a buffer. Used to check firmware images before they are handed to the GPU's secure boot.
+
+
 #ifndef TINYNV_SHA256_H
 #define TINYNV_SHA256_H
 #include <stddef.h>

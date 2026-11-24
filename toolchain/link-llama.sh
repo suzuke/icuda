@@ -1,25 +1,6 @@
 #!/bin/bash
-# toolchain/link-llama.sh - link one llama.cpp CMake executable target against ggml's CUDA backend built through tinycc,
-# the CUDA shim and libicuda, instead of macuda's libtinynv. CMake's own link line for the CPU-only static tree is
-# replayed with, ahead of libggml.a: the CUDA registry object, libggml-cuda.a, the shim's cudart and cublas archives,
-# libicuda.a, and LLVM's demangler.
-# Origin: macuda cuda-shim/build/link-null.sh @ 4dfe821. Audit E/F row "build/link-null.sh": rewrite (M16).
-# Changes (M16):
-#   link.txt is parsed into an argv by Python's shlex and edited as a list (insert after argv[0], replace the -o operand,
-#   insert before the one libggml.a); the result runs as an argv, never through sed + eval, so '&', '#' or spaces in a
-#   path cannot corrupt it. A link.txt that is not exactly one plain command is refused.
-#   no Homebrew Cellar retargeting and no /opt/homebrew: dylib dependencies are refused instead, before and after the
-#   link (otool -L must list only /usr/lib and /System), unless ICUDA_ALLOW_DYLIB=1. Configure llama.cpp with
-#   LLAMA_OPENSSL=OFF (toolchain/llama.sh does) so there is none.
-#   precheck (macuda cuda-shim/Makefile `coverage`): every cuda*/cublas* symbol libggml-cuda.a needs is defined by the
-#   shim archives, or nothing is linked; the output is written to a temporary name and renamed on success.
-# Usage: link-llama.sh --arch A --llama-build <dir> --target-dir <e.g. tools/server> --target <e.g. llama-server> --out <file> [--dry-run]
-# Environment:
-#   ICUDA_LIB_DIR      directory holding the driver and shim archives (required)
-#   ICUDA_DRIVER_LIB   driver archive name   (default libicuda.a; PLANNED name, the driver port is in progress)
-#   ICUDA_CUDART_LIB   cudart shim archive   (default libicudart.a; PLANNED name)
-#   ICUDA_CUBLAS_LIB   cublas shim archive   (default libicublas.a; PLANNED name)
-#   ICUDA_ALLOW_DYLIB=1  accept non-system dylibs in the link (the binary is then not relocatable)
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -53,7 +34,7 @@ RT=$ICUDA_LIB_DIR/${ICUDA_CUDART_LIB:-libicudart.a}
 BL=$ICUDA_LIB_DIR/${ICUDA_CUBLAS_LIB:-libicublas.a}
 DEM=$ICB_LLVM/lib/libLLVMDemangle.a
 linktxt=$lb/$tdir/CMakeFiles/$target.dir/link.txt
-# static archive order: ggml-cuda needs ggml core and the shim; the shim needs the driver; demangle is the shim's
+
 extra=("$REG" "$GA" "$RT" "$BL" "$DRV" "$DEM")
 if [ "$ICB_DRY" = 1 ]; then
   sysroot='<sdk.sh>'
@@ -61,7 +42,7 @@ else
   sysroot=${ICUDA_SYSROOT:-$(bash "$ICB_DIR/sdk.sh")}
   [ -f "$linktxt" ] || icb_die "no link line at $linktxt (build the target in the CPU-only tree first: toolchain/llama.sh)"
   for f in "${extra[@]}"; do [ -f "$f" ] || icb_die "missing link input $f"; done
-  # coverage: what libggml-cuda.a needs from CUDA, the shim must define
+
   nm=$ICB_LLVM/bin/llvm-nm
   need=$("$nm" -u "$GA" 2>/dev/null | awk '{print $NF}' | grep -E '^_(cuda|cublas|__cuda)[A-Za-z_]' | sort -u)
   have=$("$nm" --defined-only "$RT" "$BL" 2>/dev/null | awk '$2 ~ /^[TD]$/ {print $3}' | sort -u)

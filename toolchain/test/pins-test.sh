@@ -1,10 +1,6 @@
 #!/bin/bash
-# shellcheck disable=SC2016  # the $ in the sed programs below is sed's last-line address, not a shell expansion
-# toolchain/test/pins-test.sh - pins.env holds pins only: an allowlist of keys, each once, values from the file alone,
-# and nothing in it can loosen a check (ICUDA_ALLOW_*, ICUDA_CUDA_IMAGE). Checks run in the C locale.
-# New file. Runs fetch-cuda-headers.sh --dry-run on a copy of the toolchain with a pins.env edited per case, and a
-# stand-in `docker` on PATH that only logs (no container runtime is called). Prints "N checks run, F failed".
-# Usage: pins-test.sh [<directory holding lib.sh, pins.env, container-runtime.sh, fetch-cuda-headers.sh>]
+
+
 set -u
 case "${1:-}" in -h|--help) sed -n '/^# [a-z]*\//,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;; esac
 tool=${1:-$(cd "$(dirname "$0")/.." && pwd -P)}
@@ -15,7 +11,7 @@ mkdir -p "$T/bin" "$T/tc"
 printf '#!/bin/sh\necho "docker $*" >> "%s/docker.log"\nexit 1\n' "$T" > "$T/bin/docker"; chmod +x "$T/bin/docker"
 D=$(sed -n 's/^ICUDA_CUDA_IMAGE_DIGEST=//p' "$tool/pins.env")
 n=0 f=0
-# check <name> <expect pass|fail> <keyword> <sed program applied to pins.env, or ''> [env assignments...]
+
 check() {
   local name=$1 want=$2 key=$3 prog=$4 out rc; shift 4
   cp "$tool/lib.sh" "$tool/container-runtime.sh" "$tool/fetch-cuda-headers.sh" "$T/tc/"

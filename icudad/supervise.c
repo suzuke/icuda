@@ -1,59 +1,6 @@
-// icuda-supervise: the parent launchd keeps alive (launchd/, phase 1). It starts icudad, waits on it, and the moment
-// icudad is gone by anything but its own verified exit 0, it runs the one-shot bus-master clear (icuda-bmclear) on the
-// server's socket, then exits so that launchd starts the pair again.
-//
-//   icuda-supervise --bmclear PATH (--sock PATH | --real) [--grace-s N] [--clear-deadline-ms N] [--no-clear-first]
-//                   [--server APP --snapshot-dir DIR [--server-wait-ms N]] -- ICUDAD [ICUDAD ARGS...]
-// Optional server ownership is implemented in server_owner.inc and documented in launchd/README.md.
-//
-// WHY A PARENT AND NOT launchd ALONE. launchd has no "run this when the job exits abnormally" hook (launchd.plist(5):
-// KeepAlive only restarts, throttled to once every ThrottleInterval, 10 s by default). The clear must come at once:
-// when icudad dies its upstream closes, server.c ends the session and the dext's Stop_Impl completes every DMA mapping
-// with bus mastering still on (TinyGPUDriverUserClient.cpp:78-97), and macuda saw DART faults 52 ms after a server's
-// session ended under a decoding card, a panic within about 30 s. A restarted icudad clearing at its start would come
-// 10 s late at best, and never if it fails to start. This parent is already waiting: kevent(EVFILT_PROC, NOTE_EXIT)
-// wakes it, and the clear is spawned before anything else is done.
-//
-// WHAT IT IS, kept small: one thread, no socket of its own (the clear's connection is the clear's), no signal handler
-// (signals are read from a kqueue, EVFILT_SIGNAL, with their delivery ignored), nothing in its descriptors reaches its
-// children (POSIX_SPAWN_CLOEXEC_DEFAULT; stdin /dev/null, stdout and stderr shared, which launchd points at the log).
-// In the default mode it never starts a server. The opt-in mode additionally owns and signals its own server child.
-//
-// THE STEPS
-//   1 the socket: --sock PATH, or --real (${DARWIN_USER_TEMP_DIR}tinygpu.sock from confstr, what launchd uses: launchd's
-//     environment cannot move it). If it is the real server's socket, ICUDA_BMCLEAR_REAL_OK=1 must be set (the clear's
-//     own opt-in, which the clear checks again), else exit 2 before anything runs: a supervisor that could not clear
-//     after a crash must not start icudad. icudad's argv must not carry --upstream: the supervisor appends
-//     "--upstream SOCK" itself, so icudad and the clear can never be pointed at two different servers.
-//   2 clear first (unless --no-clear-first): the clear must verify before icudad starts. It covers a
-//     supervisor that was itself killed with icudad (launchd's SIGKILL of the job's process group after ExitTimeOut, a
-//     user's kill -9), which left nobody to clear; and the dext turns bus mastering on at its own start
-//     (TinyGPUDriver.cpp:57-60). If a stop arrives during this clear, exit 0 only when the clear verified; otherwise 3.
-//   3 icudad: posix_spawn, default signal actions, an empty mask, the same process group and stdio as the supervisor's.
-//     It watches its parent; if the supervisor exits, it stops serving and clears its own still-open session.
-//   4 a stop (SIGTERM, SIGINT, SIGHUP, SIGQUIT and the other catchable signals icudad itself treats as a stop) is passed
-//     on to icudad as the same signal; icudad then clears, reads back and exits 0, or stays WEDGED retrying. THE STOP
-//     GRACE: --grace-s after the first stop (default 100), if icudad still runs, the supervisor SIGKILLs it and runs the
-//     clear. That is the operator's choice (b) in icudad's header (kill, then the one-shot clear at once, accepting the
-//     window between the two), made automatically, because the alternative is worse: launchd's own SIGKILL after
-//     ExitTimeOut takes the whole process group, icudad and this supervisor, and then nobody clears at all. So the
-//     grace plus the clear's hard bound must end before ExitTimeOut: the plist sets ExitTimeOut 150, with grace 100 and
-//     the clear's 20 s deadline (34.5 s hard bound, below), and test/install-test.sh checks that sum on the plist the
-//     installer writes. The grace is above icudad's own worst stop with its default deadlines (75 s, icudad.c header).
-//   5 icudad gone. Exit 0 is icudad's own verified clear (it exits 0 only after reading bit 2 back clear, or in
-//     --readonly, which maps no DMA): nothing to do, exit 0, and launchd (KeepAlive SuccessfulExit=false) leaves it
-//     stopped. ANYTHING ELSE runs the clear at once, before the log line: a signal (SIGKILL, SIGSEGV, SIGABRT, ...), exit
-//     1 (the server ended the session, or a failed start: harmless to clear after), exit 2 (refused to start:
-//     harmless too). If the child cannot be reaped, attempt the bounded clear and exit 3 regardless of the result.
-//     Fail-safe: one rule, no list of exit codes to keep in step with icudad.
-//   6 the clear is waited on up to its hard bound (the deadline + 2 x 5 s calls + 3 s, plus 1.5 s); past that it is
-//     SIGKILLed (it never got that far in any test: it has an alarm of its own). Signals meanwhile are noted, not
-//     passed on: there is nobody left to pass them to, and the clear is the one thing that must finish.
-//
-// EXIT STATUS: 0 icudad exited 0 (its own verified clear); 1 icudad ended otherwise, and the clear read bus mastering
-// back off; 3 a clear did NOT confirm it off, or the icudad child could not be reaped (even if the clear verified);
-// 2 usage or a refused setup (nothing started); 4 icudad could not be started (the clear first still ran).
-// Every exit but 0 makes launchd start the pair again after ThrottleInterval.
+
+
+
 #include "../common/tg.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -71,10 +18,10 @@
 extern char **environ;
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void say(const char *fmt, ...) {   // one write per line, with the time: launchd's log has none of its own
+static void say(const char *fmt, ...) {
   char line[2048], ts[32];
   struct timespec rt;
-  clock_gettime(CLOCK_REALTIME, &rt);   // milliseconds: a kill-to-clear order against kernel DART lines needs them
+  clock_gettime(CLOCK_REALTIME, &rt);
   time_t now = rt.tv_sec;
   struct tm tm;
   strftime(ts, sizeof(ts), "%F %T", localtime_r(&now, &tm));
@@ -111,8 +58,7 @@ static unsigned long arg_num(const char *name, const char *v, unsigned long lo, 
   return (unsigned long)x;
 }
 
-// the signals icudad treats as a stop (icudad.c TERM_SIGS), which the supervisor passes on; SIGTRAP and SIGSYS are left
-// out (from another process they are a stop for icudad too, but launchd never sends them)
+
 static const int STOP_SIGS[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGEMT};
 #define NSTOP ((int)(sizeof(STOP_SIGS) / sizeof(STOP_SIGS[0])))
 static const char *sname(int s) {
@@ -146,7 +92,7 @@ static int g_kq = -1;
 static const char *g_bmclear, *g_sock;
 static unsigned long g_clear_deadline_ms = 20000;
 
-// spawn argv with default signal actions, an empty mask, stdin /dev/null, nothing else inherited but stdout/stderr
+
 static int spawn(pid_t *pid, char *const argv[]) {
   posix_spawnattr_t at;
   posix_spawn_file_actions_t fa;
@@ -168,7 +114,7 @@ static int spawn(pid_t *pid, char *const argv[]) {
   posix_spawnattr_destroy(&at);
   return rc;
 }
-// A failed registration does not prove the child exited. Fall back to bounded waitpid polling while still handling signals.
+
 static int watch_exit(pid_t pid) {
   struct kevent ch;
   EV_SET(&ch, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
@@ -181,10 +127,9 @@ static void describe(int st, char *out, size_t n) {
   else if (WIFSIGNALED(st)) snprintf(out, n, "died of %s (signal %d)%s", sname(WTERMSIG(st)), WTERMSIG(st), WCOREDUMP(st) ? ", core dumped" : "");
   else snprintf(out, n, "ended (status %#x)", st);
 }
-// wait for pid on the kqueue until deadline_ms (0: no deadline). A stop signal that arrives is recorded in *sig (the
-// first one) and, with fwd, passed on to pid; with fwd the wait then returns 2, so the caller can start its grace.
-// 1 exited (*st filled), 0 the deadline passed, 2 a stop came (fwd only), 3 exit could not be reaped safely.
-static int g_stop_seen;   // a stop came while nothing could take it (the clear running)
+
+
+static int g_stop_seen;
 #ifndef SUP_REAP_MS
 #define SUP_REAP_MS 2000
 #endif
@@ -238,7 +183,7 @@ static int wait_child(pid_t pid, uint64_t deadline_ms, int fwd, int poll_exit, i
   }
 }
 
-// THE CLEAR: icuda-bmclear on the socket, waited on to its hard bound. Its exit status (0: off and read back), or -1.
+
 static int run_clear(const char *why, uint64_t t_seen) {
   char dl[32];
   snprintf(dl, sizeof(dl), "%lu", g_clear_deadline_ms);
@@ -250,7 +195,7 @@ static int run_clear(const char *why, uint64_t t_seen) {
   say("one-shot clear started (pid %d) %llu ms after observing %s: %s --sock %s --deadline-ms %s", (int)pid, (unsigned long long)(t0 - t_seen), why, g_bmclear,
       g_sock, dl);
   int poll_exit = watch_exit(pid);
-  // the clear's own alarm: deadline + 2 x 5 s calls + 3 s (icudad/bmclear.c); 1.5 s more here
+
   uint64_t bound = t0 + g_clear_deadline_ms + 2 * 5000 + 3000 + 1500;
   int st = 0, sig = 0;
   int waited = wait_child(pid, bound, 0, poll_exit, &sig, &st);
@@ -273,9 +218,7 @@ static int run_clear(const char *why, uint64_t t_seen) {
   return x;
 }
 
-// An exit notification without a reap cannot prove a clean exit. Attempt the bounded clear even if the old
-// session is still live: the one-client server queues it, and the helper fails without writing if it is not served.
-// Whether that attempt verifies the clear or not, preserve exit 3 so launchd and the operator see the uncertainty.
+
 static int clear_unreaped(pid_t pid) {
   char why[128];
   snprintf(why, sizeof(why), "icudad (pid %d) could not be reaped", (int)pid);
@@ -321,8 +264,8 @@ int main(int argc, char **argv) {
     if (owner_canonical_socket(g_sock, owner_sock, sizeof(owner_sock)) || (!real && strcmp(g_sock, owner_sock))) {
       say("refusing: owned server socket path must be absolute and canonical, with an existing canonical parent"); return 2;
     }
-    // --real is generated from confstr, whose /var spelling can be a symlink on macOS; give the server and lsof
-    // the same canonical spelling while the existing real-socket checks still recognize it.
+
+
     g_sock = owner_sock;
   }
   if (server_app && (!clear_first || !snapshot_dir || snapshot_dir[0] != '/' || server_app[0] != '/' || access(server_app, X_OK))) {
@@ -342,7 +285,7 @@ int main(int argc, char **argv) {
         "is not started", g_sock, TG_REAL_BMCLEAR_ENV);
     return 2;
   }
-  // signals: delivery ignored (so none can end or interrupt this process), each one read from the kqueue
+
   signal(SIGPIPE, SIG_IGN);
   if ((g_kq = kqueue()) < 0) { say("kqueue: %s", strerror(errno)); return 2; }
   fcntl(g_kq, F_SETFD, FD_CLOEXEC);
@@ -378,7 +321,7 @@ int main(int argc, char **argv) {
     }
     if (first_clear != 0) { say("first clear did NOT confirm bus master off: not starting icudad; exiting 3"); return 3; }
   }
-  // icudad watches this exact parent and clears its own upstream if the supervisor disappears.
+
   int n = argc - iarg;
   char **iv = calloc((size_t)n + 5, sizeof(char *));
   if (!iv) { say("out of memory"); return 2; }
@@ -421,7 +364,7 @@ int main(int argc, char **argv) {
   char d[96], why[160];
   describe(st, d, sizeof(d));
   snprintf(why, sizeof(why), "icudad (pid %d) %s", (int)ip, d);
-  int x = run_clear(why, t_gone);   // first, before anything else is logged
+  int x = run_clear(why, t_gone);
   say("%s; the one-shot clear %s", why, x == 0 ? "read bus master back off: exiting 1 (launchd starts the pair again)" : "did NOT confirm bus master off: exiting 3");
   return x == 0 ? 1 : 3;
 }

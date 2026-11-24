@@ -10,7 +10,7 @@ cp "$R/toolchain/fetch-model.sh" "$R/toolchain/lib.sh" "$R/toolchain/pins.env" "
 printf 'fixture model bytes\n' > "$T/src/model"
 sha=$(shasum -a 256 "$T/src/model" | cut -d' ' -f1); size=$(wc -c < "$T/src/model" | tr -d ' ')
 E="ICUDA_TEST_MODEL_SHA256=$sha ICUDA_TEST_MODEL_SIZE=$size"
-# A killed prior fetch leaves a partial behind. A recent partial may be active.
+
 stale="$T/repo/models/.qwen2.5-0.5b-instruct-q8_0.gguf.part.stale1"
 legacy="$T/repo/models/.part.stale2"
 recent="$T/repo/models/.qwen2.5-0.5b-instruct-q8_0.gguf.part.recent"

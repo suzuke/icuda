@@ -1,9 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_fw.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// The hash and the firmware reader, checked on their own.
-//
-// The hash matters more than it looks: it is the only thing standing between a wrong or tampered file on disk and code
-// the GPU's secure boot executes. So it is checked against the published NIST vectors rather than against itself, and
-// the loader is checked to refuse a file whose contents do not match what was asked for.
+
+
 #include "fw.h"
 #include "sha256.h"
 #include "nv_io.h"
@@ -39,7 +36,7 @@ static void hash_vectors(void) {
   printf("sha-256: %zu published vectors, including the one million byte one\n", sizeof(VECTORS) / sizeof(*VECTORS));
 }
 
-// Each image the two boot paths and the unload use, loaded through the same call the driver makes, then taken apart.
+
 static void firmware(void) {
   printf("firmware root: %s\n", *tinynv_fw_root() ? tinynv_fw_root() : "(nowhere configured)");
   struct { const char *dir, *name, *sha, *section; } want[] = {
@@ -53,7 +50,7 @@ static void firmware(void) {
     tinynv_blob_t b;
     if (tinynv_fw_load(want[i].dir, want[i].name, want[i].sha, &b)) {
       printf("%-28s %s\n", want[i].name, tinynv_last_error());
-      // not finding the firmware is a failure unless the reduced run was actually asked for
+
       CHECK(getenv("TINYNV_ALLOW_NO_FIRMWARE"), "%s is missing; run toolchain/fetch-firmware.sh or set TINYNV_ALLOW_NO_FIRMWARE=1",
             want[i].name);
       continue;
@@ -66,12 +63,12 @@ static void firmware(void) {
       printf(", section %s %zu bytes", want[i].section, n);
       const uint8_t *q;
       size_t m;
-      // a name that is a prefix of a real section must not match it: firmware sections are picked by exact name
+
       CHECK(tinynv_elf_section(&b, ".fwimag", &q, &m), "a prefix matched a section name in %s", want[i].name);
     }
     printf("\n");
 
-    // the version is the content, so a wrong hash has to be refused however plausible the file looks
+
     tinynv_blob_t again;
     CHECK(tinynv_fw_load(want[i].dir, want[i].name, "00000000000000000000000000000000000000000000000000000000deadbeef", &again),
           "%s was accepted under the wrong hash", want[i].name);

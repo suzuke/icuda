@@ -1,21 +1,6 @@
 // Ported from macuda 523fe40 cuda-shim/libtinynv/src/pci_replay.c (audit verdict: keep, fix L13).
-//
-// Replay backend: the driver runs against a recorded boot instead of a GPU. Reads are answered with the bytes hardware
-// gave the python driver; writes are compared against what it wrote. Matching is semantic, not positional (a read looks
-// ahead for the same resource and offset, a differing poll count is not a divergence, recorded addresses are handed
-// back), exactly as in macuda; see the comments on take_matching.
-//
-// Ops keep macuda's semantics under the status-returning interface: a divergence is COUNTED and the op returns ICD_OK
-// (a read with no recorded answer reads all ones), so a run collects every divergence rather than stopping at the
-// first; icd_replay_stats is the verdict. A trace that cannot be parsed within bounds is refused at open.
-//
-// L13, fixed: every number is parsed strictly (whole token, no sign, no overflow) and bounded; a known operation with
-// fields missing or malformed refuses the trace (macuda skipped it silently, which moved every later match); op names
-// match exactly (macuda matched by prefix: "m" was an mmior); a blob range is checked without wrapping; a DMA line's
-// page count is bounded and its addresses cannot wrap; every allocation is checked; ftell and fread failures refuse
-// the open; TINYNV_REPLAY_WINDOW is range-checked; a line longer than ICD_REPLAY_MAX_LINE keeps only its whole
-// leading fields (macuda's fgets split it, and parsed the rest as another line); window bounds are the core's
-// (icd_bar_open); the icd_replay_* calls refuse a device that is not a replay.
+
+
 #include "../include/icuda_replay.h"
 #include "internal.h"
 #include <errno.h>
@@ -28,15 +13,13 @@ typedef enum { OP_CFGR, OP_CFGW, OP_BARI, OP_MMIOR, OP_MMIOW, OP_MEMR, OP_MEMW, 
 
 typedef struct {
   opkind_t kind;
-  int res;          // bar index, or dma chunk id, or -1
+  int res;
   uint64_t off, len, blob_off, hash, val, arg;
-  int count;        // a coalesced read serves its bytes this many times
+  int count;
   int line;
 } rop_t;
 
-// One place the driver has read, the last value it saw there, and whether anything has been written to it since (a
-// read the oracle does after writing a place is a read-back; skipping one of those is not skipping a surplus re-read).
-// A config read also keeps the value and size it was answered with, for a timed read to be answered from (u_cfg_rd_timed).
+
 typedef struct { int res, used, written_since_read, read; uint64_t off, hash, val, len; size_t forgiven; } held_t;
 
 typedef struct {
@@ -47,7 +30,7 @@ typedef struct {
   size_t blob_len;
   size_t window;
   int submission_recorded;
-  int live;   // "# icuda-record: live": recorded by libicuda's recorder on a live session (pci_record.c)
+  int live;
   int echo;
   size_t consumed, skipped, skipped_writes, divergences;
   size_t ops_done;
@@ -57,7 +40,7 @@ typedef struct {
   unsigned char expect_hit[8];
   size_t nexpect, expected_diffs;
   size_t forgiven_readbacks;
-  size_t timed_held;   // timed config reads answered from the held value, the cursor left where it was
+  size_t timed_held;
   int forgiven[64], forgiven_res[64];
   uint64_t forgiven_off[64];
   unsigned char forgiven_is_bar_query[64];
@@ -66,7 +49,7 @@ typedef struct {
   size_t nheld, held_cap;
   int books_broken, oom;
   char first_divergence[256];
-  icd_lock_t lock;   // the replay's state is one cursor: every op and every icd_replay_* call holds this
+  icd_lock_t lock;
   icd_dev_t dev;
 } replay_t;
 
@@ -76,15 +59,15 @@ static const char *kind_name(opkind_t k) {
   return names[k];
 }
 
-static opkind_t kind_of(const char *s) {   // exactly: macuda's strncmp(s, name, strlen(s)) took "m" for mmior
+static opkind_t kind_of(const char *s) {
   static const char *names[] = {"cfgr", "cfgw", "bari", "mmior", "mmiow", "memr", "memw", "dma", "reset"};
   for (int k = 0; k < OP_OTHER; k++) if (!strcmp(s, names[k])) return (opkind_t)k;
   return OP_OTHER;
 }
 
-// a whole token as an unsigned number (base 0: 0x.., 0.., decimal), no sign, no overflow
+
 static int num(const char *s, uint64_t *v) {
-  if (!s || *s < '0' || *s > '9') return 0;   // strtoull would skip any leading white space and take a sign after it
+  if (!s || *s < '0' || *s > '9') return 0;
   char *e;
   errno = 0;
   unsigned long long x = strtoull(s, &e, 0);
@@ -101,7 +84,7 @@ static int dec(const char *s, uint64_t max, uint64_t *v) {
   *v = x;
   return 1;
 }
-// "bar:3" / "mem:12" -> 3 / 12, bounded
+
 static int res_of(const char *tok, int *res) {
   uint64_t v;
   if ((strncmp(tok, "bar:", 4) && strncmp(tok, "mem:", 4)) || !dec(tok + 4, ICD_REPLAY_MAX_RES, &v)) return 0;
@@ -109,7 +92,7 @@ static int res_of(const char *tok, int *res) {
   return 1;
 }
 
-// 1 an operation, 0 a line that is not one (blank, comment, unknown word), -1 a known operation that does not parse
+
 static int parse_line(char *line, int lineno, rop_t *op) {
   char *save = NULL, *tok = strtok_r(line, " \t\r", &save);
   if (!tok || *tok == '#') return 0;
@@ -132,30 +115,30 @@ static int parse_line(char *line, int lineno, rop_t *op) {
   }
   uint64_t r;
   switch (op->kind) {
-  case OP_CFGR: case OP_CFGW:   // cfg? <off> <size> <val>
+  case OP_CFGR: case OP_CFGW:
     return n >= 3 && num(f[0], &op->off) && num(f[1], &op->len) && num(f[2], &op->val) ? 1 : -1;
-  case OP_BARI:                 // bari <bar> <base> <size>
+  case OP_BARI:
     if (n < 3 || !num(f[0], &r) || r >= ICD_MAX_BARS || !num(f[1], &op->val) || !num(f[2], &op->len)) return -1;
     op->res = (int)r;
     return 1;
-  case OP_MMIOR: case OP_MEMR:  // mmior bar:<n> <off> <len> <blob_off> <hash>
+  case OP_MMIOR: case OP_MEMR:
     return n >= 5 && res_of(f[0], &op->res) && num(f[1], &op->off) && num(f[2], &op->len) && num(f[3], &op->blob_off) &&
            num(f[4], &op->hash) ? 1 : -1;
-  case OP_MMIOW: case OP_MEMW:  // mmiow bar:<n> <off> <len> <hash> [hex]
+  case OP_MMIOW: case OP_MEMW:
     return n >= 4 && res_of(f[0], &op->res) && num(f[1], &op->off) && num(f[2], &op->len) && num(f[3], &op->hash) ? 1 : -1;
-  case OP_DMA:                  // dma mem:<n> <size> <npages> [<p0> ...]
+  case OP_DMA:
     if (n < 3 || !res_of(f[0], &op->res) || !num(f[1], &op->len) || !num(f[2], &op->arg)) return -1;
-    if (op->arg < 1 || op->arg > ICD_DMA_MAX / 0x1000) return -1;   // macuda: unbounded, calloc unchecked
-    if (op->len < 1 || op->len > op->arg * 0x1000) return -1;        // the recorded size must fit its pages
+    if (op->arg < 1 || op->arg > ICD_DMA_MAX / 0x1000) return -1;
+    if (op->len < 1 || op->len > op->arg * 0x1000) return -1;
     if (n > 3 && !num(f[3], &op->val)) return -1;
-    if (op->val > UINT64_MAX - op->arg * 0x1000) return -1;          // the page addresses would wrap
+    if (op->val > UINT64_MAX - op->arg * 0x1000) return -1;
     return 1;
   case OP_RESET: return 1;
   default: return 0;
   }
 }
 
-// FNV-1a, the same the recorder used
+
 static uint64_t fnv1a(const void *data, size_t n) {
   const uint8_t *p = data;
   uint64_t h = 0xcbf29ce484222325ull;
@@ -182,7 +165,7 @@ static void diverge(replay_t *r, const char *fmt, ...) {
 
 static int is_write(opkind_t k) { return k == OP_MMIOW || k == OP_MEMW || k == OP_CFGW; }
 
-// The cursor moves for exactly three reasons (finished, stepped over, gapped); the books are checked on every move.
+
 static void audit(replay_t *r, const char *where) {
   if (r->books_broken) return;
   size_t want = r->ops_done + r->skipped + r->gap_ops;
@@ -193,10 +176,7 @@ static void audit(replay_t *r, const char *where) {
           where, r->cursor, r->ops_done, r->skipped, r->gap_ops, want);
 }
 
-// A config read is a query too, but only in a live libicuda recording: there the driver's start-up wait checks
-// PCI_COMMAND every quarter second of WALL time (gsp.c rpc_wait, live cards only), so how many of those reads the
-// recording holds depends on how fast the card was, and a replay that runs faster makes fewer. Each one it skips must
-// still be a place and value it already read. In the oracle's traces (no such line) nothing changes.
+
 static int is_query_of(const replay_t *r, opkind_t k) { return k == OP_MMIOR || k == OP_MEMR || k == OP_BARI || (r->live && k == OP_CFGR); }
 static uint64_t answer_of(const rop_t *op) {
   return op->kind == OP_BARI ? op->val ^ (op->len * 0x9e3779b97f4a7c15ull) : op->kind == OP_CFGR ? op->val ^ (op->len << 40) : op->hash;
@@ -211,7 +191,7 @@ static size_t held_slot(const replay_t *r, int res, uint64_t off) {
 static int held_grow(replay_t *r) {
   size_t old_cap = r->held_cap, cap = old_cap ? old_cap * 2 : 1024;
   held_t *old = r->held, *nw = cap > old_cap ? calloc(cap, sizeof(*nw)) : NULL;
-  if (!nw) {   // macuda: unchecked. Without a table nothing more is forgiven, which can only add divergences
+  if (!nw) {
     if (!r->oom) diverge(r, "replay: out of memory for the table of places read");
     r->oom = 1;
     return -1;
@@ -241,9 +221,7 @@ static void remember(replay_t *r, const rop_t *op) {
   r->held[i].len = op->len;
 }
 
-// Look ahead for the next op of this kind on this resource and offset. Two things may be stepped over for free: a
-// read of the very place about to be read (a poll that span a different number of times), and a read whose place AND
-// value the driver already holds. Everything else stepped over is a divergence.
+
 static rop_t *take_matching(replay_t *r, opkind_t kind, int res, uint64_t off, int any_place) {
   audit(r, "arriving at an operation");
   size_t start_cursor = r->cursor;
@@ -295,8 +273,8 @@ static rop_t *take_next(replay_t *r, opkind_t kind) { return take_matching(r, ki
 static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   replay_t *r = d->ctx;
   rop_t *op = take(r, OP_CFGR, -1, off);
-  // the trace line the cursor is at (it used to print the cursor itself, an op index: on the card trace of 2026-11-21
-  // "near line 2184" was op 2184, which is line 2189)
+
+
   if (!op) {
     diverge(r, "no recorded config read of %#x (size %u) near line %d", off, size, r->cursor < r->nops ? r->ops[r->cursor].line : -1);
     *v = 0xffffffffu;
@@ -305,23 +283,14 @@ static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   if (op->len != size) {
     diverge(r, "line %d: config read of %#x was %llu bytes, we read %u", op->line, off,
             (unsigned long long)op->len, size);
-    // remember() saw the trace's width, not a value actually read by the driver at that width.
+
     if (r->held_cap) r->held[held_slot(r, -1, off)].read = 0;
   }
   *v = (uint32_t)op->val;
   return ICD_OK;
 }
-// A config read the driver declares as made on a wall-clock cadence (icd_cfg_rd_timed: the start-up wait's PCI_COMMAND
-// check, every quarter second of wall time on a live card). Where such a read falls among the polls around it, and how
-// many there are, depends on how fast the run is, so the replay makes them at other moments than the card did - in both
-// directions. Fewer is the step-over rule above (a recorded one passed by, a value already held). More, or the same
-// ones elsewhere, is this:
-//   - it never looks ahead and never moves the cursor, so it cannot drag the cursor over a poll (the card trace's
-//     0x41010 reads at lines 2174-2176) or take a recorded read that belongs to a later, ordinary check (2657);
-//   - it is answered with the value the driver already holds for that place, the same size, read and not written since;
-//   - only in a live libicuda recording, the only kind whose driver makes these reads.
-// Anything else is an ordinary config read, matched and diverging as one. Counted apart (timed_held), not as tolerated:
-// the number varies with the speed of the run, and nothing recorded is stepped over for it.
+
+
 static int u_cfg_rd_timed(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   replay_t *r = d->ctx;
   if (r->live && r->held_cap) {
@@ -341,7 +310,7 @@ static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t val) {
   else if (op->len != size || op->val != val)
     diverge(r, "line %d: config %#x was written %#llx (%llu bytes), we wrote %#x (%u bytes)", op->line, off,
             (unsigned long long)op->val, (unsigned long long)op->len, val, size);
-  // Invalidate any held config value touched by the actual write, including differently aligned offsets.
+
   if (r->held_cap) {
     uint32_t start = off >= 3 ? off - 3 : 0;
     for (uint32_t at = start; at < off + size; at++) {
@@ -355,7 +324,7 @@ static int u_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   replay_t *r = d->ctx;
   rop_t *op = take(r, OP_BARI, bar, 0);
   if (!op) return icd_fail(ICD_REFUSED, "replay: bar %d was never sized in the trace", bar);
-  *base = op->val;   // the recorded address, so the driver embeds the same one the trace did
+  *base = op->val;
   *size = op->len;
   return ICD_OK;
 }
@@ -391,7 +360,7 @@ static int u_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   if (op->len != n) diverge(r, "line %d: recorded write is %llu bytes, we wrote %zu", op->line, (unsigned long long)op->len, n);
   else if (op->hash != h) {
     for (size_t i = 0; i < r->nexpect; i++)
-      if (r->expect_line[i] == op->line) {   // a declared difference: counted apart, never hidden
+      if (r->expect_line[i] == op->line) {
         r->expect_hit[i] = 1;
         r->expected_diffs++;
         if (getenv("TINYNV_REPLAY_ALL"))
@@ -420,20 +389,20 @@ static int rp_bar_open(icd_dev_t *d, int bar, uint64_t off, uint64_t size, icd_b
 }
 static int u_dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
   replay_t *r = d->ctx;
-  rop_t *op = take_next(r, OP_DMA);   // matched by order: the driver asks for "another host buffer"
+  rop_t *op = take_next(r, OP_DMA);
   if (!op) return icd_fail(ICD_REFUSED, "replay: no recorded dma allocation left for %zu bytes", size);
   if (op->len != size) diverge(r, "line %d: recorded dma is %llu bytes, we asked for %zu", op->line, (unsigned long long)op->len, size);
-  // a buffer smaller than asked would be overrun by a caller that trusts its own size: refused, never handed out
+
   if (op->arg < (size + 0xfff) / 0x1000)
     return icd_fail(ICD_REFUSED, "replay: line %d: the recorded dma has %llu pages, %zu bytes were asked for", op->line,
                     (unsigned long long)op->arg, size);
-  size_t npages = (size_t)op->arg;   // 1 .. ICD_DMA_MAX / 4 KB, and p0 + npages pages does not wrap (parse_line)
+  size_t npages = (size_t)op->arg;
   void *va = calloc(npages, 0x1000);
   uint64_t *pages = calloc(npages, sizeof(uint64_t));
   if (!va || !pages) { free(va); free(pages); return icd_fail(ICD_EFULL, "replay: no memory for a %zu-page dma buffer", npages); }
   for (size_t i = 0; i < npages; i++) pages[i] = op->val + i * 0x1000;
   *out = (icd_dma_t){.va = va, .size = npages * 0x1000, .pages = pages, .npages = npages, .ctx = r};
-  // the recording names each host buffer: the view carries that name, and every write into it is checked
+
   out->view = (icd_bar_t){.ptr = NULL, .base = 0, .size = out->size, .index = op->res, .flags = ICD_WIN_HOST, .dev = d, .ops = &rp_bar_ops};
   return ICD_OK;
 }
@@ -442,9 +411,9 @@ static void rp_dma_free(icd_dev_t *d, icd_dma_t *dma) {
   free(dma->pages);
   free(dma->va);
 }
-static int rp_fence(icd_dev_t *d) { (void)d; return ICD_OK; }   // nothing recorded for it
-// ICD_CAP_NO_DEVICE: never reached. A live recording's replay has the device's caps (LIVE), so its quiesce is the
-// recorded config ops, as the backend's was (icd_quiesce_cfg)
+static int rp_fence(icd_dev_t *d) { (void)d; return ICD_OK; }
+
+
 static int rp_quiesce(icd_dev_t *d) { return icd_quiesce_cfg(d); }
 static int u_reset(icd_dev_t *d) {
   replay_t *r = d->ctx;
@@ -472,8 +441,7 @@ static const struct icd_dev_ops rp_ops = {rp_cfg_rd, rp_cfg_wr, rp_bar_info, rp_
                                           rp_fence, rp_quiesce, rp_reset, rp_close, NULL, rp_cfg_rd_timed};
 static replay_t *as_replay(icd_dev_t *d) { return d && d->ops == &rp_ops ? d->ctx : NULL; }
 
-// One line into b, at most cap - 1 bytes kept. A longer line is cut, and its last token (maybe cut through) dropped,
-// so what remains are whole leading fields; a required field that was dropped then refuses the line. 0 at end of file.
+
 static int read_line(FILE *f, char *b, size_t cap) {
   size_t n = 0;
   int c, cut = 0, any = 0;
@@ -546,7 +514,7 @@ int icd_open_replay(const char *prefix, icd_dev_t **out) {
   if (rerr) return open_fail(r, NULL, "replay: %s: read error (%d)", path, 0);
 
   snprintf(path, sizeof(path), "%s.blob", prefix);
-  if ((f = fopen(path, "rb"))) {   // optional, as in macuda: a trace with no reads needs none
+  if ((f = fopen(path, "rb"))) {
     long len = -1;
     if (fseek(f, 0, SEEK_END) == 0) len = ftell(f);
     if (len < 0 || fseek(f, 0, SEEK_SET)) return open_fail(r, f, "replay: %s: cannot size it (%d)", path, errno);
@@ -558,10 +526,8 @@ int icd_open_replay(const char *prefix, icd_dev_t **out) {
   }
   if (!r->nops) return open_fail(r, NULL, "replay: %s has no operations (%d)", prefix, 0);
   icd_lock_init(&r->lock);
-  // a live recording replays as the live device it was: the driver takes the branches it took on the card (nv_live:
-  // the config snapshot, the link speed, the decode checks), which are operations of that trace
-  // and its clock is this run's, not the card's: how long a wait lasts here follows the replay's speed (ASAN, a loaded
-  // machine), so the driver's time-triggered diagnostics, which read places the recording never read, are left out
+
+
   icd_dev_init(&r->dev, &rp_ops, r, "replay", (r->live ? ICD_CAP_LIVE : ICD_CAP_NO_DEVICE) | ICD_CAP_REPLAY_CLOCK);
   *out = &r->dev;
   return ICD_OK;
@@ -596,7 +562,7 @@ int icd_replay_stats(icd_dev_t *d, icd_replay_stats_t *s) {
 void icd_replay_break_books_for_test(icd_dev_t *d) {
   replay_t *r = as_replay(d);
   if (!r || icd_lock(&r->lock, d) != 1) return;
-  if (r->cursor < r->nops) r->cursor++;   // the exact shape of the bug: forward progress nobody wrote down
+  if (r->cursor < r->nops) r->cursor++;
   icd_unlock(&r->lock);
 }
 
@@ -666,7 +632,7 @@ int icd_replay_forgiven_table(icd_dev_t *d, FILE *out) {
   LOCKED(r, "forgiven_table", u_forgiven(r, out));
 }
 
-// a trace checked against its own blob, no driver needed
+
 int icd_replay_selftest(const char *prefix, FILE *report) {
   icd_dev_t *d;
   if (icd_open_replay(prefix, &d) || !d) return -1;

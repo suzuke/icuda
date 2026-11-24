@@ -1,9 +1,6 @@
-// Origin: macuda cuda-shim/test/splitk_dispatch.c @ 4dfe821. Audit E/F: ported test (icublas_ names; the split counters' zeroing is recorded during a capture, so the ON capture holds a fill).
-// Split-K dispatch rows (B, 2026-09-23; root docs/review/20260923-smalln-design-B.md §3 rows 1, 2 and 6). Card-free: the
-// null device reports launches and executes nothing. Part 1 asserts the plan, a pure function of the shape, at the
-// design's table and at every boundary it introduces. Part 2 issues the design's five decode shapes through cublasGemmEx
-// so that test/splitk_check.sh can read the launch trace in three arms (TINYCUBLAS_SPLITK=1, =0, and unset = the default, ON since 09-23 07:15).
-// Part 3 issues a split and an unsplit GEMM inside a stream capture and replays the graph once.
+
+
+
 #include <stdio.h>
 #include <stdint.h>
 #include <cuda_runtime_api.h>
@@ -33,8 +30,8 @@ int main(void) {
   plan("workspace bound: batch 2 of q/o is 8 MiB", 2048, 32, 2048, 2, 8);
   plan("the captured split (SD 1.5, 2026-11-18)", 4096, 4, 2880, 1, 4);
   printf("\n%d plan row(s), %d failure(s)\n", rows, fails);
-  // D's unit row (04:5x): the workspace is made at a handle's FIRST splitting GEMM. hN never splits (gate/up, diffusion) and
-  // must make 0 allocations; hS splits three times (k/v, q/o, down) and must make exactly 1. splitk_check.sh reads the lines.
+
+
   cublasHandle_t hN, hS;
   if (cublasCreate(&hN) != CUBLAS_STATUS_SUCCESS || cublasCreate(&hS) != CUBLAS_STATUS_SUCCESS) { printf("FAIL: cublasCreate\n"); return 1; }
   printf("ws allocs after cublasCreate x2: %u\n", icublas_splitk_ws_allocs());
@@ -52,11 +49,8 @@ int main(void) {
     if (s != CUBLAS_STATUS_SUCCESS) fails++;
   }
   printf("ws allocs after the splitting handle's 3 GEMMs: %u\n", icublas_splitk_ws_allocs());
-  // Part 3, under a stream capture as ggml issues them (2026-11-18): a split GEMM must be RECORDED into the graph, not run
-  // once while the caller captures and then left out of every replay - that put SD 1.5 at 45 launches a capture instead of
-  // 46 on the 3060 and rendered noise. f16, so the bf16 counts above are untouched. One unsplit control (the diffusion
-  // mix) and the split shape from that run, on a fresh handle so its lazy workspace is made inside the capture: the
-  // counters' memset is recorded as a node (icuda; splitk_check.sh asserts "1 fills" in the ON arm). graph.c prints what was recorded.
+
+
   cublasHandle_t hC; cudaStream_t st; cudaGraph_t g = NULL; cudaGraphExec_t ge = NULL;
   if (cublasCreate(&hC) != CUBLAS_STATUS_SUCCESS || cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) || cublasSetStream(hC, st) != CUBLAS_STATUS_SUCCESS) { printf("FAIL: capture setup\n"); return 1; }
   printf("capture begin rc %d\n", (int)cudaStreamBeginCapture(st, cudaStreamCaptureModeRelaxed));

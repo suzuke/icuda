@@ -1,4 +1,4 @@
-// Test-only syscall interposition. Simulate a non-reapable exited child, or a live child with an ambiguous wait error.
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>

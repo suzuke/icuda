@@ -1,4 +1,4 @@
-// Private stand-in for APP server SOCK. It uses mock_tg's protocol implementation, never the real card.
+
 #include <signal.h>
 #include <unistd.h>
 #include <pthread.h>

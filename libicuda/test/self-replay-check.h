@@ -3,9 +3,7 @@
 #include "../include/icuda_replay.h"
 #include <string.h>
 
-/* This legacy recording predates timed-read tags. Its four exceptions were inspected against the pinned trace: each is
- * a PCI_COMMAND read between GSP queue polls. Never infer that an arbitrary repeated config read was timed. Other
- * recordings fail closed if they skip anything until their own evidence is reviewed. */
+
 static int icd_self_replay_skips_valid(const icd_replay_stats_t *s, const char *fingerprint) {
   static const int timed_lines[] = {2173, 2177, 2188, 2638};
   static const char pinned[] = "d1777a9ea82b2a567a7a5a541aa9e0533b500e30057f4cfc2cee9bd7769a9035";

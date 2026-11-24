@@ -1,21 +1,6 @@
-// F9 (docs/audit/C-bringup.md, fuzz plan; with F8's allocator arithmetic): the memory manager and its page tables on a
-// fake video memory window, driven by a sequence of operations, each three bytes:
-//   0: allocate pages: n % 128 + 1, or with bit 15 set, 1-8 2 MB chunks and 0-15 pages over
-//                                            2: allocate a size within 2^20 pages of 2^64 (M1: must refuse, not hang)
-//   1: free live allocation n % live         3: allocate n + 1 bytes (not a page multiple)
-// Invariants: an allocation covers what was asked, overlaps nothing live, and its first and last pages translate
-// through the page tables; after a free neither does; a refusal is the only alternative. Everything live is freed at
-// the end of each input, and every input starts from a freshly initialised manager over a zeroed window: page-table
-// pages are kept for the device's life by design (pt.c), so without that the tree and the allocators' fragmentation
-// carried from input to input, the inputs were not independent, and the 5-minute run's one timeout was that history
-// (exec/s fell from 512 to 152 over 23k inputs; the input alone runs in 40 ms).
-//
-// THROUGHPUT (the second fresh verifier: 4,424 inputs in 60 s). Op 0 used to ask for up to 4096 pages, and an
-// allocation is built from 2 MB chunks and then single 4 KB pages for what is left (pt.c, PALLOC_RANGES): up to 511
-// separate blocks per allocation, 32 allocations live, and tinynv_tlsf_release (module D's tlsf.c) finds a block by
-// walking the whole block list - so one input's frees were quadratic in up to 16k blocks (sampled: 70% of the time in
-// that one function). Op 0 now takes a small size, or 2 MB chunks with a small remainder, which still drives both chunk
-// sizes and both table levels and holds the 4 KB pieces per allocation to 127.
+
+
+
 #include "mmu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
@@ -25,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define WINDOW (16u << 20)    // the boot region and the page-table reservation (VRAM / 512) live in it
+#define WINDOW (16u << 20)
 #define VRAM (4ull << 30)
 #include "tlsf.h"
 #define REGS (16u << 20)
@@ -117,8 +102,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     uint64_t want = op == 0 ? pages * 4096 : op == 2 ? ~0ull - (uint64_t)arg * 4096 * 16 : (uint64_t)arg + 1;
     tinynv_vmap_t m;
     memset(&m, 0, sizeof m);
-    if (tinynv_mm_alloc_buffer(&mm, want, 0, 0, 0, 1, 0, &m)) continue;   // a refusal is allowed
-    FUZZ_CHECK(!(op == 2 || m.size < want));   // nothing near 2^64 fits; and what was handed back covers the ask
+    if (tinynv_mm_alloc_buffer(&mm, want, 0, 0, 0, 1, 0, &m)) continue;
+    FUZZ_CHECK(!(op == 2 || m.size < want));
     for (int k = 0; k < n; k++)
       FUZZ_CHECK(!(!(m.va + m.size <= live[k].va || live[k].va + live[k].size <= m.va)));
     FUZZ_CHECK(!(!mapped(m.va) || !mapped(m.va + m.size - 4096)));

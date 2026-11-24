@@ -1,4 +1,4 @@
-// Linked only into the supervisor fault-injection binary: fail process watches, not signal watches or waits.
+
 #include <errno.h>
 #include <sys/event.h>
 #include <time.h>

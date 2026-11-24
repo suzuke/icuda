@@ -1,5 +1,5 @@
 #!/bin/bash
-# End-to-end fault injection on private mock sockets. All signalled processes are started by this test.
+
 set -u
 B=$(cd "${1:?build directory}" && pwd)
 D=$(mktemp -d /tmp/icuda-q5-integration.XXXXXX)

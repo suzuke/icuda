@@ -1,4 +1,4 @@
-/* Explicit opt-in only. This program has not been run on hardware. */
+
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <stdio.h>

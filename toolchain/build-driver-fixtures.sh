@@ -1,8 +1,6 @@
 #!/bin/bash
-# Build the driver's CUDA 13.0 fixtures in the pinned local image.
-# Usage: bash toolchain/build-driver-fixtures.sh [--candidate] [--dry-run]
-# --candidate writes comparison artifacts under driver-fixtures-candidate.
-# The normal build publishes only files whose hashes match driver-fixtures.manifest.
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

@@ -1,4 +1,4 @@
-// Drive the real supervisor decisions with synthetic children: no socket, signal to another process, or external helper.
+
 #include <spawn.h>
 #include <poll.h>
 #include <signal.h>
@@ -30,7 +30,7 @@ static int scenario, spawns, child_event, clear_event, saw_kill, saw_blocking_wa
 static uint64_t fake_ms;
 int test_clock_gettime(clockid_t id, struct timespec *ts) {
   if (scenario != 6) return clock_gettime(id, ts);
-  fake_ms += 600000; // advance past even the default clear helper's hard bound
+  fake_ms += 600000;
   ts->tv_sec = (time_t)(fake_ms / 1000);
   ts->tv_nsec = (long)(fake_ms % 1000) * 1000000L;
   return 0;
@@ -103,7 +103,7 @@ static int run(int which, const char *expected) {
   while (used < sizeof(buf) - 1) {
     struct pollfd p = {.fd = pp[0], .events = POLLIN | POLLHUP};
     if (poll(&p, 1, 5000) <= 0) {
-      kill(pid, SIGKILL); waitpid(pid, NULL, 0); close(pp[0]); return 0; // this test's child only
+      kill(pid, SIGKILL); waitpid(pid, NULL, 0); close(pp[0]); return 0;
     }
     n = read(pp[0], buf + used, sizeof(buf) - 1 - used);
     if (n <= 0) break;

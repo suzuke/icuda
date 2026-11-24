@@ -1,54 +1,6 @@
-// icuda-bmclear: the one-shot bus-master clear, for the moment nothing holds the card's server session any more:
-// icudad died (SIGKILL, a crash, or a stop past launchd's ExitTimeOut), or ended because the server ended its session.
-// icuda-supervise runs it the moment icudad is gone (icudad/supervise.c); an operator may run it by hand.
-//
-//   icuda-bmclear (--sock PATH | --real) [--deadline-ms N] [--call-ms N]
-//
-// WHAT IT DOES, and nothing else: connect to the TinyGPU server's socket, CFG_READ PCI_COMMAND (offset 4, size 2),
-// CFG_WRITE it back with bit 2 (bus master) cleared, CFG_READ it again; bit 2 must read clear. That is icudad's clear
-// (icudad.c clear_bm), on a fresh session: the write is UNCONDITIONAL (the dext's TinyGPUDriver::Start_Impl turns bus
-// mastering on by itself, TinyGPUDriver.cpp:57-60, so a read saying "off" a moment ago proves little), a read of 0xffff
-// (no device answering config reads) writes nothing, and only the low 16 bits are ever written.
-// It NEVER starts TinyGPU.app or any server, never kills or signals anything, never unlinks a socket, takes no lock and
-// writes no file. Reviewed against macuda's tinynv-bmclear (cuda-shim/libtinynv/tools/tinynv_bmclear.c @ 4dfe821) and
-// kept to its clear(): the server start, the flock (which existed only to keep two clears from starting two servers),
-// --watch and the process scans are gone; its conditional write, its unchecked replies (one recv, MSG_WAITALL on an
-// error message, no tg_resp_check), its unmasked write (audit L8) and its unbounded atof/atoi arguments are not
-// carried over. The wire is common/tg_conn's: every reply checked by tg_resp_check, every wait under a deadline.
-//
-// THE SERVER IS ONE CLIENT AT A TIME (server.c serves one session, then accept()s the next; listen backlog 1, which on
-// Darwin 24 holds exactly one connection waiting: a second connect is refused with ECONNREFUSED; measured). So:
-//   - a refused connect (ECONNREFUSED) or a missing socket file (ENOENT) is tried again every 50 ms until the deadline:
-//     the queue slot frees as soon as the server accepts whoever holds it, and a server tearing down a dead session
-//     (the one icudad's death just ended) accepts the next only when that is done;
-//   - a connect that succeeds proves nothing: it may be waiting in the queue behind another client being served. The
-//     first request is the CFG_READ, and it may wait until the deadline (--deadline-ms, the whole run) for its answer.
-//     Nothing is written until it is answered: an answer proves this connection is the session being served.
-//   - after that, each call has --call-ms.
-//   - giving up while queued closes the connection, but the server still holds it in its one queue slot until it
-//     accepts it (and sees it closed): until then the next connect (icudad's restart, another clear) is refused.
-//     Exit 4 says so.
-//
-// THE REAL SOCKET: --real is ${DARWIN_USER_TEMP_DIR}tinygpu.sock (confstr, not TMPDIR, so launchd's environment cannot
-// move it); it, or a --sock naming it however spelt (tg_is_real_socket), needs ICUDA_BMCLEAR_REAL_OK=1, this tool's
-// own opt-in (common/tg.h TG_REAL_BMCLEAR_ENV). Without it: exit 2, nothing connected.
-//
-// EXIT STATUS (each distinct; one line on stderr says which and why):
-//   0   bus mastering read back off: PCI_COMMAND read, written without bit 2, read back with bit 2 clear
-//   2   usage, or the real socket without ICUDA_BMCLEAR_REAL_OK=1: nothing connected
-//   3   no connection within the deadline (no socket file, nothing listening, or the server's one queue slot stayed
-//       full): nothing sent
-//   4   connected, but not served within the deadline: the server is serving another client, still tearing down the
-//       last session, or stuck. One CFG_READ was queued; nothing written. The closed connection holds the server's
-//       queue slot until the server gets to it
-//   5   the server refused the session (server.c with no driver, :192-196: its message is logged): nothing written
-//   6   PCI_COMMAND reads 0xffff: the device does not answer config reads; nothing written
-//   7   the read-back still has bit 2 set: the write did not take (the card, or something else, keeps it on)
-//   8   served, then a call failed (status 1, a reply out of contract, the stream cut, the peer gone, a call past
-//       --call-ms): the write may or may not have landed; bus mastering is NOT known to be off
-//   124 the hard alarm (deadline + 2 x call + 3 s): a backstop that cannot fire while every wait has its deadline
-// Defaults: --deadline-ms 20000 (macuda's watchdog gave a server tearing down a dead session 8 s for the first read
-// and 10 s in all; this one also has to get through the queue), --call-ms 5000 (icudad's ICUDAD_CLEAR_MS).
+
+
+
 #include "../common/tg_conn.h"
 #include <errno.h>
 #include <signal.h>
@@ -61,7 +13,7 @@
 enum { X_OK_OFF = 0, X_USAGE = 2, X_NOCONN = 3, X_QUEUED = 4, X_REFUSED = 5, X_NODEV = 6, X_STILL_ON = 7, X_FAILED = 8, X_ALARM = 124 };
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void say(const char *fmt, ...) {   // one write per line
+static void say(const char *fmt, ...) {
   char line[1024];
   int h = snprintf(line, sizeof(line), "icuda-bmclear[%d]: ", (int)getpid());
   va_list ap;
@@ -97,9 +49,9 @@ static void usage(void) {
   exit(X_USAGE);
 }
 
-static tg_conn_t g_c;   // static: the struct is large
+static tg_conn_t g_c;
 
-// one CFG call on PCI_COMMAND; 0 / 1 / TG_E_*; *val gets a read's value; msg the error text of a status-1 reply
+
 static int cfg(uint8_t cmd, uint64_t wval, uint64_t *val, uint64_t deadline, char *msg, size_t mcap) {
   tg_req_t q = {.cmd = cmd, .dev_id = 0, .bar = 0, .arg0 = TG_PCI_COMMAND, .arg1 = 2, .arg2 = wval};
   tg_resp_t r = {0};
@@ -129,7 +81,7 @@ int main(int argc, char **argv) {
     else usage();
   }
   char rpath[1024];
-  if (real == (sock != NULL)) usage();   // exactly one of the two
+  if (real == (sock != NULL)) usage();
   if (real) {
     if (tg_real_socket_path(rpath, sizeof(rpath))) { say("--real: confstr(_CS_DARWIN_USER_TEMP_DIR) gives no directory; nothing done"); return X_USAGE; }
     sock = rpath;
@@ -140,15 +92,15 @@ int main(int argc, char **argv) {
     say("refusing: %s is the real TinyGPU server's socket and %s=1 is not set (this tool's own opt-in); nothing connected", sock, TG_REAL_BMCLEAR_ENV);
     return X_USAGE;
   }
-  signal(SIGPIPE, SIG_IGN);   // and every socket has SO_NOSIGPIPE
+  signal(SIGPIPE, SIG_IGN);
   signal(SIGALRM, on_alarm);
-  // the first read may take the whole deadline, then the write and the read-back their call_ms each: never cut those
+
   alarm((unsigned)((deadline_ms + 2 * call_ms + 999) / 1000 + 3));
   uint64_t t0 = tg_now_ns(), deadline = tg_deadline_ms(deadline_ms);
   say("clearing bus mastering through %s%s; deadline %llu ms, each call after the first %llu ms", sock, is_real ? " (the real server's socket)" : "",
       (unsigned long long)deadline_ms, (unsigned long long)call_ms);
 
-  // connect: ECONNREFUSED (nothing listens, or the one queue slot is taken) and ENOENT (no socket yet) are tried again
+
   int fd = -1, err = 0, tries = 0, last = 0;
   for (;;) {
     tries++;
@@ -163,7 +115,7 @@ int main(int argc, char **argv) {
     }
     usleep(50000);
   }
-  tg_conn_init(&g_c, fd);   // SO_NOSIGPIPE, FD_CLOEXEC, O_NONBLOCK: the fd is the engine's from here
+  tg_conn_init(&g_c, fd);
   say("connected after %d attempt(s), %.1f ms%s; a connect proves nothing (it may be queued), the first read's answer does",
       tries, ms_since(t0), tries > 1 ? " (refused or absent before)" : "");
 
@@ -193,7 +145,7 @@ int main(int argc, char **argv) {
     say("exit 6: PCI_COMMAND reads 0xffff: the device does not answer config reads; writing would set every other bit; nothing written");
     return X_NODEV;
   }
-  uint64_t w = before & ~(uint64_t)TG_PCI_COMMAND_MASTER & 0xffff;   // unconditional, 16 bits only
+  uint64_t w = before & ~(uint64_t)TG_PCI_COMMAND_MASTER & 0xffff;
   t1 = tg_now_ns();
   rc = cfg(CMD_CFG_WRITE, w, NULL, tg_deadline_ms(call_ms), msg, sizeof(msg));
   double m2 = ms_since(t1);

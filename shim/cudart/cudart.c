@@ -1,20 +1,6 @@
-// shim/cudart/cudart.c - the core of the CUDA runtime shim over libicuda's driver API (libicuda/include/tinynv.h):
-// init, the error state, device allocations, kernel registration and the classic launch ABI clang emits
-// (cudaConfigureCall / cudaSetupArgument / cudaLaunch), and the host-memory entry points.
-// Origin: macuda cuda-shim/libtinycudart/cudart.c @ 4dfe821. Audit E/F row "libtinycudart/cudart.c": rewrite
-// (H1, H3, H4, M2, M3, M9; also M10, M11, L2, L5, L8, L9, L10).
-// Rewrite, around three pieces of per-thread or once-initialised state, as the audit recommends:
-//   init        pthread_once (H4, M9). Every entry point that does work calls icudart_enter() first, so a call before
-//               or after a failed init reports cudaErrorNoDevice instead of passing a NULL device to the driver.
-//               The null device is used only with ICUDA_NULL_DEVICE=1 (M11); otherwise it is "no device".
-//   last error  _Thread_local, set only on failure; cudaGetLastError reads and clears it, cudaPeekAtLastError reads
-//               it (H1). A process-wide sticky error, set when the driver fails while running or waiting for work,
-//               is returned by every later call and never cleared, as CUDA's "inconsistent state" errors are.
-//   launch      the configure / setup / launch sequence is a per-thread stack (H4). An argument that does not fit
-//               refuses the launch (M2) with overflow-safe bounds and CUDA's 32764-byte parameter limit.
-// Device pointers: every allocation is recorded, so a pointer's side is known by ownership (H3, cudart_api.c).
-// The macuda statistics block (per-kernel wall times, turnaround timing) is not carried over: TINYCUDART_STATS=1
-// prints atomic counters only (M10). TINYCUDART_TRACE=1 keeps macuda's one-line-per-call trace.
+
+
+
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -23,8 +9,6 @@
 #include <string.h>
 #include "icudart.h"
 
-// ---------------------------------------------------------------------------------------------------------------------
-// logging, trace, counters
 
 void icudart_log(const char *fmt, ...) {
   va_list ap;
@@ -61,12 +45,10 @@ static void at_exit(void) {
           g_bytes[3] / 1048576.0, g_bytes[0] / 1048576.0, (unsigned long long)g_syncs);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// the error state (H1, M3)
 
 static _Thread_local cudaError_t t_last = cudaSuccess;
 static _Atomic int g_sticky = cudaSuccess;
-static tinynv_device_t g_dev;   // set once, in init_once
+static tinynv_device_t g_dev;
 
 cudaError_t icudart_err(cudaError_t e) {
   if (e != cudaSuccess) t_last = e;
@@ -89,18 +71,16 @@ cudaError_t icudart_status(tinynv_status_t st, int exec, const char *what) {
     case TINYNV_ERR_UNSUPPORTED: e = cudaErrorNotSupported; break;
     case TINYNV_ERR_DRIVER: default: e = exec ? cudaErrorLaunchFailure : cudaErrorUnknown; break;
   }
-  // a lost device is lost for every call, not only the ones that queued work: the driver's latch decides (it costs no
-  // bus operation to ask), so a cudaMalloc refused because the session died is the sticky launch failure too
+
+
   tinynv_lost_t lost = tinynv_device_lost(g_dev);
   if (lost != TINYNV_LOST_NONE) e = cudaErrorLaunchFailure;
-  // every driver failure is reported with the driver's own words: the caller only ever prints the CUDA error
+
   icudart_log("%s failed: %s (%s)%s", what, tinynv_status_str(st), tinynv_last_error(), lost != TINYNV_LOST_NONE ? " - the device is lost" : "");
   if (e == cudaErrorLaunchFailure) icudart_set_sticky(e, what);
   return icudart_err(e);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// init (H4, M9, M11)
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static cudaError_t g_init_err = cudaErrorInitializationError;
@@ -113,8 +93,8 @@ tinynv_device_t icudart_dev(void) { return icudart_init() == cudaSuccess ? g_dev
 icudart_stream_t *icudart_legacy_stream(void) { return &g_legacy; }
 int icudart_is_null_device(void) { return icudart_init() == cudaSuccess && g_null; }
 
-// The runtime's own kernels, embedded per architecture by the shim's Makefile block (shim/shim.mk).
-extern unsigned char icudart_cubin_copy1d[], icudart_cubin_keepalive[];   // xxd -i output (shim/shim.mk)
+
+extern unsigned char icudart_cubin_copy1d[], icudart_cubin_keepalive[];
 extern unsigned int icudart_cubin_copy1d_len, icudart_cubin_keepalive_len;
 
 int icudart_internal_cubin(const char *what, const unsigned char *blob, size_t len, const void **cubin, size_t *n) {
@@ -123,7 +103,7 @@ int icudart_internal_cubin(const char *what, const unsigned char *blob, size_t l
   if (r) icudart_log("%s: none of its %u images runs on this card (compute %u.%u)", what, imgs, g_cc / 10, g_cc % 10);
   return r;
 }
-// Lend the driver one of the runtime's kernels. A refusal is loud and leaves the driver's own path in place.
+
 static void lend_kernel(const char *what, const unsigned char *blob, unsigned len, const char *kname, int download) {
   const void *c; size_t n; tinynv_module_t mod = NULL; tinynv_kernel_t k = NULL;
   if (icudart_internal_cubin(what, blob, len, &c, &n) || tinynv_module_load(g_dev, c, n, &mod) != TINYNV_OK ||
@@ -141,15 +121,15 @@ static void init_once(void) {
   }
   st = tinynv_device_cc(g_dev, &g_cc);
   if (st == TINYNV_ERR_NODEV) {
-    // M11: libicuda falls back to its null device when no card is named. Every call would then succeed and nothing
-    // would compute, which is indistinguishable from working until someone checks the numbers. Only on request.
+
+
     if (!env_is("ICUDA_NULL_DEVICE", '1')) {
       icudart_log("no GPU: the driver opened its null device (no TINYNV_SOCKET), which computes nothing; reporting no "
                   "CUDA device. ICUDA_NULL_DEVICE=1 runs on it anyway (tests)");
       g_dev = NULL; g_init_err = cudaErrorNoDevice; return;
     }
     g_null = 1;
-    // the null device presents the RTX 5090 profile (cudart_api.c), so it takes the images that profile would run
+
     g_cc = env_is("TINYCUDART_NULL_PROFILE", '0') ? 0 : 120;
     icudart_log("ICUDA_NULL_DEVICE=1: running on the null device; launches are reported, not executed");
   } else if (st != TINYNV_OK) {
@@ -160,8 +140,8 @@ static void init_once(void) {
     icudart_log("the default stream could not be made: %s (%s): reporting no CUDA device", tinynv_status_str(st), tinynv_last_error());
     g_dev = NULL; g_init_err = cudaErrorNoDevice; return;
   }
-  // 0 and cudaStreamLegacy land on this stream, so it keeps the legacy default stream's rule: ordered against every
-  // other stream. Only matters where there is more than one queue (TINYNV_CE_ROUTE).
+
+
   tinynv_stream_set_legacy(g_legacy.nv, 1);
   icudart_hostpool_init(g_dev);
   lend_kernel("copy1d", icudart_cubin_copy1d, icudart_cubin_copy1d_len, "tinycudart_copy1d", 1);
@@ -180,7 +160,7 @@ cudaError_t icudart_enter(void) {
   return icudart_err(e);
 }
 cudaError_t icudart_unsupported(const char *api, const char *why) {
-  // one line per entry point: a caller that swallows the error leaves no other trace
+
   static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
   static const char *said[64]; static int nsaid;
   int first = 1;
@@ -192,9 +172,6 @@ cudaError_t icudart_unsupported(const char *api, const char *why) {
   return icudart_err(cudaErrorNotSupported);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// device allocations (H3). The driver keeps them and answers what a range is (tinynv_ptr_kind): no second table here
-// that could drift from the driver's.
 
 int icudart_ptr_kind(const void *ptr, size_t n) { return (int)tinynv_ptr_kind(g_dev, ptr, n); }
 cudaError_t icudart_dev_alloc(size_t n, void **out) {
@@ -213,15 +190,10 @@ cudaError_t icudart_dev_free(void *ptr) {
   return icudart_status(tinynv_free(g_dev, (tinynv_devptr_t)(uintptr_t)ptr), 0, "cudaFree");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// kernel registration (L8, L9, L10)
 
-extern char *icudart_demangle(const char *mangled);   // demangle.cpp, LLVM's demangler
+extern char *icudart_demangle(const char *mangled);
 
-// Host stubs are mangled by clang on macOS, device code by nvcc on Linux, and they disagree in places: clang marks a
-// `static` kernel with the internal-linkage L (_ZL...), nvcc does not; int64_t is `long long` (x) on macOS but `long` (l)
-// on Linux; nvcc wraps a TU's static device functions in a namespace _INTERNAL_<hash>_..., clang does not. Names are
-// therefore matched by their demangled text with those differences collapsed. NULL when out of memory or not demangled.
+
 static char *canon(const char *mangled) {
   char *d = icudart_demangle(mangled);
   if (!d) return NULL;
@@ -234,7 +206,7 @@ static char *canon(const char *mangled) {
       if (q[0] == ':' && q[1] == ':') { p = q + 2; continue; }
     }
     if (!strncmp(p, "long long", 9)) { memcpy(o, "long", 4); o += 4; p += 9; continue; }
-    if (isdigit((unsigned char)*p)) {   // an integer literal: 128ll on macOS is 128l on Linux, 3ull is 3ul
+    if (isdigit((unsigned char)*p)) {
       while (isdigit((unsigned char)*p)) *o++ = *p++;
       if (p[0] == 'u') *o++ = *p++;
       if (p[0] == 'l' && p[1] == 'l' && !isalnum((unsigned char)p[2]) && p[2] != '_') { *o++ = 'l'; p += 2; }
@@ -247,14 +219,11 @@ static char *canon(const char *mangled) {
   return out;
 }
 
-// Each fatbin gets its own handle (the ABI treats the returned void** as opaque), so functions register against the
-// module they came from and the module is unloaded exactly once.
-// names: the module's own (tinynv_module_kernel_name), valid until it is unloaded; canon: ours, one per name
+
 typedef struct { tinynv_module_t mod; int kernels, resolved, renamed, matched, nnames; const char **names; char **canon; } fatbin_handle_t;
 static _Atomic int g_modules, g_kernels_total, g_resolved_total;
 
-// host-stub address -> kernel: open addressing on the stub address (ggml registers ~8000 kernels and launches thousands
-// per token), grown by doubling, under a reader-writer lock (registration runs in constructors, launches anywhere).
+
 typedef struct { const void *hostfun; tinynv_kernel_t k; char *name; fatbin_handle_t *h; } func_t;
 static pthread_rwlock_t g_flock = PTHREAD_RWLOCK_INITIALIZER;
 static func_t *g_funcs; static size_t g_fcap, g_nfuncs;
@@ -266,7 +235,7 @@ static func_t *flookup(const void *p) {
     if (g_funcs[i].hostfun == p) return &g_funcs[i];
   }
 }
-// caller holds the write lock; 0 or -1 (out of memory)
+
 static int finsert(const void *p, tinynv_kernel_t k, char *name, fatbin_handle_t *h) {
   func_t *f = flookup(p);
   if (f) { free(f->name); f->k = k; f->name = name; f->h = h; return 0; }
@@ -315,7 +284,7 @@ void **__cudaRegisterFatBinary(void *fatCubin) {
   h->nnames = tinynv_module_kernel_count(h->mod);
   if (h->nnames < 0) h->nnames = 0;
   if (h->nnames && (!(h->names = calloc((size_t)h->nnames, sizeof(char *))) || !(h->canon = calloc((size_t)h->nnames, sizeof(char *))))) {
-    free(h->names); h->names = NULL; h->nnames = 0;   // L8: no demangled matching for this module, said at the end
+    free(h->names); h->names = NULL; h->nnames = 0;
   }
   for (int i = 0; i < h->nnames; i++) { h->names[i] = tinynv_module_kernel_name(h->mod, i); h->canon[i] = h->names[i] ? canon(h->names[i]) : NULL; }
   return (void **)h;
@@ -330,7 +299,7 @@ void __cudaRegisterFatBinaryEnd(void **hh) {
 void __cudaUnregisterFatBinary(void **hh) {
   fatbin_handle_t *h = (fatbin_handle_t *)hh;
   if (!h) return;
-  // L9: the functions registered against this module must not keep pointing into it
+
   pthread_rwlock_wrlock(&g_flock);
   for (size_t i = 0; i < g_fcap; i++) if (g_funcs[i].hostfun && g_funcs[i].h == h) { g_funcs[i].k = NULL; g_funcs[i].h = NULL; }
   pthread_rwlock_unlock(&g_flock);
@@ -340,8 +309,8 @@ void __cudaUnregisterFatBinary(void **hh) {
   if (h->mod) tinynv_module_unload(h->mod);
   free(h);
 }
-// Find the kernel the cubin calls `name`: exactly, then without clang's internal-linkage L, then by demangled text.
-// An ambiguous demangled match (two cubin kernels that collapse to the same text) resolves nothing (L9).
+
+
 static tinynv_kernel_t resolve(fatbin_handle_t *h, const char *name, int *how) {
   tinynv_kernel_t k = NULL;
   *how = 0;
@@ -383,8 +352,8 @@ void __cudaRegisterFunction(void **hh, const char *hostFun, char *devFun, const 
   pthread_rwlock_unlock(&g_flock);
   if (rc) { free(nm); icudart_log("kernel '%s': out of memory registering it; it will not launch", name ? name : "(null)"); }
 }
-// __device__ / __constant__ variables. The ABI gives no way to fail here; the entry points that would reach them from
-// the host (cudaMemcpyToSymbol, cudaGetSymbolAddress) are not provided, so the registration is noted once.
+
+
 void __cudaRegisterVar(void **h, char *hv, char *dv, const char *n, int ext, size_t s, int c, int g) {
   (void)h; (void)hv; (void)dv; (void)ext; (void)s; (void)c; (void)g;
   static _Atomic int said;
@@ -392,8 +361,6 @@ void __cudaRegisterVar(void **h, char *hv, char *dv, const char *n, int ext, siz
     icudart_log("__cudaRegisterVar(%s): device variables are not reachable from the host here (no cudaMemcpyToSymbol); stub", n ? n : "?");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// launches
 
 cudaError_t icudart_check_geometry(icudart_dim3 g, icudart_dim3 b) {
   unsigned long long threads = (unsigned long long)b.x * b.y * b.z;
@@ -417,7 +384,7 @@ cudaError_t icudart_launch(icudart_stream_t *s, tinynv_kernel_t k, const char *n
                            unsigned dyn, const void *params, size_t plen, const char *detail) {
   cudaError_t e = icudart_check_geometry(g, b);
   if (e) return e;
-  // traced when issued (captured or not), never at a graph's replay: macuda's trace format, which its checks read
+
   if (detail) ICUDART_TRACE("launch %s grid=(%u,%u,%u) block=(%u,%u,%u) %s", name, g.x, g.y, g.z, b.x, b.y, b.z, detail);
   else ICUDART_TRACE("launch %s grid=(%u,%u,%u) block=(%u,%u,%u) smem=%u params=%zu", name, g.x, g.y, g.z, b.x, b.y, b.z, dyn, plen);
   if (icudart_capturing(s)) return icudart_capture_launch(s, k, name, g, b, dyn, params, plen);
@@ -425,9 +392,8 @@ cudaError_t icudart_launch(icudart_stream_t *s, tinynv_kernel_t k, const char *n
   return icudart_launch_now(s, k, name, g, b, dyn, params, plen);
 }
 
-// The classic ABI (H4, M2): cudaConfigureCall pushes a configuration, cudaSetupArgument fills its parameter block,
-// cudaLaunch pops it and launches. Per thread, as CUDA's configure stack is.
-#define PARAM_MAX 32764   // CUDA 12.1+: a kernel may take up to 32764 bytes of parameters
+
+#define PARAM_MAX 32764
 #define CFG_DEPTH 8
 typedef struct { dim3 grid, block; size_t shmem; cudaStream_t stream; size_t len, hiwater; int bad; } cfg_t;
 typedef struct { int depth; cfg_t cfg[CFG_DEPTH]; unsigned char *params[CFG_DEPTH]; } launch_tls_t;
@@ -458,7 +424,7 @@ cudaError_t cudaConfigureCall(dim3 grid, dim3 block, size_t sh, cudaStream_t str
   size_t hi = c->hiwater;
   *c = (cfg_t){ grid, block, sh, stream, 0, 0, 0 };
   if (!t->params[d] && !(t->params[d] = calloc(1, PARAM_MAX))) c->bad = 1;
-  else memset(t->params[d], 0, hi);   // padding between arguments is zero, as it was for the previous launch
+  else memset(t->params[d], 0, hi);
   return cudaSuccess;
 }
 cudaError_t cudaSetupArgument(const void *arg, size_t size, size_t offset) {
@@ -483,7 +449,7 @@ cudaError_t cudaLaunch(const void *func) {
   cfg_t c = t->cfg[d];
   cudaError_t e = icudart_enter();
   if (e) return e;
-  if (c.bad) return icudart_err(cudaErrorInvalidValue);   // an argument was refused: never launch with it missing
+  if (c.bad) return icudart_err(cudaErrorInvalidValue);
   const char *name;
   tinynv_kernel_t k = icudart_kernel_for(func, &name);
   if (!k) {
@@ -497,8 +463,6 @@ cudaError_t cudaLaunch(const void *func) {
                         (unsigned)c.shmem, t->params[d], c.len, NULL);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// memory
 
 cudaError_t cudaMalloc(void **p, size_t sz) {
   cudaError_t e = icudart_enter();
@@ -506,13 +470,13 @@ cudaError_t cudaMalloc(void **p, size_t sz) {
   if (!p) return icudart_err(cudaErrorInvalidValue);
   *p = NULL;
   if ((e = icudart_capture_unsafe("cudaMalloc"))) return e;
-  if (!sz) return cudaSuccess;   // CUDA: a zero-byte request succeeds with a NULL pointer
+  if (!sz) return cudaSuccess;
   e = icudart_dev_alloc(sz, p);
   ICUDART_TRACE("malloc %zu -> %p", sz, *p);
   return e;
 }
 cudaError_t cudaFree(void *p) {
-  cudaError_t e = icudart_enter();   // cudaFree(0) is the idiom for "initialise the runtime now" (M9)
+  cudaError_t e = icudart_enter();
   if (e || !p) return e;
   if ((e = icudart_capture_unsafe("cudaFree"))) return e;
   ICUDART_TRACE("free %p", p);
@@ -533,18 +497,18 @@ cudaError_t cudaDeviceSynchronize(void) {
   return icudart_sync(NULL);
 }
 
-// pinned host memory, from the pool (hostpool.c), so driver mappings stay bounded
+
 cudaError_t cudaMallocHost(void **p, size_t n) {
   cudaError_t e = icudart_enter();
   if (e) return e;
   if (!p) return icudart_err(cudaErrorInvalidValue);
   *p = NULL;
   if ((e = icudart_capture_unsafe("cudaMallocHost"))) return e;
-  return icudart_host_alloc(n, p) == 0 ? cudaSuccess : icudart_err(cudaErrorMemoryAllocation);   // ggml falls back to a CPU buffer
+  return icudart_host_alloc(n, p) == 0 ? cudaSuccess : icudart_err(cudaErrorMemoryAllocation);
 }
 cudaError_t cudaHostAlloc(void **p, size_t n, unsigned flags) {
   if (flags & ~(unsigned)(cudaHostAllocPortable | cudaHostAllocMapped | cudaHostAllocWriteCombined)) return icudart_err(cudaErrorInvalidValue);
-  // one device, so Portable is what every allocation is; write-combining is a caching hint
+
   if (flags & cudaHostAllocMapped) return icudart_unsupported("cudaHostAlloc(cudaHostAllocMapped)", "no mapped host memory (cudaDevAttrCanMapHostMemory is 0)");
   return cudaMallocHost(p, n);
 }
@@ -559,7 +523,7 @@ cudaError_t cudaHostRegister(void *p, size_t n, unsigned flags) {
   cudaError_t e = icudart_enter();
   return e ? e : icudart_unsupported("cudaHostRegister", "host memory is pinned only through cudaMallocHost (ggml falls back to unpinned)");
 }
-// No range is ever registered (cudaHostRegister refuses), so every pointer is one CUDA calls not registered.
+
 cudaError_t cudaHostUnregister(void *p) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -571,8 +535,6 @@ cudaError_t cudaHostGetDevicePointer(void **d, void *h, unsigned flags) {
   return e ? e : icudart_unsupported("cudaHostGetDevicePointer", "no mapped host memory (cudaDevAttrCanMapHostMemory is 0)");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// devices and errors (L2, L5)
 
 cudaError_t cudaGetDeviceCount(int *n) {
   if (!n) return icudart_err(cudaErrorInvalidValue);
@@ -597,7 +559,7 @@ cudaError_t cudaGetDevice(int *d) {
 }
 cudaError_t cudaGetLastError(void) {
   cudaError_t s = icudart_sticky();
-  if (s) return s;   // a sticky error is never cleared
+  if (s) return s;
   cudaError_t e = t_last;
   t_last = cudaSuccess;
   return e;

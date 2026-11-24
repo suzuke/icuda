@@ -1,10 +1,6 @@
 #!/bin/bash
-# test/make-clean-test.sh - `make clean` removes the output directory $(B) and nothing else, and refuses a B that is
-# empty, ".", "..", absolute, outside the tree, or holds tracked files.
-# Runs the Makefile's clean target in a DECOY tree (mktemp -d: a git repo holding a copy of the Makefile and .gitignore,
-# plus decoy build/, build-asan/, models/, logs/, third_party/ and a tracked src/), never in this checkout.
-# Usage: make-clean-test.sh [<tree holding Makefile and .gitignore>]   (default: this checkout)
-# Prints "N checks run, F failed".
+
+
 set -u
 case "${1:-}" in -h|--help) sed -n '/^# [a-z]*\//,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;; esac
 src=${1:-$(cd "$(dirname "$0")/.." && pwd -P)}
@@ -39,7 +35,7 @@ check() { # check <name> <expect ok|refused> <B or -> <paths that must remain...
   if [ -z "$bad" ]; then echo "PASS  $name"; else f=$((f + 1)); echo "FAIL  $name:$bad"; sed 's/^/      /' "$T/out" | tail -2; fi
 }
 ALL="build-asan/y models/m.gguf logs/l.log third_party/t.tar src/keep.c outside/o"
-# shellcheck disable=SC2086  # $ALL is a fixed list of plain relative paths, split on purpose
+
 {
 check default        ok      -          $ALL -- build/icudad build/tsan/x
 check empty          refused ''         $ALL build/icudad

@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* The adapter serializes every transition and holds the lock across hardware callbacks. */
+
 enum d0_state { D0_READY, D0_OPEN, D0_STOPPING, D0_DEAD, D0_FAILED };
 typedef struct { enum d0_state state; int terminating; int creating; uint64_t generation; } d0_core;
 typedef struct { int (*disable_and_verify)(void *); int (*complete_dma)(void *); void *ctx; } d0_stop_ops;

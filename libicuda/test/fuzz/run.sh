@@ -1,12 +1,6 @@
 #!/bin/bash
-# Module C's fuzz targets (docs/audit/C-bringup.md, fuzz plan F1-F6, F9, F10), built and run by `make fuzz-c`.
-#   usage: run.sh BUILD_DIR SECONDS TARGET...
-# libFuzzer when the compiler in FUZZ_CC can link it (Homebrew LLVM; Apple's ld needs -ld_classic for its objects):
-# every target runs for SECONDS, all in parallel, from synthetic seeds (seeds.c; no NVIDIA ROM or firmware is used),
-# with ASan and UBSan and no recovery. Otherwise the same harnesses run under the plain compiler with ASan/UBSan through
-# driver.c: the seeds, then a deterministic loop of FUZZ_LOOP_N (100000) mutated inputs.
-# Each target's log is BUILD_DIR/logs/<target>.log, its new inputs BUILD_DIR/corpus/<target>, a failing input
-# BUILD_DIR/crashes/<target>-*. Fails when any target fails.
+
+
 set -u
 fz=${1:?usage: run.sh BUILD_DIR SECONDS TARGET...}; secs=${2:?}; shift 2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,14 +19,14 @@ fi
 if [ $mode = libfuzzer ]; then
   lcc=$cc; lib_flags="$cflags $san -fsanitize=fuzzer-no-link"; link="-fsanitize=fuzzer $san -Wl,-ld_classic"
 else
-  # driver.c calls LLVMFuzzerInitialize only where a harness defines it (fuzz_pt); Apple's linker refuses the weak
-  # reference unresolved without -U, so before this every other target failed to link in this mode
+
+
   lcc=cc; lib_flags="$cflags $san"; link="$san"; [ "$(uname)" = Darwin ] && link="$link -Wl,-U,_LLVMFuzzerInitialize"
   echo "fuzz-c: libFuzzer is not usable with $cc ($(tail -1 "$fz/logs/probe.log" 2>/dev/null)); running seeds and ${FUZZ_LOOP_N:-100000} mutated inputs per target instead"
 fi
 echo "fuzz-c: mode $mode, compiler $lcc"
 make -s B="$fz/lib" CC="$lcc" CFLAGS="$lib_flags" "$fz/lib/libicuda.a" >"$fz/logs/lib.log" 2>&1 || { echo "fuzz-c: building the instrumented library failed:"; tail -20 "$fz/logs/lib.log"; exit 1; }
-# the linker warns that -ld_classic is deprecated; that is the only line it prints
+
 $lcc $cflags $san $([ $mode = libfuzzer ] && echo -fsanitize=fuzzer-no-link) $inc "$here/seeds.c" "$fz/lib/libicuda.a" \
   $([ $mode = libfuzzer ] && echo -Wl,-ld_classic) -o "$fz/bin/seeds" 2>"$fz/logs/seeds-build.log" || { cat "$fz/logs/seeds-build.log"; exit 1; }
 rm -rf "$fz/seeds" && "$fz/bin/seeds" "$fz/seeds" || exit 1

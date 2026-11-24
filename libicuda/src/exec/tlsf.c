@@ -1,27 +1,13 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/tlsf.c.
-// Audit: docs/audit/D-execution.md (tlsf.c: keep, fix M1 L1 L6).
-// Port (phase 1b skeleton): moved onto icuda_pci.h per libicuda/docs/transport.md; audit findings are NOT fixed here.
-// Lines the port had to touch that carry a finding say so with an "AUDIT <module>-<id>" marker
-// (libicuda/docs/port-status.md). Macuda line numbers in markers and audits refer to the origin file.
-// The allocator the addresses come from.
-//
-// This is a two level segregated fit allocator, and it is here rather than a bump pointer because the addresses it
-// returns are not private: they go into page tables, into the structures GSP-RM reads, and into the commands the GPU
-// executes. A different allocator gives different addresses, and every one of those is then wrong in a way that only
-// shows up as a fault a long way from here.
-//
-// The behaviour that matters, and the reason a bump pointer could not stand in: an aligned allocation that leaves a gap
-// below it keeps that gap free, and a later small allocation is placed in the gap rather than after the big one. Session
-// A predicted this would be the first address to diverge once 2 MB aligned allocations appeared, and it was, exactly
-// there. Free blocks are kept in buckets by size, and a request takes the first block in the smallest bucket that fits,
-// which is what makes the choice reproducible rather than merely reasonable.
+
+
 #include "tinynv_internal.h"
 #include "tlsf.h"
 #include <stdlib.h>
 #include <string.h>
 
 #define LV2_COUNT 16
-#define LV2_BITS 5 // (16).bit_length(), the oracle's lv2_cnt.bit_length()
+#define LV2_BITS 5
 
 static int bit_length(uint64_t v) {
   int n = 0;
@@ -39,19 +25,19 @@ static int lv2_of(uint64_t size) {
   return (int)((size - (1ull << (bl - 1))) >> (shift > 0 ? shift : 0));
 }
 
-// blocks are a doubly linked list in address order; free ones are also in a bucket
+
 typedef struct blk {
   uint64_t start, size;
-  struct blk *next, *prev;   // address order
-  struct blk *bnext, *bprev; // within a bucket
+  struct blk *next, *prev;
+  struct blk *bnext, *bprev;
   int free;
 } blk_t;
 
 struct tinynv_tlsf {
   uint64_t base, size;
-  uint64_t used;   // bytes in live blocks: + a block's final size when it is handed out, - the same when it comes back
+  uint64_t used;
   blk_t *head;
-  blk_t **buckets; // [lv1][lv2], flattened
+  blk_t **buckets;
   int lv1_max;
 };
 
@@ -70,8 +56,7 @@ static void bucket_remove(tinynv_tlsf_t *a, blk_t *b) {
   b->free = 0;
 }
 
-// The oracle appends to a bucket and takes from the front, so within one bucket the oldest block is chosen. Keeping a
-// singly linked stack would take the newest and pick different addresses, so insertion goes to the tail.
+
 static void bucket_append(tinynv_tlsf_t *a, blk_t *b) {
   blk_t **head = bucket_of(a, b->size);
   b->bnext = b->bprev = NULL;
@@ -108,7 +93,7 @@ void tinynv_tlsf_free_all(tinynv_tlsf_t *a) {
   free(a);
 }
 
-// split b at `at` bytes in, leaving b with `at` and a new free block with the rest
+
 static blk_t *split(tinynv_tlsf_t *a, blk_t *b, uint64_t at) {
   blk_t *rest = calloc(1, sizeof(*rest));
   if (!rest) return NULL;
@@ -127,14 +112,13 @@ static blk_t *split(tinynv_tlsf_t *a, blk_t *b, uint64_t at) {
 
 uint64_t tinynv_tlsf_alloc(tinynv_tlsf_t *a, uint64_t req_size, uint64_t align) {
   if (!align) align = 1;
-  // D-M1: the sums below (size + align - 1, its round-up to a bucket, a block's start rounded to the alignment) wrapped
-  // for a request near 2^64 and served a small block - the audit's probe got the whole heap for 2^64 - 4096. No heap is
-  // 2^62 bytes, so anything that large is refused before any of them is formed.
+
+
   if (req_size > (1ull << 62) || align > (1ull << 62)) return TINYNV_TLSF_FAIL;
-  if (req_size < 16) req_size = 16; // the oracle's minimum block
+  if (req_size < 16) req_size = 16;
   uint64_t want = req_size + align - 1;
   if (want < 16) want = 16;
-  // round up to the next bucket, so any block in it is certainly big enough
+
   int bl = bit_length(want);
   int shift = bl - LV2_BITS;
   want = round_up(want, 1ull << (shift > 0 ? shift : 0));
@@ -145,7 +129,7 @@ uint64_t tinynv_tlsf_alloc(tinynv_tlsf_t *a, uint64_t req_size, uint64_t align) 
       if (!b) continue;
       if (b->size < want) continue;
 
-      // give back the misaligned head, then anything past the request
+
       uint64_t aligned = round_up(b->start, align);
       if (aligned != b->start) {
         blk_t *rest = split(a, b, aligned - b->start);
@@ -166,9 +150,9 @@ int tinynv_tlsf_release(tinynv_tlsf_t *a, uint64_t addr) {
   blk_t *b = a->head;
   while (b && b->start != at) b = b->next;
   if (!b || b->free) return -1;
-  a->used -= b->size;              // before the merge below changes what b->size means
+  a->used -= b->size;
   bucket_append(a, b);
-  // merge with free neighbours so the space can be used by a larger request later
+
   while (b->prev && b->prev->free) {
     blk_t *p = b->prev;
     bucket_remove(a, p);
@@ -193,7 +177,7 @@ int tinynv_tlsf_release(tinynv_tlsf_t *a, uint64_t addr) {
   return 0;
 }
 
-// The size of the LIVE block starting exactly at `addr`, or 0 if there is no such block.
+
 uint64_t tinynv_tlsf_block_size(const tinynv_tlsf_t *a, uint64_t addr) {
   uint64_t at = addr - a->base;
   const blk_t *b = a->head;

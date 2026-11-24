@@ -9,7 +9,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-// "<dir>/tinygpu.sock" as spelled (one trailing slash dropped), into out; empty when dir is empty
+
 static void real_name(const char *dir, char *out, size_t n) {
   out[0] = 0;
   if (!dir || !*dir) return;
@@ -19,8 +19,8 @@ static void real_name(const char *dir, char *out, size_t n) {
   while (l > 1 && d[l - 1] == '/') d[--l] = 0;
   snprintf(out, n, "%s/tinygpu.sock", d);
 }
-// The path fully resolved: realpath of the whole path when it exists (symlinks in every component, the last one
-// included); otherwise realpath of its directory plus the last component as spelled.
+
+
 static void canon(const char *path, char *out, size_t n) {
   char d[PATH_MAX], r[PATH_MAX];
   if (realpath(path, r)) { snprintf(out, n, "%s", r); return; }
@@ -30,14 +30,14 @@ static void canon(const char *path, char *out, size_t n) {
   if (!*d) snprintf(d, sizeof(d), "/");
   snprintf(out, n, "%s/%s", realpath(d, r) ? r : d, slash + 1);
 }
-// one protected spelling against the path: as spelled, resolved, and by device + inode
+
 static int same_as(const char *path, const char *cpath, const struct stat *pst, int pst_ok, const char *prot) {
   if (!prot[0]) return 0;
   if (!strcmp(path, prot)) return 1;
   char c[PATH_MAX];
   canon(prot, c, sizeof(c));
   if (!strcmp(cpath, c)) return 1;
-  struct stat st;   // stat only: nothing connects to, binds or opens the protected socket
+  struct stat st;
   return pst_ok && stat(prot, &st) == 0 && st.st_dev == pst->st_dev && st.st_ino == pst->st_ino;
 }
 

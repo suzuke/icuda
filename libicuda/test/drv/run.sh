@@ -1,14 +1,6 @@
 #!/bin/bash
-# The driver's offline tests (phase 1b skeleton; libicuda/docs/port-status.md has the table). Each line below is one
-# run: a test, its arguments, and what is expected of it.
-#   pass        must exit 0
-#   xfail ID    must exit non-zero, because a module fix (audit ID) has not landed; counted apart. If it passes, the
-#               expectation is stale and the run FAILS: move it to `pass` in the commit that fixes ID
-#   fixture     needs an input that is not in this tree; runs when the variable named on the line points at it, else
-#               it is counted as a skip and named
-# Nothing here opens a socket: TINYNV_SOCKET is empty, so tinynv_init never opens a device from the environment, and
-# no test is handed a path. Passes only when nothing failed and at least one test passed.
-#   usage: run.sh BUILD      (BUILD holds drv/<test>, as `make drv-tests` builds them)
+
+
 set -u
 b=${1:?usage: run.sh BUILD}
 d=libicuda/test/drv
@@ -28,7 +20,7 @@ run() {   # run NAME KIND [ID] -- ARGS...
   if [ "$kind" = xfail ]; then id=$1; shift; fi
   [ "${1:-}" = -- ] && shift
   log=$logs/$name.$((npass + nxfail + nfail)).log
-  # every test is bounded (perl's alarm: macOS has no timeout(1)); a hang is a failure, not a wait
+
   perl -e 'alarm shift; exec @ARGV or exit 127' 300 "$b/drv/$name" "$@" >"$log" 2>&1
   local rc=$?
   if [ "$kind" = xfail ]; then
@@ -66,7 +58,7 @@ resolve_optional "$printf_fixture"
 printf_path=$optional_path
 if [ "$printf_path" != - ]; then optional_cubins+=("$printf_path"); fi
 
-# ---- module D: execution ----
+
 run test_arena pass
 run test_tlsf_used pass
 run test_exec_mode pass
@@ -100,7 +92,7 @@ run test_elf_abi pass -- --fixtures "${abi_paths[0]}" "$fixtures/abi8-sm80.cubin
 run test_module_unload pass -- "$fixtures"
 run test_num_barriers pass -- "$fixtures/namedbar.sm120a.cubin"
 run test_arch_compat pass
-# a crafted cubin is refused, never walked or laid out (test_cubin_malformed.c says what each arm patches)
+
 for a in shent offwrap nobits strwrap addrwrap relocwrap globalwrap kparam relaempty globalnowhere relinfo0 relinfofar relinfoother; do
   run test_cubin_malformed pass -- "$a" "$fixtures/abi8-sm80.cubin"
 done
@@ -111,7 +103,7 @@ run test_cubin_malformed pass -- accept "$fixtures/abi8-sm80.cubin" "$fixtures/a
   "$fixtures/attrs-p75v86.cubin" "$fixtures/attrs-p80.cubin" "$fixtures/namedbar.sm120a.cubin" \
   "$s/vecadd.sm86.cubin" "$s/vecadd.sm90.cubin" "$s/vecadd.sm120.cubin" \
   ${optional_cubins[@]+"${optional_cubins[@]}"}
-# a wider accept corpus (cubins not in the tree): every file in it must still parse, lay out and relocate
+
 corp=${ICUDA_CUBIN_CORPUS:-}
 if [ -n "$corp" ] && [ -d "$corp" ]; then
   cubins=()
@@ -120,14 +112,14 @@ if [ -n "$corp" ] && [ -d "$corp" ]; then
   else skip test_cubin_malformed "ICUDA_CUBIN_CORPUS has no cubins"; fi
 else skip test_cubin_malformed "no optional corpus directory (set ICUDA_CUBIN_CORPUS)"
 fi
-# NVIDIA-built images, not redistributable (macuda's test/fixtures/README.md says where each comes from)
+
 nvf=${ICUDA_NV_FIXTURES:-}
 if [ -n "$nvf" ] && [ -f "$nvf/cublaslt-cu128-deviceconstants.sm120.cubin" ]; then run test_global pass -- "$nvf/cublaslt-cu128-deviceconstants.sm120.cubin"
 else skip test_global "no cuBLASLt device-constants image (set ICUDA_NV_FIXTURES)"; fi
 if [ -n "$nvf" ] && [ -f "$nvf/torch-cu128-unbounded-regs.sm120.cubin" ]; then run test_thread_limit pass -- "$nvf/torch-cu128-unbounded-regs.sm120.cubin"
 else skip test_thread_limit "no torch unbounded-register image (set ICUDA_NV_FIXTURES)"; fi
 
-# ---- module C: bring-up ----
+
 run test_mm pass
 run test_mm pass -- $d/allocseq-k129.txt
 TINYNV_TEST_MMU_VER=2 run test_mm pass
@@ -140,15 +132,13 @@ run test_parsers pass
 run test_image_bounds pass
 run test_mm_bounds pass
 run test_bringup_checks pass
-# the hash vectors always; the firmware half only with NVIDIA's images (ICUDA_FW_DIR), which are not in this tree
+
 if [ -n "${ICUDA_FW_DIR:-}" ] && [ -d "$ICUDA_FW_DIR" ]; then TINYNV_FW_DIR=$ICUDA_FW_DIR run test_fw pass
 else TINYNV_ALLOW_NO_FIRMWARE=1 run test_fw pass; skip "test_fw(firmware)" "the firmware half: no firmware images (set ICUDA_FW_DIR)"; fi
 if [ -n "${ICUDA_NORM_CUBIN:-}" ] && [ -f "$ICUDA_NORM_CUBIN" ]; then run test_image pass -- $d/reference-image.txt "$ICUDA_NORM_CUBIN"
 else skip test_image "no norm.cubin, the ggml build output it checks against the oracle's reference (set ICUDA_NORM_CUBIN)"; fi
-# the recorded boot: the only test that drives dev.c, flcn.c and gsp.c end to end over the replay backend
-# (the firmware from ICUDA_FW_DIR, as test_fw: without it test_dev stops after the open and fails unless told to). A
-# trace libicuda's recorder wrote (docs/boot-trace.zh-TW.md) is replayed once, under the knobs it was recorded under,
-# which test_dev reads from its header; the oracle's trace in both of its modes, as before.
+
+
 if [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ] && grep -q '^# icuda-record v1' "$ICUDA_TRACE.trace"; then
   TINYNV_FW_DIR=${ICUDA_FW_DIR:-} run test_dev pass -- "$ICUDA_TRACE"
 elif [ -n "${ICUDA_TRACE:-}" ] && [ -f "$ICUDA_TRACE.trace" ]; then
@@ -158,7 +148,7 @@ elif [ -n "${ICUDA_TRACE:-}" ]; then   # asked for a replay and there is nothing
   nfail=$((nfail + 1)); echo "drv: FAIL test_dev: ICUDA_TRACE=$ICUDA_TRACE, but there is no $ICUDA_TRACE.trace"
 else skip test_dev "no recorded boot trace (set ICUDA_TRACE to the <prefix> of <prefix>.trace and .blob)"; fi
 
-# ---- glue ----
+
 run test_events pass
 run test_witness pass
 run test_xport_fail pass

@@ -1,18 +1,6 @@
 #!/bin/bash
-# toolchain/llama.sh - configure and build llama.cpp's CPU-only static tree (<llama>/build-null) at the pinned commit; its
-# link lines are what link-llama.sh replays with the CUDA backend inserted.
-# Origin: macuda setup.sh @ 4dfe821, function llama() (lines 74-88). Audit E/F row "setup.sh": fix (L19, M16).
-# Changes:
-#   L19  the checkout must be at pins.env's ICUDA_LLAMA_COMMIT with no local edits (ICUDA_ALLOW_DIRTY=1 builds it,
-#        marked -dirty in build-info); macuda checked the commit but not the tree
-#   no clone or fetch: this script never reaches the network. With no checkout it prints the commands that make one.
-#   M16  LLAMA_OPENSSL defaults OFF (macuda: ON, which linked Homebrew's OpenSSL dylibs by absolute path), and
-#        -ffile-prefix-map keeps the build path out of the objects
-#   a failed configure or build exits non-zero (as in macuda), and the log tail is shown
-# Usage: llama.sh --llama <llama.cpp checkout> [--build <dir>] [--jobs N] [--dry-run]
-#   --build  the CMake build directory (default <llama>/build-null); an absolute path elsewhere leaves the checkout
-#            untouched, so a checkout another project owns can be built from read-only
-#   GGML_NATIVE (default ON), GGML_CPU_ARM_ARCH, LLAMA_OPENSSL (default OFF) as in macuda setup.sh
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 d="" jobs="" bdir=""

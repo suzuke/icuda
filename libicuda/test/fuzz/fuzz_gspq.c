@@ -1,30 +1,23 @@
-// F5 (docs/audit/C-bringup.md, fuzz plan): the GSP message queues (bringup/gspq.c) over a snapshot of queue memory.
-//
-// Input: flags, the start read pointer, gsp-rm's read pointer of our queue, a send length, then the status queue's
-// bytes. flags bit 0 writes a valid header (keeping the input's write pointer) so records are reached; bit 1 sets the
-// expected sequence number to the one at the read pointer; bit 2 makes the "card" change a byte of the queue after
-// every read (a writer racing the reader: everything must hold on the reader's private copy).
-// Invariants: no access outside the allocation (the callbacks abort); a delivered record has 1..16 elements and a
-// payload that fits them; the read pointer advanced by exactly the element count and was written out; at most
-// msgCount - 1 records per drain from a still snapshot; a send writes only inside the command ring, and only when the
-// peer's read pointer leaves room.
+
+
+
 #include "gspq.h"
 #include "fuzz.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define QSZ 0x10000u               // a 15-slot queue: small enough that records wrap often
+#define QSZ 0x10000u
 #define SPAN (2 * QSZ)
 static uint8_t mem[SPAN];
 static uint32_t race, race_seed;
-static uint64_t ring_lo, ring_hi;   // where a send may write: the command ring, and its write pointer
+static uint64_t ring_lo, ring_hi;
 
 static int rd(void *ctx, uint64_t off, void *dst, size_t n) {
   (void)ctx;
   FUZZ_CHECK(!(off > SPAN || n > SPAN - off));
   memcpy(dst, mem + off, n);
-  if (race) {   // the card writes somewhere in the status queue after every read
+  if (race) {
     race_seed = race_seed * 1103515245u + 12345u;
     mem[QSZ + (race_seed >> 8) % QSZ] ^= (uint8_t)(race_seed >> 24);
   }
@@ -34,7 +27,7 @@ static int wr(void *ctx, uint64_t off, const void *src, size_t n) {
   (void)ctx;
   FUZZ_CHECK(!(off > SPAN || n > SPAN - off));
   int ours = (off >= ring_lo && off + n <= ring_hi) || (off == 16 && n == 4) || (off == 32 && n == 4);
-  FUZZ_CHECK(!(!ours));   // a write anywhere but the command ring, its write pointer, or our status read pointer
+  FUZZ_CHECK(!(!ours));
   memcpy(mem + off, src, n);
   return 0;
 }
@@ -66,7 +59,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   static tinynv_gspq_rec_t r;
   char why[192];
 
-  // the status queue
+
   tinynv_rpcq_t s;
   if (tinynv_gspq_attach(&io, &s, QSZ, QSZ, why, sizeof why) == TINYNV_GSPQ_OK) {
     FUZZ_CHECK(!(s.entries < QSZ + 32 || s.entries + (uint64_t)s.tx.msgCount * 0x1000 > SPAN));
@@ -94,19 +87,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     race = 0;
   }
 
-  // the command queue: one send of send_len bytes, with gsp-rm's read pointer at `peer`
+
   tinynv_rpcq_t c;
   header(mem, 0);
   FUZZ_CHECK(!(tinynv_gspq_attach(&io, &c, 0, QSZ, why, sizeof why) != TINYNV_GSPQ_OK));
   c.ptr = (flags >> 3) % c.tx.msgCount;
   c.rx_off = QSZ + 32;
-  uint32_t peer_rp = peer % (c.tx.msgCount + 2);   // sometimes outside the ring
+  uint32_t peer_rp = peer % (c.tx.msgCount + 2);
   memcpy(mem + QSZ + 32, &peer_rp, 4);
   static uint8_t rec[TINYNV_GSPQ_REC_MAX], payload[TINYNV_GSPQ_REC_MAX];
   uint32_t elems = tinynv_gspq_build(&c, 77, payload, send_len, rec);
   if (send_len <= TINYNV_GSPQ_REC_MAX - TINYNV_GSPQ_HDRS) {
     FUZZ_CHECK(!(!elems || elems > TINYNV_GSPQ_MAX_ELEMS));
-    FUZZ_CHECK(!(tinynv_gspq_checksum(rec, ((size_t)TINYNV_GSPQ_HDRS + send_len + 7) & ~(size_t)7)));   // folds to zero
+    FUZZ_CHECK(!(tinynv_gspq_checksum(rec, ((size_t)TINYNV_GSPQ_HDRS + send_len + 7) & ~(size_t)7)));
     uint32_t before = c.ptr;
     int rc = tinynv_gspq_send(&io, &c, rec, elems, why, sizeof why);
     uint32_t free_ = (peer_rp + c.tx.msgCount - before - 1) % c.tx.msgCount;

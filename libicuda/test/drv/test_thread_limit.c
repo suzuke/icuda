@@ -1,16 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_thread_limit.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// The most threads one block of a kernel can have - its __launch_bounds__, capped by its registers.
-//
-// A kernel with no bound used to be treated as good for 1024 threads. Torch's guest library has 1387 such kernels whose
-// registers do not allow 1024 (B's sweep, D's rerun on the guest's own file), and a block too large for the register
-// file is not refused by the hardware in any way this driver sees: like the shared-memory case measured on this card,
-// it is accepted and never scheduled. So the limit is enforced here, before a card is involved.
-//
-// Two halves. The table checks tinynv_kernel_thread_limit against values worked from NVIDIA's rule by hand (cubin.c
-// cites cuda_occupancy.h line by line). The fixture half runs the PUBLIC API on the null device against a real torch
-// sm_120 image whose kernels declare no bound and carry 128 and 254 registers: kernel_info must report the limit, a
-// launch at it must pass, and a launch one warp above it must be refused by name. A kernel that declares a bound its
-// registers can meet must come out exactly as before.
+
+
 #include "cubin.h"
 #include "tinynv_internal.h"
 #include "tinynv.h"
@@ -27,7 +17,7 @@ static uint32_t lim(uint32_t regs, uint32_t bound) {
 }
 
 int main(int argc, char **argv) {
-  // regs -> per-warp allocation rounded to 256 -> the largest W with alloc * roundUp(W,4) <= 65536 and alloc * W <= 65536
+
   static const struct { uint32_t regs, bound, want; const char *why; } t[] = {
     {0, 0, 1024, "no registers counted: nothing to cap"},
     {32, 0, 1024, "32 regs: 1024 per warp, 32 warps = 32768"},

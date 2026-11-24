@@ -1,38 +1,6 @@
 #!/bin/bash
-# The macuda baseline for the bench comparison (runbook: docs/bench.zh-TW.md). macuda's own llama-bench, straight on
-# the TinyGPU server's socket with macuda's safety nets on (its watchdog and tinynv-bmclear), the same model and the same
-# command that macuda's runner uses (tools/nv_shim_step.sh bench: -ngl 99 -p 256 -n 128 -r 3). With the owner present.
-#
-#   test/card/macuda-bench.sh --owner-present     run it (launches detached; prints the run directory and the watch command)
-#   test/card/macuda-bench.sh --dry-run           print the plan; run nothing
-#   options: --quiesce   after the bench, macuda's tools/nv_quiesce.sh (an FLR through tinygrad; see the runbook)
-#
-# What it does instead of `sh tools/nv_shim_step.sh A bench <model>`: the same preflight, binary and arguments, but
-#   - it NEVER starts or kills TinyGPU.app: nv_shim_step runs tools/tinygpu-server.sh ensure, which starts a server when
-#     none listens. Here no server (or more than one) is a refusal. (macuda's own in-process rescue keeps its default:
-#     if the server died under a mastering card, macuda's tinynv-bmclear may start one to clear the card. That is its
-#     safety net, left on, as asked; this script never runs TinyGPU.app itself.)
-#   - the run is detached (double fork, setsid, SIGHUP ignored) with all output in <run dir>/run.log, so no tool timeout or
-#     closed terminal can interrupt a GPU process (macuda README: do not interrupt one). Nothing here ever signals it.
-#   - the environment is scrubbed (every TINYNV_*, TINYCUDART_*, TINYCUBLAS_*, MACUDA_*, ICUDA_*, ICUDAD_* unset, then
-#     TINYNV_SOCKET set), as iCuda's side is (test/card/kill-client.sh --run-bench), so neither timing depends on what the
-#     caller exported.
-#   - after the run: no tinynv-bmclear left, iCuda's preflight again, the kernel's DART lines over the run, the server's
-#     pid unchanged and its socket held by it alone again.
-# The binary is llama-bench-null from the directory macuda's tools/pick-bin.sh picks for the card (MB_BIN overrides), not
-# llama-bench-mc: -mc also carries Metal, so -ngl 99 with no -dev spreads the layers over CUDA0 and MTL0, and its CUDA
-# graphs are off by default (macuda README, "Metal + CUDA in one process").
-#
-# Steps: 1 preflight VERDICT OK; exactly one TinyGPU server for the socket, holding it alone on one descriptor; no GPU
-# process (the same pattern as kill-client.sh). 2 the binary: sm_86 code only (bin-sm.py), its libtinynv build id named.
-# 3 the bench, its stdout to bench.out and stderr to bench.err. 4 the checks and the verdict: exit 0; the GA106 (sm_86)
-# device line; no CPU fallback or VOID line (nv_shim_step's); one pp and one tg row, each 'mean ± sd'; no tinynv-bmclear
-# left; preflight OK; no kernel DART fault line; the server pid unchanged. Exit 0 PASS, 1 FAIL or refused.
-#
-# Knobs: MB_BIN (binary directory), MB_MODEL, MB_P / MB_N / MB_R (256 / 128 / 3), MB_LOGROOT ($ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name),
-# MB_CLIENT_WAIT_S (600: how long the run waits for the bench before it stops waiting; it never kills it).
-# TEST-ONLY, refused when the socket is the real one: MB_PREFLIGHT, MB_SERVER_PGREP, MB_GPU_PGREP, MB_KERNLOG=0, and
-# MACUDA naming anything but ../macuda. MB_TEST_MODEL and MB_TEST_GIT_REPO are mock fixtures, refused on the real socket. Internal: MB_DETACHED, MB_RUN_DIR.
+
+
 set -u
 
 ARGS=("$@")
@@ -78,9 +46,8 @@ for k in MB_PREFLIGHT MB_SERVER_PGREP MB_GPU_PGREP MB_KERNLOG MB_TEST_MODEL MB_T
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
-# On fake sockets a non-default path is only a label. Avoid probing the default sibling; on the real socket,
-# retain canonical comparison for an existing alternate spelling of the same checkout. Dry runs only print a plan,
-# so let them name an alternate checkout even when the displayed socket is the real one.
+
+
 if [ "$MACUDA" != "$DEF_MACUDA" ]; then
   if [ "$IS_REAL" != 1 ] || [ ! -d "$MACUDA" ] || [ "$(canon_dir "$MACUDA")" != "$(canon_dir "$DEF_MACUDA")" ]; then
     if [ "$IS_REAL" != 1 ] || [ "$DRY" != 1 ]; then TEST_KNOBS="$TEST_KNOBS MACUDA=$MACUDA"; fi
@@ -200,7 +167,7 @@ EOF
   exit 0
 fi
 
-# ---------------------------------------------------------------- the run (the detached child, or --foreground)
+
 if [ "$DETACHED" != 1 ]; then [ ! -e "$D" ] || die0 "$D exists already"; mkdir -p "$D" || die0 "cannot create $D"; fi
 say() { local l; l="$(date +%H:%M:%S) macuda-bench: $*"; printf '%s\n' "$l"; [ "$DETACHED" = 1 ] || printf '%s\n' "$l" >> "$D/run.log"; }
 block() { if [ "$DETACHED" = 1 ]; then cat; else tee -a "$D/run.log"; fi; }
@@ -217,7 +184,7 @@ say "macuda baseline: $CLIENT_BIN straight on $SOCK, macuda's nets on; logs $D"
 env | grep -E '^(TINYNV_|TINYCUDART_|TINYCUBLAS_|MACUDA_)' | sed 's/^/  inherited env (scrubbed for the bench): /' | block
 say "load before: $(uptime)"
 
-# ---- 1 preflight
+
 say "1 preflight: $(q "${PREFLIGHT_CMD[@]}")"
 "${PREFLIGHT_CMD[@]}" > "$D/preflight-before.txt" 2>&1
 tail -1 "$D/preflight-before.txt" | grep -q "VERDICT: OK" || { tail -3 "$D/preflight-before.txt" | block; die0 "preflight did not say VERDICT: OK (see $D/preflight-before.txt); nothing started"; }
@@ -235,7 +202,7 @@ GPU=$(pgrep -fl "$GPU_PAT" 2>/dev/null)
 [ -z "$GPU" ] || { printf '%s\n' "$GPU" | sed 's/^/  running: /' | block; die0 "a GPU process is running (pattern '$GPU_PAT')"; }
 say "preflight OK: VERDICT OK, one server ($PID0) holding its socket alone, no GPU process"
 
-# ---- 2 the binary
+
 sm=$(python3 "$HERE/test/card/bin-sm.py" "$CLIENT_BIN" 2>&1)
 case "$sm" in "sm=86 images="[1-9]*" other_entries=0") ;; *) die0 "refusing: $CLIENT_BIN is not sm_86 code only ($sm)" ;; esac
 IDS=
@@ -246,7 +213,7 @@ IDS=${IDS# } DIRTY=
 case "$IDS" in *-dirty*) DIRTY=' (DIRTY: built from uncommitted source)' ;; esac
 say "2 binary: $sm; libtinynv build id(s) it carries that are macuda commits: ${IDS:-none}$DIRTY"
 
-# ---- 3 the bench
+
 if [ "$KERNLOG" = 1 ]; then
   KSTART=$(date '+%Y-%m-%d %H:%M:%S'); build_cmds
   "${KERNLOG_CMD[@]}" > "$D/kern-stream.log" 2>&1 &
@@ -271,7 +238,7 @@ wait "$CPID"; crc=$?
 say "the bench exited $crc after $(( $(date +%s) - T0 )) s"
 grep -h -E 'libtinynv build|Device 0:|failed to initialize CUDA|found 0 CUDA' "$D/bench.err" | head -4 | sed 's/^/  bench: /' | block
 
-# ---- 4 after it
+
 sleep 3
 i=0; while pgrep -f "$BMCLEAR_PAT" >/dev/null 2>&1 && [ $i -lt 2400 ]; do sleep 0.05; i=$((i + 1)); done
 BMSEEN=$(pgrep -fl "$BMCLEAR_PAT" 2>/dev/null)
@@ -298,7 +265,7 @@ fi
 PID1=$(server_pids); hold
 say "TinyGPU server pid after: ${PID1:-none} (before: $PID0); socket held by ${HOLD_P:-nobody} on $HOLD_F descriptor(s)"
 
-# ---- 5 the verdict
+
 fails=
 [ "$crc" = 0 ] || fails="$fails; the bench exited $crc, not 0"
 CE="$D/bench.err" CO="$D/bench.out"

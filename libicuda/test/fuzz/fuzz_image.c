@@ -1,11 +1,6 @@
-// fuzz_image: tinynv_cubin_image + tinynv_image_relocate against a reference model (the second fresh verifier's
-// generator and model, sfuzz.c, brought up to the refusal rules it asked for). The rule under test: a loaded kernel
-// never comes out silently wrong. Every input is a section table the generator builds from the fuzzer's bytes - real
-// cubin section names, duplicates, wrong types, bad links and infos, partial and overlapping relocation records, REL
-// and RELA, defined and undefined symbols - and the model, written separately from image.c, says whether the cubin
-// must be refused and, if not, exactly which bytes the relocated image holds. Broken when they disagree on any of:
-// refused or not, the image's bytes and length, the kernel's text offset, each constant bank's offset, size and use.
-// Also broken when the layout-only request (with_bytes 0) disagrees with the full one about the layout.
+
+
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,15 +9,14 @@
 #include "fuzz.h"
 
 #define FL 0x10000
-#define BOUND TINYNV_CUBIN_IMAGE_MAX   // the block bound image.c lays out against (the reader's, cubin.h)
+#define BOUND TINYNV_CUBIN_IMAGE_MAX
 #define MAXS 16
 static uint8_t file[FL];
 static tinynv_section_t sec[MAXS];
 static char names[MAXS][64];
 static int ns;
 
-// The choices come from the fuzzer's input, eight bytes at a time, so coverage steers the generator; past its end, and
-// for the file's filler bytes, from a generator seeded by the input.
+
 static const uint8_t *in;
 static size_t in_n, in_at;
 static uint64_t xs;
@@ -37,7 +31,7 @@ static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v;
 static void wr64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 static void wr32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 
-// ---------------- the reference model ----------------
+
 typedef struct {
   int refuse;
   uint8_t *bytes;
@@ -56,7 +50,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
   uint64_t A[MAXS];
   size_t len = 0;
   for (int i = 0; i < ns; i++) A[i] = sec[i].addr;
-  // layout: sections with an address keep it, the rest are appended (PROGBITS, then NOBITS) at max(align, 128)
+
   for (int i = 0; i < ns; i++) {
     tinynv_section_t *s = &sec[i];
     if (s->type != 1 && s->type != 8) continue;
@@ -87,7 +81,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
   r->len = len;
   for (int i = 0; i < ns; i++) if (sec[i].type == 1 && sec[i].size) memcpy(b + A[i], file + sec[i].off, sec[i].size);
 
-  // the kernel's code: exactly one section of that name, and a PROGBITS one
+
   char want[80];
   snprintf(want, sizeof want, ".text.%s", kernel);
   int ntext = 0, ttext = -1;
@@ -95,8 +89,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
   if (ntext != 1 || sec[ttext].type != 1) return;
   r->text_off = A[ttext];
 
-  // constant banks: decimal without leading zeros, at most six digits, then nothing or ".<kernel>"; each of this
-  // kernel's banks (0 only with its name) bound by exactly one PROGBITS section, numbered below 8
+
   for (int i = 0; i < ns; i++) {
     const char *n = names[i];
     if (strncmp(n, ".nv.constant", 12) || !isdig(n[12])) continue;
@@ -114,7 +107,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
     r->cb_size[bank] = sec[i].size;
   }
 
-  // relocations
+
   uint8_t *written = calloc(len ? len : 1, 1);
   FUZZ_CHECK(written);
   for (int i = 0; i < ns; i++) {
@@ -166,7 +159,7 @@ static void ref(const char *kernel, uint64_t VA, ref_t *r) {
       uint64_t at = A[t] + roff;
       int lo = type == 2 ? 0 : 4;
       for (int k = lo; k < 8; k++) { if (written[at + k]) goto refuse; written[at + k] = 1; }
-      if (!rela) {   // REL: the addend is what is stored there, and only a 64-bit write can hold one
+      if (!rela) {
         if (type != 2) goto refuse;
         add = (int64_t)rd64(b + at);
       }
@@ -182,10 +175,7 @@ refuse:
   free(written);
 }
 
-// ---------------- the generator ----------------
-// Names a compiler writes, and (ODD, one pick in eight) names it does not: a second .text.k, malformed or out-of-range
-// banks. Rare rather than common, because each of them refuses the whole cubin and the inputs worth having are the
-// ones that get as far as their relocations.
+
 static const char *CN[] = {".text.j", ".nv.constant0.k", ".nv.constant0.j", ".nv.constant3", ".nv.constant3.k",
                            ".nv.global", ".nv.global.init", ".debug_frame", ".eh_frame", ".nv.info", ".nv.info.k",
                            ".nv.shared.k", ".nv.constant2.k", ".nv.constant0", ".nv.constant2", ".nv.constant4", ""};
@@ -200,7 +190,7 @@ static void gen(void) {
   memset(sec, 0, sizeof sec);
   memset(names, 0, sizeof names);
   for (size_t i = 0; i < FL; i += 8) wr64(file + i, (xr() & 1) ? 0 : xr());
-  ns = 1;   // the null section
+  ns = 1;
   int nc = 1 + (int)(R() % 7);
   for (int i = 0; i < nc && ns < MAXS - 4; i++) {
     const char *n = i == 0 ? ".text.k" : pick_name();
@@ -217,7 +207,7 @@ static void gen(void) {
     if (P(200)) s->align = 3;
     if (P(300)) s->align = 1ull << 21;
     s->addr = P(12) ? ((R() % 0x40) * 0x40) : 0;
-    // at the block bound, always across it: an accepted image there is 256 MiB, here and in the model, per input
+
     if (P(300)) { s->addr = BOUND - (R() % 0x100); s->size = 0x100 + R() % 0x100; }
     ns++;
   }
@@ -242,7 +232,7 @@ static void gen(void) {
     uint16_t shndx = und ? 0 : (uint16_t)(1 + R() % (uint64_t)(st > 1 ? st - 1 : 1));
     if (P(40)) shndx = (uint16_t)(R() % (uint64_t)(ns + 3));
     if (P(100)) shndx = 0xfff1;
-    uint32_t nm = (uint32_t[]){1, 1, 9, 9, 22, 26, 0, 40}[R() % 8];   // vprintf, __assertfail, others, past the table
+    uint32_t nm = (uint32_t[]){1, 1, 9, 9, 22, 26, 0, 40}[R() % 8];
     wr32(sp, nm);
     sp[4] = 1;
     sp[6] = (uint8_t)(shndx & 0xff);
@@ -287,11 +277,11 @@ static void gen(void) {
     }
     ns++;
   }
-  if (P(6) && ns > 3) {   // two sections of one name
+  if (P(6) && ns > 3) {
     int a = 1 + (int)(R() % (uint64_t)(ns - 1)), c = 1 + (int)(R() % (uint64_t)(ns - 1));
     if (a != c) strcpy(names[a], names[c]);
   }
-  if (P(8) && ns > 3) {   // the order of two sections
+  if (P(8) && ns > 3) {
     int a = 1 + (int)(R() % (uint64_t)(ns - 1)), c = 1 + (int)(R() % (uint64_t)(ns - 1));
     tinynv_section_t x = sec[a];
     char nx[64];
@@ -319,7 +309,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   tinynv_image_t im;
   int rc = tinynv_cubin_image(&c, "k", 1, &im);
   int relocated = !rc && !tinynv_image_relocate(&im, VA);
-  // refused or not, as the model says (a refusal by relocate counts as a refusal)
+
   FUZZ_CHECK(relocated == !r.refuse);
   if (relocated) {
     FUZZ_CHECK(im.len == r.len);
@@ -329,7 +319,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
       FUZZ_CHECK(im.constbuf[b].used == r.cb_used[b]);
       FUZZ_CHECK(!r.cb_used[b] || (im.constbuf[b].off == r.cb_off[b] && im.constbuf[b].size == r.cb_size[b]));
     }
-    tinynv_image_t lay;   // the layout another kernel of the module is given: the same, with no bytes
+    tinynv_image_t lay;
     FUZZ_CHECK(!tinynv_cubin_image(&c, "k", 0, &lay));
     FUZZ_CHECK(lay.len == im.len && lay.text_off == im.text_off && !lay.bytes && !lay.nrelocs);
     FUZZ_CHECK(!memcmp(lay.constbuf, im.constbuf, sizeof lay.constbuf));

@@ -1,10 +1,6 @@
 #!/bin/bash
-# make test-bmclear: icuda-bmclear (icudad/bmclear.c), the one-shot bus-master clear, against mock_tg. Every case runs
-# its own mock in a fresh /tmp directory; the real-socket case uses a fake TMPDIR whose tinygpu.sock is a mock, so the
-# real server's socket is never named. Nothing here starts, signals or connects to TinyGPU.app; the only processes it
-# kills are the mocks and holders it started, by pid.
-#   usage: test/bmclear-test.sh BUILD_DIR
-# Prints "N checks run, F failed"; fails unless F is 0 and N is not.
+
+
 set -u
 B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,7 +15,7 @@ echo "test-bmclear: working in $D"
 for x in mock_tg icuda-bmclear; do [ -x "$B/$x" ] || { echo "test-bmclear: $B/$x missing"; exit 1; }; done
 TG_BEFORE=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server' | tr '\n' ' ')
 
-# start_mock NAME [ENV=VAL ...]: a tracing mock at $D/NAME.sock
+
 start_mock() {
   local name=$1; shift
   env MOCK_TG_TRACE=1 "$@" "$B/mock_tg" --listen "$D/$name.sock" 2>"$D/$name.mock.log" &
@@ -27,7 +23,7 @@ start_mock() {
   PIDS+=($MPID)
   for _ in $(seq 1 300); do [ -S "$D/$name.sock" ] && break; sleep 0.01; done
 }
-# a client that connects and is served, holding the session without sending anything (the mock waits in recv)
+
 hold() {
   perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "hold: $!\n"; sleep 600' "$1" 2>/dev/null &
   HPID=$!; PIDS+=($HPID); sleep 0.2
@@ -114,7 +110,7 @@ H1=$HPID
 run q1 --sock "$D/q1.sock" --deadline-ms 800
 check '[ $RC = 4 ] && has "$D/q1.err" "connected after 1 attempt" && has "$D/q1.err" "holds the server.s one queue slot"' "exit 4, connected at once, the slot note (got $RC)"
 check '! has "$D/q1.mock.log" "mock: req cmd="' "nothing reached the mock: it was serving the other client all along"
-# the closed, queued connection still holds the slot: a second clear is refused until the holder leaves
+
 run q1b --sock "$D/q1.sock" --deadline-ms 300
 check '[ $RC = 3 ] && has "$D/q1b.err" "Connection refused"' "a clear right after is refused (the dead connection holds the one slot): exit 3 (got $RC)"
 kill -KILL $H1; wait $H1 2>/dev/null

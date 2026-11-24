@@ -1,17 +1,6 @@
-// shim/cudart/hostpool.c - pinned host memory pool for the cudart shim.
-// Origin: macuda cuda-shim/libtinycudart/hostpool.c @ 4dfe821. Audit E/F row "libtinycudart/hostpool.c": fix (M8, L8).
-// Port:
-//   M8  a size within a page of SIZE_MAX wrapped to 0 in round_up and handed out an aliased block; every size is now
-//       checked before it is rounded, and the slab size before the driver is asked for size + GRAN.
-//   L8  calloc results are checked; a block list that cannot grow refuses the allocation instead of crashing.
-//   L14 names prefixed icudart_ and hidden.
-//
-// Why a pool: over TinyGPU the dext keeps every DMA mapping until the socket closes and allows at most 128 per session,
-// and each mapping is described in at most 32 physical segments. The driver therefore cannot release a host mapping
-// mid-session (tinynv_host_free only drops the page list). A runtime that mapped and unmapped per cudaMallocHost /
-// cudaFreeHost would exhaust the session after 128 *lifetime* allocations even with a handful live. So: take a few
-// large slabs from the driver (64 MB each), carve them with a first-fit free list, coalesce on free, and never hand a
-// slab back. Driver mappings are bounded by the number of slabs.
+
+
+
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,10 +10,10 @@
 #include "hostpool.h"
 
 #define SLAB_BYTES ((size_t)64 << 20)
-#define MIN_SLAB   ((size_t)4 << 20)   // if the driver refuses 64 MB (segment cap), halve down to this before giving up
-#define GRAN       ((size_t)4096)      // page granularity: DMA pages are 4 KB, and cudaMallocHost promises >= 256 B alignment
-#define MAX_SLABS  96                  // hard ceiling on driver mappings this pool will ever hold (the dext allows 128/session)
-// the largest request that rounds up to a page and still leaves room for the alignment slack new_slab asks for
+#define MIN_SLAB   ((size_t)4 << 20)
+#define GRAN       ((size_t)4096)
+#define MAX_SLABS  96
+
 #define MAX_REQUEST (SIZE_MAX / 2)
 
 typedef struct block { size_t off, size; int used; struct block *next; } block_t;
@@ -36,13 +25,13 @@ static int g_nslabs;
 static tinynv_device_t g_dev;
 static size_t g_in_use, g_lifetime_allocs, g_mapped;
 
-// callers guarantee v <= MAX_REQUEST, so this cannot wrap
+
 static size_t round_up(size_t v, size_t a) { return (v + a - 1) / a * a; }
 
-// ask the driver for a mapping of at least `want` bytes; a refusal for size (the segment cap) is retried smaller
+
 static slab_t *new_slab(size_t want) {
   if (g_nslabs >= MAX_SLABS || !g_dev) return NULL;
-  size_t size = want > SLAB_BYTES ? want : SLAB_BYTES;   // want is already a multiple of GRAN
+  size_t size = want > SLAB_BYTES ? want : SLAB_BYTES;
   block_t *first = calloc(1, sizeof(block_t));
   if (!first) return NULL;
   void *raw = NULL;
@@ -62,11 +51,11 @@ static slab_t *new_slab(size_t want) {
   return sl;
 }
 
-// -1: no block fits; -2: one fits but the list could not grow (out of host memory)
+
 static int carve(slab_t *sl, size_t size, void **out) {
   for (block_t *b = sl->blocks; b; b = b->next) {
     if (b->used || b->size < size) continue;
-    if (b->size > size) { // split: the remainder stays free after us
+    if (b->size > size) {
       block_t *rest = calloc(1, sizeof(block_t));
       if (!rest) return -2;
       rest->off = b->off + size; rest->size = b->size - size; rest->next = b->next;
@@ -89,7 +78,7 @@ int icudart_hostpool_init(tinynv_device_t dev) {
 int icudart_host_alloc(size_t n, void **out) {
   *out = NULL;
   if (!n) n = 1;
-  if (n > MAX_REQUEST) return -1;   // M8: checked before rounding, so round_up cannot wrap
+  if (n > MAX_REQUEST) return -1;
   size_t size = round_up(n, GRAN);
   pthread_mutex_lock(&g_lock);
   void *p = NULL;

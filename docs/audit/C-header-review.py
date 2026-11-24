@@ -1,27 +1,6 @@
 #!/usr/bin/env python3
-# Module C header review (docs/audit/C-bringup.md, "Headers imported with the port"), reproducible.
-#
-#   python3 docs/audit/C-header-review.py <pinned NVIDIA tree> [--layouts]
-#
-# The pinned tree is open-gpu-kernel-modules at 81fe4fb417c8ac3b9bdcc1d56827d116743892a5 (570.86.16), the one macuda
-# vendors under cuda-shim/libtinynv/third_party/. Run from the repository root.
-#
-# 1. nv_regs.h: every NV_* name a module C file (libicuda/src/bringup/*.c, *.h) uses, and every nv_regs.h macro that
-#    extends it (fields _LO/_HI, values), is looked up among the #defines under src/common/inc/swref/published, PER
-#    ARCHITECTURE: Ampere (ampere/ga100, ga102) and Blackwell (blackwell/gb202), each judged from its own headers. A
-#    macro is compared by value (integers, and integer + and - expressions, evaluated; otherwise its text without
-#    parentheses, spaces, a U suffix or case); a field pair NAME_LO/NAME_HI is compared with the vendor's NAME as "hi:lo". Each name is printed with one verdict per family, so the counts can be
-#    checked line by line:
-#      MATCH        that family's headers define it with the same value
-#      DIFFERS[..]  they define it with another spelling (shown); each is checked by hand in the audit (expressions,
-#                   padding, an offset folded onto its engine base) - the script does not evaluate them
-#      absent       that family's headers do not define it
-#    and for a name neither family defines:
-#      ELSEWHERE    another family defines it (named), which is not evidence for either supported card
-#      DRIVER-ONLY  no vendor macro of that name anywhere: the driver's own spelling
-# 2. --layouts: the structures card-written memory and GSP replies are read through, and the module's own ROM and
-#    firmware headers, compiled with the driver's headers: sizeof and the offsets of the fields the code reads. The
-#    vendor sizes they are checked against are in the audit (msgqTxHeader 32, GSP_MSG_QUEUE_ELEMENT 48, ...).
+
+
 import os, re, subprocess, sys, tempfile
 
 if len(sys.argv) < 2:
@@ -43,19 +22,7 @@ for line in open(f"{src}/drv/nv_regs.h"):
         ours[m.group(1)] = m.group(2).strip()
 names = sorted({k for k in ours for u in used if k == u or k.startswith(u + "_")})
 
-# PER ARCHITECTURE (the second fresh verifier): the vendor's #defines are collected per family directory, and a name is
-# judged against the headers of the cards this driver brings up - Ampere (ampere/ga100, ga102) and Blackwell
-# (blackwell/gb202) - each separately. A name the vendor spells one way for Hopper and another for Ampere used to count
-# as a match on the Hopper spelling; now its Ampere verdict reads from Ampere's headers only. Other families are listed
-# for a name neither supported family defines, so a match there is visible as what it is.
-#
-# The page-table format is the exception, taken where NVIDIA's own resource manager takes it: Ampere's (version 2) from
-# pascal/gp100/dev_mmu.h (src/nvidia/src/kernel/gpu/mmu/arch/pascal/kern_gmmu_fmt_gp10x.c) and Blackwell's (version 3)
-# from hopper/gh100/dev_mmu.h (.../hopper/kern_gmmu_fmt_gh10x.c), and only the NV_MMU_VER<n>_ names of that version.
-# Turing and later override one version 2 field, the compression tag line, from turing/tu102/dev_mmu.h
-# (.../turing/kern_gmmu_fmt_tu10x.c): a later source REPLACES an earlier one's value for the same name.
-# Under both, first and so overridden by anything chip-specific: the published root's nv_ref.h and nv_arch.h, which
-# NVIDIA writes for every chip (NV_PMC_BOOT_0's and NV_PMC_BOOT_42's fields are there).
+
 COMMON = [("nv_ref.h", ""), ("nv_arch.h", "")]
 ARCHES = {"ampere": COMMON + [("ampere/ga100", ""), ("ampere/ga102", ""), ("pascal/gp100/dev_mmu.h", "NV_MMU_VER2_"),
                      ("turing/tu102/dev_mmu.h", "NV_MMU_VER2_PTE_COMPTAGLINE")],
@@ -145,13 +112,8 @@ print(f"  in neither family: {elsewhere} defined only by another family ({elsewh
 
 if "--layouts" in sys.argv:
     prog = r'''
-#include "nv_structs.h"
-#include "vbios.h"
-#include "flcn.h"
-#include <stddef.h>
-#include <stdio.h>
-#define S(t) printf("%-40s %zu\n", #t, sizeof(t))
-#define O(t, f) printf("  %-38s %zu\n", #f, offsetof(t, f))
+
+
 int main(void) {
   S(tinynv_msgq_tx_header_t); O(tinynv_msgq_tx_header_t, writePtr); O(tinynv_msgq_tx_header_t, rxHdrOff);
   O(tinynv_msgq_tx_header_t, entryOff);

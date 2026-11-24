@@ -1,16 +1,6 @@
 #!/bin/bash
-# toolchain/build-cubins.sh - rebuild the shim's own kernels (toolchain/cubins.manifest) from their sources in the
-# digest-pinned CUDA image and compare each result with the manifest's hash.
-# Origin: macuda cuda-shim/libtinycublas/bf16-20260921/build-gemm-cubin.sh @ 4dfe821 (the only cubin rebuild recipe;
-# it compared hashes on a remote box). Audit E/F row "bf16-20260921/build-gemm-cubin.sh": keep as the basis for M15,
-# moved into the pinned container (H6). Generalised to every manifest row.
-# Each source must have the manifest's source_sha256, or it is refused (a different source cannot vouch for the cubin).
-# Each build runs in a fresh mktemp -d: the source is copied in and mounted read-only, the output directory is the only
-# writable mount; --network=none, --pull=never, --user. --twice builds every row twice and requires identical bytes.
-# Writes the rebuilt cubins to <out>/cubins/<arch>/, or to the manifest paths under ${SHIM_CUBIN_DIR:-<repo>/build/cuda/shim-cubins} with
-# --install. Only matching outputs are published. Exits 1 if any row differs.
-#
-# Usage: build-cubins.sh [--install] [--arch sm_86|sm_120|all] [--src <tree>] [--twice] [--manifest <file>] [--dry-run]
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

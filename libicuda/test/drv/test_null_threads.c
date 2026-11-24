@@ -1,10 +1,6 @@
-// Written for module D (D-M6, D-H9): four threads launch, copy and synchronise through the public API on the null device
-// (TINYNV_SOCKET empty), each on its own stream and its own allocation, then all four on one stream, built with
-// ThreadSanitizer by `make test-tsan`.
-// What it holds the driver to: the null path's shared state (the device's one-time announcement, the module's kernels)
-// is touched race-free, and every copy round-trips. The card path's locking (g_lock, the yielding waits) is
-// test_exec_threads.c's, on the exec itself.
-//   usage: test_null_threads <vecadd cubin>
+
+
+
 #include "tinynv.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -36,9 +32,8 @@ static void *api_worker(void *arg) {
   }
   return NULL;
 }
-// Four threads launching on ONE stream, each recording an event on it between launches: the null device's launch
-// count (what an event records) is shared state. It was incremented, and the event read it, outside g_lock - a data
-// race ThreadSanitizer reports (shim/docs/README.md's driver request; `make test-tsan` runs this under TSan).
+
+
 static tinynv_stream_t shared;
 static void *shared_worker(void *arg) {
   tinynv_kernel_t k = arg;

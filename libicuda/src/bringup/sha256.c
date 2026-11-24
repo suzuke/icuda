@@ -1,13 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/sha256.c.
-// Audit: docs/audit/C-bringup.md (sha256.c: keep).
-// Port (phase 1b skeleton): moved onto icuda_pci.h per libicuda/docs/transport.md; audit findings are NOT fixed here.
-// Lines the port had to touch that carry a finding say so with an "AUDIT <module>-<id>" marker
-// (libicuda/docs/port-status.md). Macuda line numbers in markers and audits refer to the origin file.
-// SHA-256, so the driver can check what it is about to hand the GPU's secure boot.
-//
-// Written out rather than linked, because the two hosts this runs on offer different libraries (CommonCrypto on macOS,
-// OpenSSL or nothing on Linux) and a 200 line function is cheaper than a build-time choice. It is checked against the
-// published NIST vectors in test/test_fw.c, which is what makes it trustworthy rather than merely present.
+
+
 #include "sha256.h"
 #include <string.h>
 

@@ -1,6 +1,6 @@
-// Written for module C (docs/audit/C-bringup.md M6, M7, F6): GSP-RM's register sequences, bounded. gspseq.h has the
-// rules; the operations and their encoding are the oracle's (tinygrad NV_GSP.run_cpu_seq) and NVIDIA's
-// (rpc_run_cpu_sequencer_v17_00, GSP_SEQ_BUF_OPCODE_*).
+
+
+
 #include "gspseq.h"
 #include "tinynv_internal.h"
 #include <stdio.h>
@@ -19,8 +19,8 @@ static int reg_ok(const tinynv_seq_io_t *io, uint32_t addr) { return !(addr & 3)
 
 int tinynv_gsp_seq_run(const tinynv_seq_io_t *io, const uint8_t *msg, size_t len, double budget_s,
                        uint32_t saved[TINYNV_SEQ_SAVE_SLOTS], unsigned *nops_out) {
-  // rpc_run_cpu_sequencer_v17_00 is FORTY bytes, not thirty-two: bufferSizeDWord at 0, cmdIndex at 4, then a register
-  // save area of EIGHT words, and only then the commands.
+
+
   if (nops_out) *nops_out = 0;
   if (len < TINYNV_SEQ_HDR) {
     tinynv_fail("register sequence request is %zu bytes, shorter than its %d byte header", len, TINYNV_SEQ_HDR);
@@ -53,7 +53,7 @@ int tinynv_gsp_seq_run(const tinynv_seq_io_t *io, const uint8_t *msg, size_t len
         NEXT(addr); NEXT(val); NEXT(mask);
         REG(addr);
         uint32_t cur;
-        STEP(io->rd(io->ctx, addr, &cur), "the read of a read-modify-write failed");   // M7: nothing written back
+        STEP(io->rd(io->ctx, addr, &cur), "the read of a read-modify-write failed");
         STEP(io->wr(io->ctx, addr, (cur & ~mask) | (val & mask)), "a register write failed");
         break;
       }
@@ -76,9 +76,8 @@ int tinynv_gsp_seq_run(const tinynv_seq_io_t *io, const uint8_t *msg, size_t len
         io->sleep_us(io->ctx, us);
         break;
       }
-      // Save a register into the request's own save area. The oracle decodes that area into a local copy and writes
-      // there, so the stored value goes nowhere and is never read back - but the READ happens, and on a replay a read
-      // that does not happen is a divergence. So the read is what matters and the value is kept beside it.
+
+
       case 0x4: {
         uint32_t index, v;
         NEXT(addr); NEXT(index);

@@ -1,21 +1,6 @@
 #!/bin/bash
-# Writes icudad's LaunchAgent and copies its three binaries. It NEVER loads anything: no launchctl call of any kind.
-# Loading is the human's step, printed at the end (launchd/README.md).
-#
-#   launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix DIR
-#                      [--agents-dir DIR] [--listen PATH] [--log PATH] [--build DIR] [--label NAME] [--own-server] [--enable-cold-helper]
-#
-#   --prefix DIR      the binaries go to DIR/libexec/icuda/ (icudad, icuda-supervise, icuda-bmclear); absolute
-#   --agents-dir DIR  where the plist goes (default ~/Library/LaunchAgents); absolute
-#   --listen PATH     icudad's socket for drivers (default ~/Library/Application Support/icuda/icudad.sock)
-#   --log PATH        the job's stdout and stderr (default ~/Library/Logs/icuda/icudad.log)
-#   --build DIR       where make put the binaries (default build/ in this tree)
-#   --label NAME      the job's label (default local.icuda.icudad)
-#   --enable-cold-helper  install and enable icuda-cold (default off; requires card validation by the owner)
-#
-# Refuses (exit 2), writing nothing: without the long flag above; a relative or missing prefix; a plist already there
-# (it may be loaded: unload it first, then remove it); binaries missing; a listen path that does not fit a unix socket
-# address or that is the TinyGPU server's own socket. Exit 0 when everything is written and the plist passes plutil.
+
+
 set -u
 die() { echo "install: $*" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,7 +40,7 @@ PLIST=$AGENTS/$LABEL.plist
 [ ! -e "$PLIST" ] || die "$PLIST exists already (it may be loaded): launchctl bootout gui/$(id -u)/$LABEL, remove it, then run this again"
 DEST=$PREFIX/libexec/icuda
 
-# Only a directory we create for the socket may have its mode changed. mkdir without -p tells us who created it.
+
 LISTEN_DIR=$(dirname "$LISTEN")
 mkdir -p "$(dirname "$LISTEN_DIR")" || die "cannot create the socket parent"
 if mkdir "$LISTEN_DIR" 2>/dev/null; then

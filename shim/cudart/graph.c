@@ -1,25 +1,6 @@
-// shim/cudart/graph.c - the CUDA-graph subset ggml-cuda uses: stream capture, instantiate, update, launch, and node
-// introspection. A capture records what one stream is asked to do between cudaStreamBeginCapture and
-// cudaStreamEndCapture (launches with their marshalled parameters, copies, fills, strided copies); an executable graph is
-// a copy of that recording, and launching it replays the recording on the stream it is launched on.
-// Origin: macuda cuda-shim/libtinycudart/graph.c @ 4dfe821. Audit E/F row "libtinycudart/graph.c": fix (M5, L4).
-// Port:
-//   M5  capture state is per stream (any number of streams may capture at once, each into its own graph), and the
-//       capture mode is honoured: while a Global capture runs anywhere, or a ThreadLocal one on the calling thread, the
-//       calls CUDA calls potentially unsafe (allocation, free, synchronous copies and fills, device synchronise) are
-//       refused with cudaErrorStreamCaptureUnsupported and invalidate that capture. A synchronise of a capturing stream
-//       is refused and invalidates it. Work on the legacy stream while a blocking stream captures is refused with
-//       cudaErrorStreamCaptureImplicit. Peer copies and synchronous-API work on a capturing stream are recorded or
-//       refused, never run eagerly and missed by the replay.
-//       Node introspection is real: cudaGraphGetNodes returns a handle per recorded node, cudaGraphNodeGetType names
-//       it, and cudaGraphKernelNodeGetAttribute answers for kernel nodes (every recorded launch has a 1x1x1 cluster,
-//       because cudaLaunchKernelExC refuses any other). ggml-cuda CUDA_CHECKs these on Hopper and newer (sm_120).
-//       A replay that fails while the driver is recording ends the recording before it returns (every exit path).
-//   L4  events recorded on a capturing stream are ordering marks inside it; a wait on one from the same capture is a
-//       no-op, and a wait that would join uncaptured work or another capture is cudaErrorStreamCaptureIsolation.
-// Cross-stream capture (fork/join through events, ggml's opt-in GGML_CUDA_GRAPH_OPT) is not supported: a
-// non-capturing stream that waits on an event recorded inside a capture gets cudaErrorNotSupported, and that capture is
-// invalidated rather than ending without the joined work.
+
+
+
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,16 +9,16 @@
 
 enum { N_LAUNCH, N_COPY, N_FILL, N_COPY2D };
 #define NODE_MAGIC 0x69434e64u
-// A recorded node. Its address inside a finished graph is the cudaGraphNode_t handed to the caller.
+
 struct CUgraphNode_st {
   uint32_t magic;
   int kind;
   tinynv_kernel_t k;
-  const char *name;   // the registered name, which lives as long as the process
+  const char *name;
   icudart_dim3 g, b;
   unsigned smem;
   size_t plen;
-  unsigned char *params;   // the marshalled constant-bank bytes, exactly what tinynv_launch would be handed
+  unsigned char *params;
   void *dst;
   const void *src;
   size_t n;
@@ -58,14 +39,14 @@ struct icudart_capture {
   struct icudart_capture *next;
 };
 
-// One lock for every capture, graph and exec. g_active lets the launch and copy paths skip it when nothing captures.
+
 static pthread_mutex_t g_glock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_active;
-static struct icudart_capture *g_caps;   // the running captures
+static struct icudart_capture *g_caps;
 static unsigned long g_next_id = 1;
 static _Atomic unsigned long g_captures, g_graph_launches, g_nodes_replayed, g_nodes_recorded, g_resident_records, g_resident_replays;
 
-// live graphs and execs, so a handle this library did not make (or already destroyed) is refused, never followed
+
 typedef struct { void **v; size_t n, cap; } reg_t;
 static reg_t g_graphs, g_execs;
 static int reg_add(reg_t *r, void *p) {
@@ -104,8 +85,6 @@ static gnode_t *clone_nodes(const gnode_t *src, size_t n) {
   return out;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// what the launch and copy paths ask
 
 int icudart_capturing(icudart_stream_t *s) {
   if (!atomic_load(&g_active)) return 0;
@@ -141,7 +120,7 @@ cudaError_t icudart_capture_legacy_work(void) {
   pthread_mutex_unlock(&g_glock);
   return icudart_err(e);
 }
-// a Global capture anywhere, or a ThreadLocal one this thread began, forbids the call
+
 static int forbids(const struct icudart_capture *c) {
   return c->mode == cudaStreamCaptureModeGlobal || (c->mode == cudaStreamCaptureModeThreadLocal && pthread_equal(c->owner, pthread_self()));
 }
@@ -170,7 +149,7 @@ cudaError_t icudart_capture_wait(icudart_stream_t *s, unsigned long ev_cap) {
   if (s->cap) {
     if (s->cap->id != ev_cap) { invalidate(s->cap, "it waited on work outside the capture"); e = cudaErrorStreamCaptureIsolation; }
   } else {
-    // a non-capturing stream waiting on an event inside a capture would join that capture (fork): not supported
+
     for (struct icudart_capture *c = g_caps; c; c = c->next) if (c->id == ev_cap) invalidate(c, "another stream tried to join it");
     e = cudaErrorNotSupported;
   }
@@ -179,7 +158,7 @@ cudaError_t icudart_capture_wait(icudart_stream_t *s, unsigned long ev_cap) {
   return icudart_err(e);
 }
 
-// a new node in s's capture, under the lock; NULL (and the capture invalidated) when the list cannot grow
+
 static gnode_t *node_new(icudart_stream_t *s) {
   struct icudart_capture *c = s->cap;
   if (!c) return NULL;
@@ -222,7 +201,7 @@ cudaError_t icudart_capture_memset(icudart_stream_t *s, void *p, int v, size_t n
   pthread_mutex_unlock(&g_glock);
   return nd ? cudaSuccess : icudart_err(cudaErrorMemoryAllocation);
 }
-// recorded, not run: not recording it rendered a blank image in macuda on 2026-09-19 (the replay was missing it)
+
 cudaError_t icudart_capture_memcpy2d(icudart_stream_t *s, void *dst, size_t dpitch, const void *src, size_t spitch,
                                      size_t width, size_t height, int kind) {
   pthread_mutex_lock(&g_glock);
@@ -232,8 +211,6 @@ cudaError_t icudart_capture_memcpy2d(icudart_stream_t *s, void *dst, size_t dpit
   return nd ? cudaSuccess : icudart_err(cudaErrorMemoryAllocation);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// capture
 
 cudaError_t cudaStreamBeginCapture(cudaStream_t h, enum cudaStreamCaptureMode mode) {
   cudaError_t e = icudart_enter();
@@ -241,7 +218,7 @@ cudaError_t cudaStreamBeginCapture(cudaStream_t h, enum cudaStreamCaptureMode mo
   if (e || (e = icudart_stream(h, &s))) return e;
   if (mode != cudaStreamCaptureModeGlobal && mode != cudaStreamCaptureModeThreadLocal && mode != cudaStreamCaptureModeRelaxed)
     return icudart_err(cudaErrorInvalidValue);
-  if (s->legacy) return icudart_err(cudaErrorStreamCaptureUnsupported);   // CUDA: the legacy stream cannot be captured
+  if (s->legacy) return icudart_err(cudaErrorStreamCaptureUnsupported);
   struct icudart_capture *c = calloc(1, sizeof(*c));
   struct CUgraph_st *g = calloc(1, sizeof(*g));
   if (!c || !g) { free(c); free(g); return icudart_err(cudaErrorMemoryAllocation); }
@@ -279,7 +256,7 @@ cudaError_t cudaStreamEndCapture(cudaStream_t h, cudaGraph_t *pGraph) {
   free(c);
   if (!kept) { free_graph(g); return icudart_err(invalid ? cudaErrorStreamCaptureInvalidated : cudaErrorMemoryAllocation); }
   if (icudart_trace_on()) {
-    // which part of the caller this capture is, named by its kernels (macuda's line; its checks read it)
+
     size_t counts[4] = { 0 };
     for (size_t i = 0; i < g->n; i++) counts[g->nodes[i].kind]++;
     char first[512] = "", last[512] = "";
@@ -304,12 +281,10 @@ cudaError_t cudaStreamIsCapturing(cudaStream_t h, enum cudaStreamCaptureStatus *
   int implicit = 0;
   if (s->legacy) for (struct icudart_capture *c = g_caps; c; c = c->next) implicit |= !(c->s->flags & cudaStreamNonBlocking);
   pthread_mutex_unlock(&g_glock);
-  // CUDA: asking about the legacy stream while a blocking stream captures is itself an implicit dependency
+
   return implicit ? icudart_err(cudaErrorStreamCaptureImplicit) : cudaSuccess;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// graphs and executable graphs
 
 static int graph_ok(const void *g) {
   pthread_mutex_lock(&g_glock);
@@ -344,8 +319,8 @@ static void drop_resident(struct CUgraphExec_st *x) {
   if (x->drv) { tinynv_graph_free(x->drv_stream, x->drv); x->drv = NULL; }
   x->drv_refused = 0;
 }
-// An executable graph here is a copy of the recording, so updating it to any recording is exact: the result is what a
-// fresh instantiate of that recording would be.
+
+
 cudaError_t cudaGraphExecUpdate(cudaGraphExec_t exec, cudaGraph_t graph, cudaGraphExecUpdateResultInfo *info) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -354,7 +329,7 @@ cudaError_t cudaGraphExecUpdate(cudaGraphExec_t exec, cudaGraph_t graph, cudaGra
   struct CUgraph_st *g = (struct CUgraph_st *)graph;
   gnode_t *fresh = clone_nodes(g->nodes, g->n);
   if (!fresh) return icudart_err(cudaErrorMemoryAllocation);
-  drop_resident(x);   // the new recording is a different token
+  drop_resident(x);
   free_nodes(x->nodes, x->n);
   x->nodes = fresh;
   x->n = g->n;
@@ -369,7 +344,7 @@ static cudaError_t replay_copy(icudart_stream_t *s, gnode_t *nd) {
     default: return cudaSuccess;
   }
 }
-// Each node in order, through the paths a direct call takes (so a launch onto a capturing stream is recorded there).
+
 static cudaError_t replay_all(icudart_stream_t *s, struct CUgraphExec_st *x, int launches, int copies) {
   for (size_t i = 0; i < x->n; i++) {
     gnode_t *nd = &x->nodes[i];
@@ -381,11 +356,8 @@ static cudaError_t replay_all(icudart_stream_t *s, struct CUgraphExec_st *x, int
   }
   return cudaSuccess;
 }
-// One replay. With the driver keeping the token resident (TINYNV_GRAPH_RESIDENT=1), the first replay records it there -
-// the copies run, the launches are recorded rather than run, and sealing runs the token as one chain - and every replay
-// after that is the copies followed by one batch. The driver's recording needs every copy and fill before the first
-// launch (they run on the copy queue ahead of the chain); a recording where they are not, or one the driver declines,
-// is replayed launch by launch.
+
+
 cudaError_t cudaGraphLaunch(cudaGraphExec_t exec, cudaStream_t h) {
   cudaError_t e = icudart_enter();
   icudart_stream_t *s;
@@ -410,8 +382,8 @@ cudaError_t cudaGraphLaunch(cudaGraphExec_t exec, cudaStream_t h) {
     }
     e = replay_all(s, x, 1, 1);
     if (recording) {
-      // M5: the recording ends on every path, failed replay included. Sealing runs what was recorded, which is the
-      // work that preceded the failure, as a direct replay would have run it.
+
+
       tinynv_graph_t drv = NULL;
       tinynv_status_t st = tinynv_graph_end(s->nv, &drv);
       if (e || st != TINYNV_OK || !drv) {
@@ -419,7 +391,7 @@ cudaError_t cudaGraphLaunch(cudaGraphExec_t exec, cudaStream_t h) {
         x->drv_refused = 1;
         if (e) return e;
         icudart_log("the token could not be kept resident (%s); replaying launch by launch", tinynv_last_error());
-        if ((e = replay_all(s, x, 1, 0))) return e;   // the recorded launches did not run: run them now
+        if ((e = replay_all(s, x, 1, 0))) return e;
       } else {
         x->drv = drv; x->drv_stream = s->nv;
         atomic_fetch_add(&g_resident_records, 1);
@@ -454,8 +426,6 @@ cudaError_t cudaGraphExecDestroy(cudaGraphExec_t exec) {
   return cudaSuccess;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// node introspection (ggml-cuda ggml_cuda_graph_get_clusters, Hopper and newer: CUDA_CHECKed)
 
 cudaError_t cudaGraphGetNodes(cudaGraph_t graph, cudaGraphNode_t *nodes, size_t *numNodes) {
   cudaError_t e = icudart_enter();
@@ -463,13 +433,13 @@ cudaError_t cudaGraphGetNodes(cudaGraph_t graph, cudaGraphNode_t *nodes, size_t 
   if (!numNodes || !graph_ok(graph)) return icudart_err(cudaErrorInvalidValue);
   struct CUgraph_st *g = (struct CUgraph_st *)graph;
   if (!nodes) { *numNodes = g->n; return cudaSuccess; }
-  // CUDA: at most *numNodes handles; a larger array gets NULL past the end and *numNodes the real count
+
   size_t want = *numNodes;
   for (size_t i = 0; i < want; i++) nodes[i] = i < g->n ? (cudaGraphNode_t)&g->nodes[i] : NULL;
   if (want > g->n) *numNodes = g->n;
   return cudaSuccess;
 }
-// the node behind a handle, if it is one of a live graph's; caller holds no lock
+
 static gnode_t *node_of(cudaGraphNode_t h) {
   gnode_t *r = NULL;
   pthread_mutex_lock(&g_glock);
@@ -497,17 +467,17 @@ cudaError_t cudaGraphKernelNodeGetAttribute(cudaGraphNode_t node, cudaKernelNode
   if (!nd || nd->kind != N_LAUNCH || !value) return icudart_err(cudaErrorInvalidValue);
   memset(value, 0, sizeof(*value));
   switch (attr) {
-    case cudaLaunchAttributeClusterDimension:   // every recorded launch ran without a cluster: 1x1x1
+    case cudaLaunchAttributeClusterDimension:
       value->clusterDim.x = value->clusterDim.y = value->clusterDim.z = 1;
       return cudaSuccess;
     case cudaLaunchAttributeCooperative: case cudaLaunchAttributePriority:
-      return cudaSuccess;   // 0: neither is ever set on a launch here
+      return cudaSuccess;
     default:
       return icudart_unsupported("cudaGraphKernelNodeGetAttribute(attribute)", "only cluster dimension, cooperative and priority are recorded");
   }
 }
 
-// at exit, whenever a capture happened: how much of the run was replayed rather than issued by the caller
+
 void icudart_graph_stats(void) {
   if (!atomic_load(&g_captures) || !icudart_trace_on()) return;
   icudart_log("graphs: %lu captures recorded %lu nodes; %lu graph launches replayed %lu nodes; %lu tokens kept resident by the driver, %lu replays as one batch",

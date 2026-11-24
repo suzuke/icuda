@@ -1,10 +1,6 @@
 #!/bin/bash
-# toolchain/sdk.sh - print the macOS SDK this tree builds against: the first candidate that links a one-line program.
-# Origin: macuda cuda-shim/build/sdk.sh @ 4dfe821. Audit E/F row "build/sdk.sh": fix (L16).
-# Changes: the probe files come from mktemp -d (L16: was ${TMPDIR:-/tmp}/sdk-probe-$$, predictable when TMPDIR is
-# unset) and are removed by a trap on the checked directory; the hardcoded 26.2/26.5 SDK candidates are gone (they
-# named one machine's history), leaving SDKROOT, then xcrun's current SDK; --help, --dry-run.
-#   SDKROOT, if set, is honoured or refused - never silently replaced.
+
+
 set -eu
 case "${1:-}" in
   -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;

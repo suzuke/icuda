@@ -1,10 +1,6 @@
 #!/bin/bash
-# shim/tools/coverage.sh - the shim's entry-point coverage. New file (no macuda origin). Audit E/F "Entry-point inventory".
-#   coverage.sh --write <build dir>   regenerate shim/docs/api-coverage.md from shim/docs/api-status and the archives
-#   coverage.sh --check <build dir>   fail when the committed api-coverage.md is stale, when an exported entry point has no
-#                                     status row or a row names one not exported, when a symbol of the audit's inventory
-#                                     is no longer exported, when an internal symbol is visible outside the archives
-#                                     (L14), or when a stub is missing from findings.c's stubs_fail_loud
+
+
 set -euo pipefail
 mode="${1:-}"; B="${2:-}"
 [ "$mode" = --write ] || [ "$mode" = --check ] && [ -n "$B" ] || { echo "usage: $0 --write|--check <build dir>" >&2; exit 2; }
@@ -13,7 +9,7 @@ STATUS=shim/docs/api-status DOC=shim/docs/api-coverage.md AUDIT=docs/audit/E-F-s
 for a in "$B/libicudart.a" "$B/libicublas.a"; do [ -f "$a" ] || { echo "coverage: no $a (build first)" >&2; exit 1; }; done
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
-# exported entry points: defined text symbols named like the CUDA / cuBLAS API
+
 nm -g "$B/libicudart.a" "$B/libicublas.a" 2>/dev/null | awk '$2 == "T" { print $3 }' | sed 's/^_//' | grep -E '^(cuda|cublas|__cuda)' | sort -u > "$tmp/exported"
 grep -v '^#' "$STATUS" | grep -v '^$' > "$tmp/rows"
 cut -d'|' -f1 "$tmp/rows" | sort > "$tmp/listed"
@@ -27,19 +23,19 @@ missing=$(comm -23 "$tmp/exported" <(sort -u "$tmp/listed"))
 extra=$(comm -13 "$tmp/exported" <(sort -u "$tmp/listed"))
 [ -z "$extra" ] || { echo "coverage: in $STATUS but not exported:"; echo "$extra"; fails=1; }
 
-# nothing else is visible to a program that links the archives (audit L14): internals are private externs
+
 leaked=$(nm -m "$B/libicudart.a" "$B/libicublas.a" 2>/dev/null | grep ' external ' | grep -v -e 'non-external' -e 'private external' -e '(undefined)' \
   | awk '{ print $NF }' | sed 's/^_//' | grep -vE '^(cuda|cublas|__cuda)' | sort -u || true)
 [ -z "$leaked" ] || { echo "coverage: internal symbols exported from the archives:"; echo "$leaked"; fails=1; }
 
-# the audit's inventory (rows "| `sym` | status | note |" after its heading): every one still exported
+
 sed -n '/^## Entry-point inventory/,$p' "$AUDIT" | grep -o '^| `[^`]*`' | sed 's/^| `//; s/`$//' | sort -u > "$tmp/audit"
 naudit=$(wc -l < "$tmp/audit" | tr -d ' ')
 [ "$naudit" -gt 0 ] || { echo "coverage: read no symbols from $AUDIT's inventory"; fails=1; }
 lost=$(comm -23 "$tmp/audit" "$tmp/exported")
 [ -z "$lost" ] || { echo "coverage: in the audit's inventory but no longer exported:"; echo "$lost"; fails=1; }
 
-# every stub is exercised by the case that checks stubs fail loudly, once
+
 sed -n '/^static int stubs_fail_loud/,/^}/p' "$FIND" > "$tmp/stubcase"
 for s in $(awk -F'|' '$2 == "stub" { print $1 }' "$tmp/rows"); do
   grep -q "\"$s" "$tmp/stubcase" || { echo "coverage: stub $s is not checked by $FIND stubs_fail_loud"; fails=1; }

@@ -1,11 +1,6 @@
-// Written for module D (fuzzing F7, F8 and the descriptor encoders): the deterministic driver `make fuzz-d` gates on.
-// Any fuzz_*.c target links against it (or against libFuzzer instead, which brings its own main). It runs every seed
-// as given, then N mutants: a seed picked in turn, copied into an allocation of exactly its length (so a read one past
-// the end is AddressSanitizer's to see), and changed by 1-8 of: a bit flip, a byte set to a boundary value, a 16/32/64
-// bit field overwritten with a boundary value, a run of bytes deleted, inserted or duplicated, a splice from another
-// seed. The PRNG is seeded from the target's name and the count, so a failing run repeats exactly: rerun it with
-// FUZZ_SAVE_EVERY=1 and the mutant that failed is left in fuzz-crash.bin (written before each run).
-//   usage: fuzz_<target> N [seed files...]   (no seed files: one empty input and one of 64 zero bytes)
+
+
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +25,7 @@ static void mutate(buf_t *m, const buf_t *seeds, int nseeds, size_t cap) {
     switch (rnd() % 7) {
       case 0: if (n) m->b[rnd() % n] ^= (uint8_t)(1u << (rnd() % 8)); break;
       case 1: if (n) m->b[rnd() % n] = (uint8_t)edge[rnd() % NEDGE]; break;
-      case 2: {   // a field, at an aligned offset as ELF and descriptor fields are
+      case 2: {
         int w = 2 << (rnd() % 3);
         if (n >= (size_t)w) { size_t at = (rnd() % (n - (size_t)w + 1)) & ~(size_t)(w - 1); uint64_t v = edge[rnd() % NEDGE]; memcpy(m->b + at, &v, (size_t)w); }
         break;

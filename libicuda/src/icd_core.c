@@ -1,5 +1,5 @@
-// The backend-neutral half of the transport: the gate and checks in front of every op, the sticky latch, bounded
-// logging, the fork rules and the atexit teardown. See include/icuda_pci.h for the contract.
+
+
 #include "internal.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -16,9 +16,8 @@
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "the crash flag and the latch must be lock-free (async-signal-safe)");
 _Atomic unsigned icd_proc_gen;
 _Atomic unsigned long icd_session_serial = 1;
-// The sessions this process opened and has not closed, as one word updated whole: their count in the top 16 bits, the
-// XOR of their serials (48 bits) below - with one open, the XOR is its serial. One word, so a reader never sees a count
-// from one moment and a serial from another; a plain atomic store, so the fork child can clear it.
+
+
 static _Atomic uint64_t g_live;
 #define LIVE_SERIAL_MASK ((1ull << 48) - 1)
 static void live_update(unsigned long serial, int delta) {
@@ -44,7 +43,7 @@ int icd_fail(int rc, const char *fmt, ...) {
   return rc;
 }
 
-// ---- stderr, bounded and without SIGPIPE (audit M2) ----
+
 static void write_stderr(const char *p, size_t n) {
   sigset_t pipe_set, old, pend;
   sigemptyset(&pipe_set);
@@ -59,7 +58,7 @@ static void write_stderr(const char *p, size_t n) {
     do k = write(2, p, n); while (k < 0 && errno == EINTR);
     if (k < 0 && errno == EPIPE && !was_pending && sigpending(&pend) == 0 && sigismember(&pend, SIGPIPE)) {
       int s;
-      sigwait(&pipe_set, &s);   // the SIGPIPE this write raised, consumed while it is still blocked
+      sigwait(&pipe_set, &s);
     }
   }
   pthread_sigmask(SIG_SETMASK, &old, NULL);
@@ -75,8 +74,8 @@ void icd_say(const char *fmt, ...) {
   b[n++] = '\n';
   write_stderr(b, n);
 }
-// A regular-file stderr is pushed to disk after a latch line, as macuda did (a panic once took the log's unsynced
-// tail). Only after the disconnect: the owner's clear does not wait on a drive cache flush (audit M1).
+
+
 static void sync_stderr(void) {
   struct stat st;
   if (fstat(2, &st) || !S_ISREG(st.st_mode)) return;
@@ -86,9 +85,9 @@ static void sync_stderr(void) {
   fsync(2);
 }
 
-// ---- the fork rules ----
+
 #define ICD_MAX_SESSIONS 16
-static _Atomic int g_sess[ICD_MAX_SESSIONS];   // fd + 1; 0 is a free slot
+static _Atomic int g_sess[ICD_MAX_SESSIONS];
 int icd_session_fd_add(int fd) {
   for (int i = 0; i < ICD_MAX_SESSIONS; i++) {
     int e = 0;
@@ -97,13 +96,11 @@ int icd_session_fd_add(int fd) {
   return -1;
 }
 void icd_session_fd_del(int slot) { if (slot >= 0 && slot < ICD_MAX_SESSIONS) atomic_store(&g_sess[slot], 0); }
-// In the child, before fork returns there: async-signal-safe calls only (the child of a multithreaded process).
-// Mark every session foreign, close the child's copies of their descriptors (an inherited copy in a long-lived child
-// would keep the session open after the opener dies, and its owner would never see it end), and put back the signal
-// dispositions the crash path replaced. A close of a copy does not end the session: the opener still holds it.
+
+
 static void atfork_child(void) {
   atomic_fetch_add(&icd_proc_gen, 1);
-  atomic_store(&g_live, 0);   // every session here is the opener's
+  atomic_store(&g_live, 0);
   for (int i = 0; i < ICD_MAX_SESSIONS; i++) {
     int v = atomic_exchange(&g_sess[i], 0);
     if (v > 0) close(v - 1);
@@ -155,16 +152,16 @@ void icd_set_timeout(icd_dev_t *d, uint32_t ms) {
   if (d) d->timeout_ms = ms < 1 ? 1 : ms > 600000 ? 600000 : ms;
 }
 
-// ---- the session lock ----
+
 void icd_lock_init(icd_lock_t *l) {
   pthread_mutex_init(&l->mu, NULL);
   atomic_init(&l->holder, 0);
 }
 void icd_lock_fini(icd_lock_t *l) { pthread_mutex_destroy(&l->mu); }
 int icd_lock(icd_lock_t *l, icd_dev_t *d) {
-  if (icd_foreign(d)) return -1;   // before the lock, always: a forked child never waits on its copy
+  if (icd_foreign(d)) return -1;
   uintptr_t me = (uintptr_t)pthread_self();
-  if (atomic_load_explicit(&l->holder, memory_order_relaxed) == me) return 0;   // only this thread stores its own id
+  if (atomic_load_explicit(&l->holder, memory_order_relaxed) == me) return 0;
   pthread_mutex_lock(&l->mu);
   atomic_store_explicit(&l->holder, me, memory_order_relaxed);
   return 1;
@@ -181,7 +178,7 @@ int icd_reentered(icd_dev_t *d, const char *what) {
   return ICD_EBUSY;
 }
 
-// ---- the latch ----
+
 int icd_latch(icd_dev_t *d, int st, const char *fmt, ...) {
   int exp = 0;
   if (!atomic_compare_exchange_strong(&d->claimed, &exp, 1)) return 0;
@@ -191,8 +188,8 @@ int icd_latch(icd_dev_t *d, int st, const char *fmt, ...) {
   va_end(ap);
   atomic_store_explicit(&d->state, st, memory_order_release);
   icd_fail(0, "%s", d->why);
-  // the disconnect first (design.zh-TW.md, decided 2): never in a forked child (its copy is closed, and a shutdown
-  // would end the opener's session), never after the crash handler
+
+
   if (d->ops->on_lost && !icd_foreign(d) && !atomic_load(&icd_crashed)) d->ops->on_lost(d);
   icd_say("%s session %s: %s. Every later call fails at once without touching it%s", d->name,
           st == ICD_ST_MISUSE ? "stopped on a driver bug" : "LOST", d->why,
@@ -225,7 +222,7 @@ int icd_misuse(icd_bar_t *b, const char *what, uint64_t off, uint64_t n) {
   return ICD_EINVAL;
 }
 
-// ---- device ops ----
+
 static int cfg_args(uint32_t off, uint32_t size) {
   return (size == 1 || size == 2 || size == 4) && off < ICD_CFG_SIZE && size <= ICD_CFG_SIZE - off && off % size == 0;
 }
@@ -326,11 +323,11 @@ int icd_quiesce(icd_dev_t *d) {
 int icd_quiesce_cfg(icd_dev_t *d) {
   uint32_t cmd, after;
   if (icd_cfg_rd(d, ICD_PCI_COMMAND, 2, &cmd) != ICD_OK) return ICD_BM_UNKNOWN;
-  // all ones: no function answers there; writing cmd & ~MASTER would put 0xfffb into whatever answers next
+
   if (cmd == 0xffff) return ICD_BM_UNKNOWN;
   if ((cmd & ICD_PCI_COMMAND_MASTER) && icd_cfg_wr(d, ICD_PCI_COMMAND, 2, (cmd & ~(uint32_t)ICD_PCI_COMMAND_MASTER) & 0xffff) != ICD_OK)
     return ICD_BM_UNKNOWN;
-  // read back: the write has landed, and the card says what it now is
+
   if (icd_cfg_rd(d, ICD_PCI_COMMAND, 2, &after) != ICD_OK || after == 0xffff || (after & ICD_PCI_COMMAND_MASTER)) return ICD_BM_UNKNOWN;
   return ICD_BM_OFF;
 }
@@ -339,7 +336,7 @@ int icd_reset(icd_dev_t *d) {
   return rc ? rc : d->ops->reset(d);
 }
 
-// ---- the split read ----
+
 enum { TOK_NONE = 0, TOK_PENDING = 1, TOK_HAVE = 2 };
 int icd_rd_issue(icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *t) {
   if (!t) return ICD_EINVAL;
@@ -350,7 +347,7 @@ int icd_rd_issue(icd_bar_t *b, uint64_t off, uint32_t len, icd_tok_t *t) {
   if (rc) return rc;
   if (bad_len) return icd_misuse(b, "split read (1 to 8 bytes; 4 or 8 on device memory)", off, len);
   t->len = len;
-  if (b->ptr || !b->ops->rd_issue) {   // mapped, or a backend without a split read: answered now, kept in the token
+  if (b->ptr || !b->ops->rd_issue) {
     rc = icd_rd(b, off, &t->val, len);
     if (rc == ICD_OK) t->state = TOK_HAVE;
     return rc;
@@ -376,20 +373,20 @@ int icd_rd_take(icd_bar_t *b, icd_tok_t *t, void *dst, uint32_t len) {
   return rc;
 }
 
-// ---- closing and the end of the process ----
+
 static icd_dev_t *g_td_dev;
 static void (*g_td_fn)(void *);
 static void *g_td_arg;
 static void td_trampoline(void) {
   icd_dev_t *d = g_td_dev;
   void (*fn)(void *) = g_td_fn;
-  // the opener only: not in a forked child, not after the crash handler (audit H5, C1)
+
   if (!d || !fn || icd_foreign(d) || atomic_load(&icd_crashed)) return;
   g_td_fn = NULL;
   sigset_t pipe_set;
   sigemptyset(&pipe_set);
   sigaddset(&pipe_set, SIGPIPE);
-  pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);   // the teardown's logging must not kill it (audit M2)
+  pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
   fn(g_td_arg);
 }
 int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg) {
@@ -408,6 +405,6 @@ int icd_atexit_teardown(icd_dev_t *d, void (*fn)(void *), void *arg) {
 void icd_close(icd_dev_t *d) {
   if (!d) return;
   if (g_td_dev == d) { g_td_fn = NULL; g_td_dev = NULL; }
-  icd_dev_discard(d);   // a forked child's copy was never counted there
+  icd_dev_discard(d);
   d->ops->close(d);
 }

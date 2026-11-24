@@ -1,13 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_elf_abi.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// The architecture is read from the right byte of e_flags for BOTH CUDA ELF ABIs.
-//
-// One PTX (fixtures/abi-kfat.ptx, from abi-kfat.cu) compiled by two ptxas: 12.8 (the cu128 site's Triton bundle, V12.8.93)
-// and 13.0 (V13.0.88). ptxas 12.8 emits ABI 7 (OSABI 0x33) for sm_80 and sm_90 and ABI 8 for sm_120; ptxas 13.0 emits
-// ABI 8 throughout. So abi7-sm80 and abi8-sm80 are the SAME kernel for the SAME architecture in the two layouts, and
-// the only thing that can make them disagree here is which byte is read. README-abi.md has the hashes.
-//
-// Also checked per image, because the architecture decides it: the parameter base (0x160 on sm_8x, 0x210 on sm_90,
-// 0x380 on sm_12x) and that the one kernel is found by name - the rest of the parse must not care which ABI it met.
+
+
 #include "cubin.h"
 #include "tinynv_internal.h"
 #include <stdio.h>

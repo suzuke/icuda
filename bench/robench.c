@@ -1,21 +1,6 @@
-// robench: the read-only measurement, one connection, reads only. Point it at the TinyGPU server's socket (direct)
-// or at an icudad --readonly in front of it (proxied); the driver script, bench/real-readonly.sh, runs both.
-//   usage: robench SOCKET [N] [K]     N synchronous ops of each kind (default 3000), K reads per pipelined batch (16)
-//
-// The sequence, and nothing else:
-//   1  CFG_READ offset 4 size 2 (PCI_COMMAND). Bus master (bit 2) on: print it, exit 3, nothing more is sent.
-//   2  MAP_BAR 0, unless memory decode (bit 1) is off: then no BAR is touched at all and the MMIO rows are skipped.
-//   3  N timed CFG_READ offset 0 size 4 (vendor/device id), N timed MMIO_READ BAR0 offset 0 size 4 (NV_PMC_BOOT_0,
-//      the chip id), and N timed batches of K MMIO_READ sent back to back, then their K replies taken.
-//   4  CFG_READ offset 4 again; a value different from step 1: print it loudly, exit 4.
-// Every request goes through ro_send, which refuses (exit 2) anything but those four exact reads: a second guard
-// behind icudad --readonly. Each request is ONE 33-byte send: server.c reads a header with one recv (server.c:201).
-// The real server's socket is connected to only with ICUDAD_REAL_READONLY_OK=1 (tg_real_readonly_ok).
-//
-// Output: key=value lines on stdout. Exit: 0 ok; 1 a transport error, an error status, or a read whose value
-// changed; 2 usage or refused; 3 bus master on; 4 PCI_COMMAND changed; 5 no reply to the first read in 5 s (another
-// client is connected to the server, or it is not serving; the queued request is then answered later, to a closed
-// socket - so run nothing else against the server while this runs).
+
+
+
 #include "../common/tgc.h"
 #include <errno.h>
 #include <signal.h>
@@ -31,9 +16,7 @@
 #define REPLY_TIMEOUT_S 5
 #define WARMUP 100
 
-// On a failure with requests still owed (a pipelined batch cut short), the socket is not just closed: server.c sends
-// each owed reply with no SIGPIPE handling (server.c:81, :240), so a reply to a closed socket could kill it. Instead
-// the sending side is shut and the replies are read until the server, having answered all, closes its end.
+
 static int g_fd = -1;
 static void die(int code, const char *m) {
   fprintf(stderr, "robench: %s\n", m);
@@ -47,7 +30,7 @@ static void die(int code, const char *m) {
   exit(code);
 }
 
-// THE SECOND GUARD: only these four exact requests ever leave this process
+
 static void ro_send(int fd, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1) {
   int ok = tg_cmd_readonly(cmd) &&
            ((cmd == CMD_CFG_READ && bar == 0 && ((a0 == 0 && a1 == 4) || (a0 == TG_PCI_COMMAND && a1 == 2))) ||
@@ -63,7 +46,7 @@ static void ro_send(int fd, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1)
 }
 
 static char g_msg[TG_MAX_ERRMSG + 1];
-// take one reply; a status-0 reply's tail lands in tail (cap bytes). Any failure ends the run.
+
 static void take(int fd, uint8_t cmd, uint64_t a1, tg_resp_t *r, void *tail, size_t cap, int timeout_code) {
   size_t tl = 0;
   int rc = tgc_take(fd, cmd, a1, r, tail ? tail : g_msg, tail ? cap : TG_MAX_ERRMSG, &tl);
@@ -127,7 +110,7 @@ int main(int argc, char **argv) {
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   printf("socket=%s real=%d n=%d k=%d\n", path, real, n, k);
 
-  // 1: bus mastering must be off, or nothing else happens
+
   uint64_t cmd0 = cfg_read(fd, TG_PCI_COMMAND, 2, 5);
   printf("pci_command_before=%#06llx\n", (unsigned long long)cmd0);
   fflush(stdout);
@@ -141,7 +124,7 @@ int main(int argc, char **argv) {
   uint64_t *t = malloc((size_t)n * sizeof(uint64_t));
   if (!t) die(1, "out of memory");
 
-  // 2: map BAR0 (no device write: see tg_cmd_readonly in common/tg.h)
+
   uint32_t chip = 0;
   if (mem) {
     tg_resp_t r;
@@ -154,7 +137,7 @@ int main(int argc, char **argv) {
     printf("mmio=skipped reason=memory_decode_off\n");
   }
 
-  // 3: the timed reads; every value read must equal the first
+
   uint64_t id = cfg_read(fd, 0, 4, 0);
   printf("vendor_device=%#010llx\n", (unsigned long long)id);
   for (int i = 0; i < WARMUP; i++) if (cfg_read(fd, 0, 4, 0) != id) die(1, "vendor/device id changed");
@@ -188,7 +171,7 @@ int main(int argc, char **argv) {
     report("mmio_read_pipelined", k, t, n);
   }
 
-  // 4: PCI_COMMAND must read as it did at the start
+
   uint64_t cmd1 = cfg_read(fd, TG_PCI_COMMAND, 2, 0);
   printf("pci_command_after=%#06llx\n", (unsigned long long)cmd1);
   if (cmd1 != cmd0) {

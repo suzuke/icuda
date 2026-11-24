@@ -1,11 +1,6 @@
-// replaytest: the replay backend (src/pci_replay.c) and its trace parser, bounded (audit L13, test gap 23
-// replay_parser_fuzz). Functional cases, then malformed traces aimed at what macuda's parser took on trust, then a seeded
-// random fuzz of whole traces driven through the API. Under `make test-asan` any out-of-bounds access is a report.
-//
-// Two clients, one case list, as xporttest.c: NEW libicuda; OLD macuda 523fe40's cuda-shim/libtinynv/src/pci_replay.c,
-// err.c and sha256.c from a scratch copy (`make test-xport-red`, which builds it with AddressSanitizer). RED cases must
-// fail on OLD (a check, or the child dying), GREEN cases pass on both, NEW cases have no OLD counterpart.
-//   usage: replaytest [--old] [CASE...]
+
+
+
 #include "../../common/tgc.h"
 #ifdef REPLAY_OLD
 #include "tinynv_pci.h"
@@ -42,7 +37,7 @@ static uint64_t fnv(const void *p, size_t n) {
   for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
   return h;
 }
-// <dir>/t<pid>.trace with `trace`, and .blob with `blob` (n bytes; none when blob is NULL)
+
 static const char *put(const char *trace, const void *blob, size_t n) {
   snprintf(g_prefix, sizeof(g_prefix), "%s/t%d", g_dir, (int)getpid());
   char p[512];
@@ -56,7 +51,7 @@ static const char *put(const char *trace, const void *blob, size_t n) {
   return g_prefix;
 }
 
-// ================= the adapter =================
+
 #ifdef REPLAY_OLD
 static tinynv_pci_t P;
 static tinynv_mmio_t M;
@@ -91,7 +86,7 @@ static void r_dma_free(void) { icd_dma_free(D, &DM); }
 static int r_reset(void) { return icd_reset(D); }
 #endif
 
-// ================= cases on both =================
+
 static char g_trace[1 << 16];
 static uint8_t g_blob[64];
 static const char *good(uint32_t wval, uint32_t mval) {
@@ -128,11 +123,11 @@ static void c_basic(void) {
 }
 static void c_divergence(void) {
   CHECK(r_open(good(0x11223344, 0x55667788)) == 0, "a good trace opens");
-  drive(0x11223345, 0x55667788);   // one bit off in the register write
+  drive(0x11223345, 0x55667788);
   CHECK(r_div() == 1, "a different write is one divergence (%zu)", r_div());
   r_close();
 }
-// a blob range whose end wraps: macuda's blob_off + len > blob_len passed and memcpy read 2^64 - 4 GB past the blob
+
 static void c_blob_wrap(void) {
   snprintf(g_trace, sizeof(g_trace), "bari 0 0 0x1000000\nmmior bar:0 0x100 0x100000000 0xffffffff00000000 0\n");
   CHECK(r_open(put(g_trace, g_blob, sizeof(g_blob))) == 0, "the trace opens (the range is checked when it is used)");
@@ -151,7 +146,7 @@ static void c_blob_past(void) {
   CHECK(v == 0xffffffffu && r_div() >= 1, "a range two bytes past the blob's end diverges (%#x)", v);
   r_close();
 }
-// a DMA line with 2^52 pages: macuda's two callocs fail and the page loop writes through NULL
+
 static void c_dma_huge(void) {
   snprintf(g_trace, sizeof(g_trace), "dma mem:1 4096 0x10000000000000 0\ncfgr 0 4 0\n");
   int rc = r_open(put(g_trace, NULL, 0));
@@ -162,7 +157,7 @@ static void c_dma_wrap(void) {
   snprintf(g_trace, sizeof(g_trace), "dma mem:1 8192 2 0xfffffffffffff000\n");
   CHECK(r_open(put(g_trace, NULL, 0)) != 0, "page addresses that wrap refuse the trace");
 }
-// "m": macuda's kind_of matched any prefix of a name (strncmp(s, name, strlen(s))), so "m" was an mmior
+
 static void c_kind_prefix(void) {
   snprintf(g_trace, sizeof(g_trace), "cfgr 0 4 0x10de\nm bar:0 0 4 0 0\nmm bar:0 0 4 0\nd mem:0 4096 1\n");
   CHECK(r_open(put(g_trace, NULL, 0)) == 0, "opens");
@@ -189,7 +184,7 @@ static void c_count_huge(void) {
   snprintf(g_trace, sizeof(g_trace), "mmior bar:0 0 4 0 0 x99999999999\n");
   CHECK(r_open(put(g_trace, g_blob, 4)) != 0, "a coalesced count past the bound refuses the trace (macuda: strtol into an int)");
 }
-// a comment longer than macuda's 4096-byte fgets buffer: its tail was read as a line of its own, an operation
+
 static void c_long_comment(void) {
   size_t n = 0;
   g_trace[n++] = '#';
@@ -199,9 +194,8 @@ static void c_long_comment(void) {
   CHECK(r_total() == 1, "a long comment stays one comment (%zu operations, want 1)", r_total());
   r_close();
 }
-// a DMA buffer smaller than asked (the verifier's repro): one page recorded for 1 MB. Handing it out lets a caller that
-// trusts its own size overrun the heap. A size that does not fit its pages refuses the trace; a buffer smaller than
-// the size asked is refused at the allocation.
+
+
 static void c_dma_small(void) {
   int rc = r_open(put("dma mem:0 1048576 1 0x100000\n", NULL, 0));
   if (rc == 0) { CHECK(r_dma(1 << 20) != 0, "one recorded page is not a 1 MB buffer"); r_close(); }
@@ -210,12 +204,12 @@ static void c_dma_small(void) {
   CHECK(r_dma(1 << 20) != 0, "and asked for 1 MB, it is refused, not handed out short");
   r_close();
 }
-// a sign or white space before a number: strtoull skips "\v" and takes "-1" as 2^64 - 1
+
 static void c_num_space(void) {
   CHECK(r_open(put("cfgr \v-1 4 0\n", NULL, 0)) != 0, "a field with a vertical tab and a sign refuses the trace");
   CHECK(r_open(put("cfgr 0 4 \f+5\n", NULL, 0)) != 0, "so does a form feed and a plus");
 }
-// a bare "reset" line: macuda's strtok split on " \t" only, so the word was "reset\n" and matched nothing
+
 static void c_bare_reset(void) {
   CHECK(r_open(put("cfgr 0 4 0x10de\nreset\n", NULL, 0)) == 0, "opens");
   CHECK(r_total() == 2, "a bare reset line is an operation (%zu, want 2)", r_total());
@@ -233,7 +227,7 @@ static void c_empty(void) {
 }
 
 #ifndef REPLAY_OLD
-// ================= NEW only =================
+
 static void c_long_line(void) {
   static char big[200000];
   size_t n = (size_t)snprintf(big, sizeof(big), "cfgr 0 4 0x10de\nmmiow bar:0 0x200 4 0 ");
@@ -280,8 +274,8 @@ static void c_books(void) {
   CHECK(r_div() >= 1, "unrecorded progress shows as a divergence");
   r_close();
 }
-// the replay's state is one cursor: four threads replaying a trace of identical config reads, with the books read
-// between, never corrupt it
+
+
 static void *rthr(void *a) {
   (void)a;
   for (int i = 0; i < 1000; i++) {
@@ -305,10 +299,10 @@ static void c_threads(void) {
   CHECK(atomic_load(&g_rbad) == 0 && icd_state(D, NULL, 0) == ICD_ST_OK, "every value right, nothing latched");
   r_close();
 }
-// gap 23: whole traces from a seeded generator, each opened and, if it opens, driven through every kind of call
+
 static uint64_t g_rng = 0x9e3779b97f4a7c15ull;
 static uint64_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return g_rng; }
-// a number that parses: small, or an edge of the ranges the backend checks
+
 static const char *vnum(char *b, size_t n) {
   static const char *edge[] = {"0", "1", "4", "0x1000", "0xffffffff", "0xfffffffffffffffc", "18446744073709551615",
                                "0x100000000", "0xffffffff00000000", "255", "256", "0x8000000000000000"};
@@ -316,7 +310,7 @@ static const char *vnum(char *b, size_t n) {
   else snprintf(b, n, "%#llx", (unsigned long long)(rnd() % 0x1100));
   return b;
 }
-// anything: a number, a near-number, junk
+
 static const char *anum(char *b, size_t n) {
   static const char *junk[] = {"18446744073709551616", "-1", "0x", "", "07", "1e3", "9999999999999999999999", "bar:0", "x0"};
   if (rnd() % 3 == 0) snprintf(b, n, "%s", junk[rnd() % (sizeof(junk) / sizeof(*junk))]);
@@ -324,7 +318,7 @@ static const char *anum(char *b, size_t n) {
   return b;
 }
 static void c_fuzz(void) {
-  // the field count of each kind when well formed: cfgr cfgw bari mmior mmiow memr memw dma reset
+
   static const char *kinds[] = {"cfgr", "cfgw", "bari", "mmior", "mmiow", "memr", "memw", "dma", "reset"};
   static const int nfield[] = {3, 3, 3, 5, 4, 5, 4, 3, 0};
   static const char *odd[] = {"m", "mmio", "#", "x1", "", "dmaa", "resetx"};
@@ -333,11 +327,11 @@ static void c_fuzz(void) {
   static char tr[1 << 15];
   uint8_t blob[256];
   int opened = 0, calls = 0, saved = dup(2), null = open("/dev/null", O_WRONLY);
-  dup2(null, 2);   // the divergence and misuse lines of 1500 random runs
+  dup2(null, 2);
   close(null);
   for (int it = 0; it < 1500; it++) {
     size_t n = 0;
-    int wild = rnd() % 3 == 0;   // a third of the traces have malformed lines (and are mostly refused whole)
+    int wild = rnd() % 3 == 0;
     int lines = 1 + (int)(rnd() % 24);
     for (int l = 0; l < lines && n < sizeof(tr) - 512; l++) {
       char b[64];
@@ -375,7 +369,7 @@ static void c_fuzz(void) {
       case 4: icd_reset(D); break;
       case 5: { icd_replay_stats_t s; icd_replay_stats(D, &s); } break;
       }
-      if (icd_state(D, NULL, 0) != ICD_ST_OK) break;   // a misuse latch from a random window: the rest would only refuse
+      if (icd_state(D, NULL, 0) != ICD_ST_OK) break;
     }
     memset(&W, 0, sizeof(W));
     r_close();
@@ -386,18 +380,12 @@ static void c_fuzz(void) {
   CHECK(opened > 500, "1500 random traces, %d of them opened and driven, none crashed", opened);
 }
 
-// ---- the start-up wait's timed PCI_COMMAND check (icd_cfg_rd_timed; the card trace of 2026-11-21) ----
-// (not in a REPLAY_PREV build: red_prev.sh links this file against a libicuda from before icd_cfg_rd_timed existed)
+
 #ifndef REPLAY_PREV
-// The driver's wait polls a status word and, every quarter second of WALL time, reads PCI_COMMAND. A live recording has
-// those reads where the card's clock put them; a replay's clock puts them elsewhere. The card trace diverged at its
-// line 2189 ("no recorded config read of 0x4 (size 2)": a check the replay made after the recording's last one in that
-// wait, the next recorded one 450 ops on), and three FAILs came from an earlier check that dragged the cursor over the
-// polls at lines 2174-2176. These traces are those two shapes, small: the status word reads A six times, then B; the
-// driver acknowledges B (a write) and reads B four more times.
-//   line 3 cfgr 0x4 (the driver holds 0x7)   5 A x3   6 cfgr 0x4 (the card's check)   7 A x3   8 B   9 memw   10 B x4
+
+
 static uint8_t g_tblob[8] = {0xa1, 0xa2, 0xa3, 0xa4, 0xb1, 0xb2, 0xb3, 0xb4};
-static const uint32_t TW = 0x1;   // what the driver writes to acknowledge B
+static const uint32_t TW = 0x1;
 static const char *timed_trace(int live, int card_check, int later_check) {
   snprintf(g_trace, sizeof(g_trace),
            "# icuda-record v1: a synthetic start-up wait\n"
@@ -417,9 +405,9 @@ static const char *timed_trace(int live, int card_check, int later_check) {
            (unsigned long long)fnv(g_tblob + 4, 4));
   return put(g_trace, g_tblob, sizeof(g_tblob));
 }
-// the wait as rpc_wait makes it: poll until B, the check after the tick1-th read; acknowledge; four more reads, the check
-// after the tick2-th (0: none). `timed` issues the check as the driver now declares it, else as a plain config read.
-static uint32_t g_tcheck;   // what the last check read (all ones when it diverged)
+
+
+static uint32_t g_tcheck;
 static void c_self_skip_policy(void) {
   const char *pin = "d1777a9ea82b2a567a7a5a541aa9e0533b500e30057f4cfc2cee9bd7769a9035";
   icd_replay_stats_t s = {0};
@@ -470,8 +458,8 @@ static void timed_expect_clean(size_t want_held, size_t want_forgiven) {
   CHECK(s.cursor == s.total && s.ops_done + s.skipped == s.cursor, "the whole trace consumed (cursor %zu of %zu)", s.cursor, s.total);
   CHECK(g_tcheck == 0x7, "the timed check was answered with the value held (%#x)", g_tcheck);
 }
-// the card trace's line 2189: the replay's check comes after the recording's last one in the wait (red before the fix:
-// "no recorded config read of 0x4 (size 2)")
+
+
 static void c_timed_late(void) {
   CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
   CHECK((D->caps & ICD_CAP_REPLAY_CLOCK) && (D->caps & ICD_CAP_LIVE), "a live recording replays as live, on the replay's own clock");
@@ -479,15 +467,15 @@ static void c_timed_late(void) {
   timed_expect_clean(1, 1);
   r_close();
 }
-// lines 2174-2176: the replay's check comes in the middle of the poll, before the recording's (red before the fix: the
-// remaining polls forgiven as reads of the status word)
+
+
 static void c_timed_early(void) {
   CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
   timed_wait(2, 0, 0, 1);
   timed_expect_clean(1, 1);
   r_close();
 }
-// an ordinary check after the write (as line 2657 is, the config snapshot): a timed check before it must not take it
+
 static void c_timed_steal(void) {
   CHECK(r_open(timed_trace(1, 0, 1)) == 0, "opens");
   timed_wait(3, 0, 1, 1);
@@ -500,21 +488,21 @@ static size_t timed_diverged(const char *want) {
   if (want) CHECK(s.first && strstr(s.first, want), "the first divergence is \"%s\", expected it to contain \"%s\"", s.first ? s.first : "", want);
   return s.divergences;
 }
-// and how narrow it is: everything else stays a divergence
+
 static void c_timed_narrow(void) {
   uint32_t v = 0;
-  // the same wait, the check made as an ordinary read: the original divergence, with the trace's line (not the cursor)
+
   CHECK(r_open(timed_trace(1, 1, 0)) == 0, "opens");
   timed_wait(0, 2, 0, 0);
   CHECK(timed_diverged("no recorded config read of 0x4 (size 2) near line 10") == 1 && g_tcheck == 0xffffffffu,
         "an undeclared check is a divergence (%#x)", g_tcheck);
   r_close();
-  // not a live recording: its driver makes no timed reads, and nothing is held for one
+
   CHECK(r_open(timed_trace(0, 0, 0)) == 0, "opens");
   timed_wait(0, 2, 0, 1);
   CHECK(timed_diverged("no recorded config read of 0x4") == 1, "a timed read on a recording that is not live is matched as any read");
   r_close();
-  // a place the driver never read, or read at another size: nothing held to answer with
+
   CHECK(r_open(timed_trace(1, 0, 0)) == 0, "opens");
   CHECK(icd_cfg_rd(D, 0x4, 2, &v) == ICD_OK && v == 0x7, "the snapshot read");
   icd_cfg_rd_timed(D, 0x6, 2, &v);
@@ -522,7 +510,7 @@ static void c_timed_narrow(void) {
   icd_cfg_rd_timed(D, 0x4, 4, &v);
   CHECK(timed_diverged(NULL) == 2, "a timed read of another size diverges");
   r_close();
-  // written since it was read: the driver does not know the value any more
+
   snprintf(g_trace, sizeof(g_trace), "# icuda-record: live\ncfgr 0x4 2 0x7\ncfgw 0x4 2 0x3\n");
   CHECK(r_open(put(g_trace, NULL, 0)) == 0, "opens");
   icd_cfg_rd(D, 0x4, 2, &v);
@@ -532,7 +520,7 @@ static void c_timed_narrow(void) {
   r_close();
 }
 
-// A held config value is not valid after an overlapping write, nor when the driver read a different width.
+
 static void c_timed_overlap(void) {
   uint32_t v = 0;
   icd_replay_stats_t s;
@@ -552,7 +540,6 @@ static void c_timed_overlap(void) {
 }
 
 
-// Publication collisions are created in our private test directory, with a null device and no socket.
 static int marker(const char *path) {
   FILE *f = fopen(path, "w");
   if (!f) return 0;
@@ -598,7 +585,7 @@ static void c_record_publish(void) {
   }
 }
 
-// Both processes start before either finishes: the loser must neither truncate nor publish the winner's parts.
+
 static void c_record_competing_writer(void) {
   char prefix[400], trace[450], blob[450];
   snprintf(prefix, sizeof(prefix), "%s/competing", g_dir);
@@ -644,7 +631,7 @@ static void c_record_competing_writer(void) {
 #endif
 #endif
 
-// ================= the table =================
+
 enum { RED, GREEN, NEWONLY };
 typedef struct { const char *name; void (*fn)(void); int old; const char *note; } tcase_t;
 #ifdef REPLAY_OLD

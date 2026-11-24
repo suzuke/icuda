@@ -1,20 +1,6 @@
-// What icudad's hop costs a decode-shaped stream, against the mock. Per "token", the shape libicuda's exec puts on the
-// socket: BATCHES batches, each announced the way submit.c raw_ring_send/raw_ring_complete announce one when
-// announcements are synchronous (the default): the batch's command bytes (a posted MMIO_WRITE to BAR1, the command
-// arena being in video memory), its ring entry (8 bytes) and write pointer (4 bytes), the write pointer read back as
-// the fence (one round trip), then the doorbell (4 bytes, BAR0). 10 is an upper bound for a llama decode token: graph
-// replay announces a token's compute chains with one fence read (exec/graph.c), and the card logs bound the answered
-// requests per token below about 9. Between batches the client spins HOST_US (building the next one); after the token
-// it spins GAP_US (the GPU running, the host polling a semaphore in host memory, timeline.c: no socket traffic). The
-// spins let icudad's threads go to sleep between requests, as they do on the card; a back-to-back loop (tgbench) never
-// does. Optionally SPIN default-QoS threads busy-loop for the whole run, standing in for llama-bench's CPU threadpool
-// (-t defaults to the performance-core count, --poll 50).
-// Direct and through icudad alternate token by token, against two mocks of the same binary. Times are client-side
-// wall time of the transport work only (the spins are not counted). The means are what a decode pays; on a loaded
-// machine they are dominated by multi-millisecond stalls that hit both paths, so the counts of slow round trips (over
-// 100 us, over 1 ms) are printed too.
-//   usage: decodebench BUILD_DIR [tokens=400] [spinners=0] [gap_us=2000]
-// icudad inherits the environment, so ICUDAD_* knobs (ICUDAD_STATS=1) apply to it; its log is in the printed directory.
+
+
+
 #include "../common/tgc.h"
 #include <pthread.h>
 #include <signal.h>
@@ -39,7 +25,7 @@ static void *spinner(void *a) {
   return NULL;
 }
 
-// one token on fd; returns the transport time in ns and adds each round trip's time to rtt[]
+
 static uint64_t token(int fd, uint64_t *rtt) {
   uint64_t total = 0;
   for (int b = 0; b < BATCHES; b++) {

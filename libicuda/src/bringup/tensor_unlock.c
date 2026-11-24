@@ -1,11 +1,6 @@
-// Tensor-core speed unlock for GA10x (Ampere) via the V67 SEC2 exploit.
-//
-// The consumer RTX fuse bits throttle FP16/BF16/TF32 tensor throughput to half speed.
-// This module fires the hash-pinned 570.144 booter_load on SEC2 with a crafted V67 payload as the
-// WprMeta signature, overflowing the booter's DMEM stack and executing a ROP chain that
-// writes FEAT_OVR_PLM to 0xFFFFFFFF at L3 privilege.  Once the PLM is open the host can
-// write SS0/SS1 to override the fuse throttle.
-//
+
+
+
 // SPDX-License-Identifier: GPL-2.0-only
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/tensor_unlock.c; behavioural port of
 // physicsdolphin/nv-uefi-unlocker (GPL-2.0-only), adapted for icuda's transport.
@@ -29,7 +24,7 @@ static void tu_usleep(int us) {
 
 #define FLD(reg, f) ((uint32_t)(((1ull << (reg##_##f##_HI - reg##_##f##_LO + 1)) - 1) << reg##_##f##_LO))
 
-// ---- FEAT / speed-select registers (undocumented, from nv-uefi-unlocker) ----
+
 #define FEAT_OVR_PLM    0x00823804u
 #define FEAT_READOUT_1  0x00823818u
 #define FEAT_SS0        0x0082381cu
@@ -72,12 +67,9 @@ static void build_v67(uint8_t *buf) {
   }
 }
 
-// The hash-pinned booter_load-570.144.bin prepared by flcn_init_sw has the
-// same 60,416-byte GA102 image and 768-byte signature table as the 610.43.03
-// BTL1 bundle formerly used here. Both are NVIDIA containers for the same
-// signed SEC2 code. See docs/research/booter-570-vs-610.md.
+
 #define STOCK_SIG_OFFSET 35344u
-#define STOCK_SIG_DMEM 16u   // signature patch location 35344 - DMEM base 35328
+#define STOCK_SIG_DMEM 16u
 #define STOCK_SIG_TABLE_OFFSET 60u
 #define STOCK_SIG_BYTES 384u
 #define STOCK_SIG_COUNT 2u
@@ -93,8 +85,7 @@ static int boot_image_ready(const tinynv_booter_t *b) {
   return 0;
 }
 
-// Match macuda's fuse-selected stock signature using the identical table in
-// the pinned 570.144 container. flcn_init_sw initially stages slot 0.
+
 static int select_stock_signature(tinynv_gpu_t *g) {
   tinynv_dev_t *d = &g->dev;
   tinynv_booter_t *b = &g->flcn.booter;
@@ -102,7 +93,7 @@ static int select_stock_signature(tinynv_gpu_t *g) {
   if (nv_dead(d->pci)) return tinynv_fail("tensor_unlock: transport lost reading the booter fuse");
   uint32_t ver = 0;
   for (uint32_t bits = raw; bits; bits >>= 1) ver++;
-  // bit-length of raw; only 0..1 valid for the 2-slot signature table
+
   if (ver >= STOCK_SIG_COUNT)
     return tinynv_fail("tensor_unlock: booter fuse version %u is outside the signature table", ver);
   uint32_t idx = STOCK_SIG_COUNT - 1u - ver;
@@ -118,33 +109,29 @@ static int select_stock_signature(tinynv_gpu_t *g) {
   return 0;
 }
 
-// Fire the already staged 570.144 booter on SEC2 with V67 as the WprMeta signature,
-// then poll FEAT_OVR_PLM for the flip.  Returns 0 if PLM opened, -1 otherwise.
+
 static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
   tinynv_dev_t *d = &g->dev;
   uint64_t sec2 = g->flcn.sec2;
 
-  // flcn_init_sw already staged the signed image in VRAM. Keep it and the
-  // payload/meta buffers until reset or bus-master quiesce after SEC2 starts.
+
   tinynv_booter_t *booter = &g->flcn.booter;
   if (boot_image_ready(booter)) return -1;
   tinynv_bootmem_t *img_mem = &booter->image;
   g->tensor.pending = 1;
 
-  // load the booter into SEC2 exactly as flcn_execute_hs does
+
   if (tinynv_flcn_reset(g, sec2, 0)) goto fail_img;
   tinynv_flcn_disable_ctx_req(d, sec2);
 
-  // aperture 0 = VRAM, physical addressing
+
   uint32_t transcfg = tinynv_rd32(d, sec2 + NV_PFALCON_FBIF_TRANSCFG(0));
   transcfg &= ~(FLD(NV_PFALCON_FBIF_TRANSCFG, TARGET) | FLD(NV_PFALCON_FBIF_TRANSCFG, MEM_TYPE));
   transcfg |= NV_SET(NV_PFALCON_FBIF_TRANSCFG, TARGET, 0) |
               NV_SET(NV_PFALCON_FBIF_TRANSCFG, MEM_TYPE, NV_PFALCON_FBIF_TRANSCFG_MEM_TYPE_PHYSICAL);
   tinynv_wr32(d, sec2 + NV_PFALCON_FBIF_TRANSCFG(0), transcfg);
 
-  // IMEM: secure code — mirrors flcn_dma(d, sec2, cmd, dest=0, mem_off=code_off, src=img_paddr, size=code_sz)
-  // DMATRFBASE = image base address >> 8;  DMATRFFBOFFS = code_off + done  (source offset in VRAM from base)
-  // DMATRFMOFFS = 0 + done  (destination in falcon IMEM)
+
   uint32_t cmd = NV_SET(NV_PFALCON_FALCON_DMATRFCMD, WRITE, 0) |
                  NV_SET(NV_PFALCON_FALCON_DMATRFCMD, SIZE, NV_PFALCON_FALCON_DMATRFCMD_SIZE_256B) |
                  NV_SET(NV_PFALCON_FALCON_DMATRFCMD, CTXDMA, 0) |
@@ -161,7 +148,7 @@ static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
   if (tinynv_wait_reg(d, sec2 + NV_PFALCON_FALCON_DMATRFCMD, FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE),
                       FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE), 10000, "tensor_unlock: IMEM DMA")) goto fail_img;
 
-  // DMEM: mirrors flcn_dma(d, sec2, cmd, dest=0, mem_off=0, src=img_paddr+data_off, size=data_sz)
+
   cmd = NV_SET(NV_PFALCON_FALCON_DMATRFCMD, WRITE, 0) |
         NV_SET(NV_PFALCON_FALCON_DMATRFCMD, SIZE, NV_PFALCON_FALCON_DMATRFCMD_SIZE_256B) |
         NV_SET(NV_PFALCON_FALCON_DMATRFCMD, CTXDMA, 0) |
@@ -179,7 +166,7 @@ static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
   if (tinynv_wait_reg(d, sec2 + NV_PFALCON_FALCON_DMATRFCMD, FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE),
                       FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE), 10000, "tensor_unlock: DMEM DMA")) goto fail_img;
 
-  // BROM params: PKC offset is where the stock sig sits in DMEM (patch_loc - data_off)
+
   uint32_t sig_dmem = STOCK_SIG_DMEM;
   tinynv_wr32(d, sec2 + NV_PFALCON2_FALCON_BROM_PARAADDR(0), sig_dmem);
   tinynv_wr32(d, sec2 + NV_PFALCON2_FALCON_BROM_ENGIDMASK, BOOTER_ENGINE_ID);
@@ -188,7 +175,7 @@ static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
   tinynv_wr32(d, sec2 + NV_PFALCON2_FALCON_MOD_SEL,
               NV_SET(NV_PFALCON2_FALCON_MOD_SEL, ALGO, NV_PFALCON2_FALCON_MOD_SEL_ALGO_RSA3K));
 
-  // boot vector, mailbox (WprMeta address), start
+
   tinynv_wr32(d, sec2 + NV_PFALCON_FALCON_BOOTVEC, booter->code_off);
   tinynv_wr32(d, sec2 + NV_PFALCON_FALCON_MAILBOX0, (uint32_t)meta_mem->addrs[0]);
   tinynv_wr32(d, sec2 + NV_PFALCON_FALCON_MAILBOX1, (uint32_t)(meta_mem->addrs[0] >> 32));
@@ -198,7 +185,7 @@ static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
 
   tinynv_flcn_start_cpu(d, sec2);
 
-  // poll FEAT_OVR_PLM for flip (adapted from nv-uefi-unlocker BooterWait::PlmFlip)
+
   double start = tinynv_now_s(), deadline = start + 5.0;
   enum tinynv_tensor_poll_result poll = TINYNV_TENSOR_POLL_WAIT;
   for (;;) {
@@ -256,8 +243,7 @@ int tinynv_tensor_unlock(tinynv_gpu_t *g) {
   if (nv_dead(d->pci)) return tinynv_fail("tensor_unlock: transport lost reading FEAT registers");
   fprintf(stderr, "libtinynv: tensor_unlock: PLM=%#x SS0=%#x SS1=%#x\n", plm, ss0, ss1);
 
-  // A PLM of all ones also denotes an inaccessible MMIO block. Require a
-  // non-error read in the same block before interpreting that value as open.
+
   if (!tinynv_feat_block_responds(ss0) || !tinynv_feat_block_responds(ss1) || plm == TINYNV_FEAT_BADF ||
       !tinynv_feat_block_responds(tinynv_rd32(d, FEAT_READOUT_1)))
     return tinynv_fail("tensor_unlock: FEAT block is unreadable");
@@ -289,7 +275,7 @@ int tinynv_tensor_unlock(tinynv_gpu_t *g) {
     if (boot_image_ready(&g->flcn.booter)) return -1;
     if (select_stock_signature(g)) return -1;
 
-    // build V67 payload and allocate DMA memory
+
     uint8_t *v67 = malloc(V67_SIZE);
     if (!v67) return tinynv_fail("tensor_unlock: no memory for V67");
     build_v67(v67);
@@ -303,7 +289,7 @@ int tinynv_tensor_unlock(tinynv_gpu_t *g) {
     free(v67);
     if (nv_dead(d->pci)) { tinynv_tensor_cleanup(g); return -1; }
 
-    // Build a modified WprMeta: copy the existing metadata, replace its signature with V67.
+
     tinynv_wpr_meta_t meta;
     if (g->gsp.wpr_meta.size < sizeof(meta)) {
       tinynv_tensor_cleanup(g);
@@ -336,8 +322,8 @@ write_selectors:
   if (nv_dead(d->pci)) return tinynv_fail("tensor_unlock: transport lost writing selectors");
   fprintf(stderr, "libtinynv: tensor_unlock: SS0=%#x SS1=%#x readout=%#x\n", ss0_rb, ss1_rb, readout);
   int selectors_ok = tinynv_tensor_selectors_match(target0, target1, ss0_rb, ss1_rb, readout);
-  // Restore the observed gate where possible. GA106 has been observed to retain
-  // bit 6 (8f -> ef); accept that known closed readback but never all-ones.
+
+
   if (did_exploit || plm != 0xffffffffu) tinynv_wr32(d, FEAT_OVR_PLM, plm);
   uint32_t plm_rb = tinynv_rd32(d, FEAT_OVR_PLM);
   ss0_rb = tinynv_rd32(d, FEAT_SS0); ss1_rb = tinynv_rd32(d, FEAT_SS1);
@@ -367,5 +353,5 @@ void tinynv_tensor_cleanup(tinynv_gpu_t *g) {
   if (g->tensor.meta.size) tinynv_free_boot_mem(&g->mm, &g->tensor.meta);
   g->tensor.pending = 0;
   g->tensor.retry = 0;
-  // verify_after_reset and expected_ss0/ss1 kept for the retry path; gpu_open's memset zeros them on a fresh open
+
 }

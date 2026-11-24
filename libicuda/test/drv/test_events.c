@@ -1,10 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_events.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// Event query / destroy / elapsed and mem_info through the public API, on the null device.
-//
-// What this can prove without a card: the null-device answers are the documented ones, an unrecorded event is
-// complete, elapsed is refused BY NAME (never a made-up number), mem_info is refused by name where there is no
-// allocator. What it cannot: that a query on the card never says "complete" before the work retires - that needs a
-// kernel still running, and is a card gate (the query is tinynv_exec_reached, the predicate tinynv_exec_wait exits on).
+
+
 #include "tinynv.h"
 #include <stdio.h>
 #include <string.h>

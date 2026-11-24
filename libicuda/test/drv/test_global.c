@@ -1,15 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_global.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// A module's data object by name - what cuModuleGetGlobal answers - on the real cuBLAS image that cublasCreate asks it of.
-//
-// Fixture: libcublasLt.so.12 from nvidia-cublas-cu12 12.8.4.1 (the bench's x86 copy), fatbin 0 entry 10, sm_120,
-// 13,616 bytes - the size C's H2 run reported for the image it asked about. It defines
-// `_ZN6cublas8internal15deviceConstantsE` as an OBJECT, LOCAL, 112 bytes at offset 0 of .nv.global.init.
-//
-// What is proved, on the null device, where "device memory" is host memory:
-//   the global is found and its size is the symbol's 112;
-//   the 112 bytes at the returned address ARE that symbol's bytes in the file, so the offset is right, not merely plausible;
-//   some relocation in the image targets exactly that offset, so the address a caller gets is the one kernels use;
-//   a misspelt name, and a kernel's name, are refused by name.
+
+
 #include "cubin.h"
 #include "tinynv_internal.h"
 #include "tinynv.h"
@@ -23,8 +14,7 @@ static uint16_t r16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; 
 static uint32_t r32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t r64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
-// The symbol's bytes straight out of the file, by a route that shares nothing with image.c: section header ->
-// file offset of its section -> + st_value.
+
 static const uint8_t *file_bytes_of(const uint8_t *e, const char *name, uint64_t *size) {
   uint64_t shoff = r64(e + 0x28); uint16_t se = r16(e + 0x3a), sn = r16(e + 0x3c);
   for (int i = 0; i < sn; i++) {
@@ -69,7 +59,7 @@ int main(int argc, char **argv) {
         "the 112 bytes at the global's address are not the symbol's bytes in the file");
   printf("  %s: %zu bytes, and they are the symbol's own bytes from the file\n", want, size);
 
-  // the offset against the relocations: an image-level check through the internal layout
+
   tinynv_cubin_t cb; tinynv_image_t im; uint64_t off = 0, sz = 0;
   CHECK(!tinynv_cubin_parse(blob, (size_t)len, &cb), "parse");
   CHECK(!tinynv_cubin_global(&cb, want, &off, &sz), "cubin_global: %s", tinynv_last_error());

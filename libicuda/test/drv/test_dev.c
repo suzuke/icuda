@@ -1,10 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_dev.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// Boots the chip against a recorded boot: no GPU, but every register read is answered with what the hardware really said
-// and every write is checked against what the python driver really wrote.
-//
-// The stages run in the order the oracle runs them, and the report says how far the driver got. Where a stage is not
-// ported yet the test declares the exact recorded lines it is skipping, and asserts that set does not change: an
-// unported stage should be a line in the report, not something absorbed quietly by the matcher.
+
+
 #include "gpu.h"
 #include "icuda_replay.h"
 #include "sha256.h"
@@ -15,32 +11,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-// No stage is unported any more: the two prefilled RPC records that used to be skipped are written by gsp.c, so the
-// replay runs from the first register read to GSP-RM reporting itself up with nothing declared away.
+
 #define GAP_OPS 0
 
-// What the replay forgives, and how much of it.
-//
-// Every one is an answer the driver already holds: a page table entry the oracle consults three times where this driver
-// consults it twice, because python's accessor re-reads the entry inside the test that decides how to decode it. None of
-// them is the only read-back of a write - that is measured, not assumed, and asserted below, because under replay a
-// surplus re-read and an unmade read-back look identical while on hardware the second is a lost check.
-//
-// Three things hold this down. The count, so growth is visible. The committed table of places in tolerated-reads.txt, so
-// composition is reviewed and not just the total: two places can trade forgiven reads and still sum to the same number.
-// And the categorical assertion that every one is on the video memory window, so the rule cannot quietly start covering
-// something it was not designed for.
-//
-// This driver does not add a third read to make the count zero. It would be a redundant round trip across the bus on the
-// path every mapping takes, written only to flatter a report.
+
 #define TOLERATED_READS 1069
 
 static int fails;
-static int g_self;   // a libicuda recording (self_recording, below main's helpers)
+static int g_self;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
-// A driver that skips a recorded write must not pass. The recording opens with a read of the write-protect register,
-// then a config write enabling bus mastering; do the reads and omit the write.
+
 static void checker_selftest(const char *prefix) {
   icd_dev_t *neg;
   if (icd_open_replay(prefix, &neg) != ICD_OK) return;
@@ -48,7 +29,7 @@ static void checker_selftest(const char *prefix) {
   icd_bar_open(neg, 0, 0, 0, &m);
   nv_rd32(&m, 0x1fa828);
   { uint32_t v; (void)icd_cfg_rd(neg, 0x04, 2, &v); }
-  nv_rd32(&m, 0x0); // jumps the recorded config write
+  nv_rd32(&m, 0x0);
   icd_replay_stats_t ns;
   icd_replay_stats(neg, &ns);
   printf("checker self-test: omitting one recorded write gives %zu divergences, %zu missed writes -> %s\n",
@@ -56,16 +37,15 @@ static void checker_selftest(const char *prefix) {
   CHECK(ns.divergences && ns.skipped_writes, "the checker tolerated an omitted write");
   icd_close(neg);
 
-  // and the same again on the path that is matched by order rather than by address. the recording zeroes the root page
-  // table and then asks for its first host buffer; bring the chip up, skip the zeroing, and ask for the buffer.
+
   if (icd_open_replay(prefix, &neg) != ICD_OK) return;
   tinynv_dev_t d2;
   if (!tinynv_dev_early_init(&d2, neg) && !tinynv_dev_mmu_init(&d2)) {
     icd_dma_t d;
     int arc = icd_dma_alloc(neg, 0x50, &d);
     icd_replay_stats(neg, &ns);
-    // a libicuda recording of an open that stopped before its first allocation (the mock's, which has no firmware)
-    // has no allocation to step over a write for: the case does not apply to it, and says so
+
+
     if (g_self && arc != ICD_OK && !ns.divergences) {
       printf("checker self-test: this recording has no allocation after the open (%s): the order-matched case does not apply\n",
              icd_last_error());
@@ -79,8 +59,8 @@ static void checker_selftest(const char *prefix) {
   icd_close(neg);
 
 books:
-  // and the auditor that would have caught both of those the moment they happened, rather than when a total was compared
-  // by hand. move the cursor without accounting for it and the books must refuse to balance.
+
+
   if (icd_open_replay(prefix, &neg) != ICD_OK) return;
   icd_bar_t m2;
   icd_bar_open(neg, 0, 0, 0, &m2);
@@ -94,14 +74,10 @@ books:
   icd_close(neg);
 }
 
-// The recording this test's expectations are written against. Everything below - the operation count, the addresses, the
-// byte-for-byte comparison of the two records built from structures we cannot assert against NVIDIA's headers - is a
-// statement about this particular boot. Re-record the trace and the reference moves, so the recording is pinned like any
-// other dependency, and replacing it has to be deliberate.
+
 #define TRACE_SHA "f031b84cb4fa180cbec1315a9203cd5f46efacd5fc1ae22281d9defda7543caf"
 
-// port: macuda's tinynv_replay_fingerprint (pci_replay.c:571-588) was not ported with the replay backend (it needs
-// sha256.c, module C; include/icuda_replay.h), so the test carries it: one hash over the trace and its blob together.
+
 static int replay_fingerprint(const char *prefix, char out[65]) {
   tinynv_sha256_t c;
   tinynv_sha256_init(&c);
@@ -121,12 +97,7 @@ static int replay_fingerprint(const char *prefix, char out[65]) {
   return 0;
 }
 
-// A trace libicuda's own recorder wrote (src/pci_record.c, docs/boot-trace.zh-TW.md: "# icuda-record v1" in its header)
-// is a recording of THIS driver on the card, not of the oracle. Its reference is itself: the replay must reproduce it
-// operation for operation, with nothing declared, and the oracle's pins (its fingerprint, its declared write
-// differences, its tolerated page-table re-reads, its addresses) are not about it. It is replayed under the knobs it
-// was recorded under ("# env" lines; the knobs not named there are unset), because they steer the sequence: an unset
-// TINYNV_START_RESET makes the open read BOOT_42, a set one does not; TINYNV_FAITHFUL adds page-table reads.
+
 static const char *const SEQ_KNOBS[] = {"TINYNV_START_RESET", "TINYNV_UNLOAD", "TINYNV_FAITHFUL", "TINYNV_PCIE_LINK_SPEED",
                                         "TINYNV_BOOT_ATTEMPTS", "TINYNV_TEST_MMU_VER", "TINYNV_INIT_TIMEOUT", "TINYNV_SENSORS"};
 static void self_recording(const char *prefix) {
@@ -160,8 +131,8 @@ int main(int argc, char **argv) {
   char fingerprint[65] = "";
   if (replay_fingerprint(argv[1], fingerprint)) { fprintf(stderr, "%s\n", tinynv_last_error()); return 1; }
   printf("recording: %s\n", fingerprint);
-  // a libicuda recording is pinned by the caller when it means to be (ICUDA_TRACE_SHA), and otherwise by nothing but
-  // its own operations, which every one of the checks below replays
+
+
   const char *self_pin = getenv("ICUDA_TRACE_SHA");
   if (g_self) {
     if (self_pin && *self_pin) CHECK(!strcmp(fingerprint, self_pin), "the recording is not the one ICUDA_TRACE_SHA names (%s)", self_pin);
@@ -173,23 +144,15 @@ int main(int argc, char **argv) {
 
   icd_dev_t *pci;
   if (icd_open_replay(argv[1], &pci) != ICD_OK) { fprintf(stderr, "replay: %s\n", icd_last_error()); return 1; }
-  // THE TWO WRITES THIS DRIVER MAKES DIFFERENTLY FROM THE RECORDING, ON PURPOSE. The recording is of the oracle's boot
-  // (tinygrad's NV driver through the wire proxy), and the oracle carries a bug: its channel allocation describes the
-  // error notifier as {base 0, size 0xecc, addressSpace UNKNOWN}, which GSP-RM refuses - every work-submit-token
-  // control ever issued answered NV_ERR_INVALID_STATE, after filling the token in, which is the only reason the card
-  // ever worked ("luck rather than contract", a few lines up in any log). This driver now describes the notifier as
-  // the 48 bytes of FB memory it is, sets ERROR_NOTIFIER_TYPE_MEMORY, and asks for the PBDMA acquire timeout so a
-  // blocked acquire RC-errors in seconds instead of spinning until a cable is pulled - hardware-validated 2026-09-20.
-  // A re-recording cannot settle this: it would only show two implementations agreeing on the oracle's descriptor.
-  // So the two parameter blocks (the compute channel's and the copy channel's) are DECLARED to differ, by trace line,
-  // and the run must still reproduce every other operation exactly. Reported below, and stale if either stops firing.
+
+
   static const char *why_notifier = "channel-alloc params: the error notifier is described as FB memory with its real "
                                     "size, and the PBDMA acquire timeout is asked for; the recording carries the oracle's bug";
   int declared[3] = {450516, 454026, 0}, declared_here[3] = {0, 0, 0}, ndeclared = 2;
-  // the must-fail arm of the mechanism itself: TINYNV_EXPECT_MUTANT=<line> declares a write the driver reproduces
-  // EXACTLY, so the "declared but did not fire" check has to trip - a check that has not been seen to fail is not one
+
+
   { const char *mu = getenv("TINYNV_EXPECT_MUTANT"); if (mu && atoi(mu) > 0) declared[ndeclared++] = atoi(mu); }
-  if (g_self) ndeclared = 0;   // this driver's own descriptor is what was recorded: nothing differs on purpose
+  if (g_self) ndeclared = 0;
   for (int i = 0; i < ndeclared; i++) {
     int e = icd_replay_expect_write(pci, declared[i], why_notifier);
     declared_here[i] = e == 0;
@@ -210,8 +173,8 @@ int main(int argc, char **argv) {
            (unsigned long long)(g.mm.boot.size >> 20), (unsigned long long)(g.mm.ptable.size >> 20),
            (unsigned long long)g.mm.ptable.base, (unsigned long long)(g.mm.pa.size >> 20),
            (unsigned long long)g.mm.pa.base, (unsigned long long)g.mm.root_page_table);
-    // The firmware's reservation (fw_layout.h) against the recorded card's 32,607 MB: the manager must stop exactly
-    // there, and the page-table reservation - and so every recorded address - must not have moved because of it.
+
+
     CHECK(g_self || g.mm.pa.base == 0x4200000ull, "the video-memory region starts at %#llx, not 0x4200000, so the reservation "
           "moved the page tables and the replay below cannot match", (unsigned long long)g.mm.pa.base);
     CHECK(g.mm.pa.base + g.mm.pa.size == g.dev.vram_size - TINYNV_FW_RESERVE_TOP,
@@ -220,17 +183,7 @@ int main(int argc, char **argv) {
           (unsigned long long)(g.dev.vram_size >> 20));
   }
 
-  // Without firmware this test can only reach bring-up: 12 operations against the 456,618 a whole boot records,
-  // and it must NOT call that a pass. The floor below is the number that enforces it; this comment used to name a
-  // count from an early recording and went stale silently, which is the failure mode a floor in a comment always has.
-  // Skipping is opt-in and loud, because a green run that tested nothing is worse than a red one that says why. Session A
-  // ran this binary from the wrong directory, got 12 operations and "all checks passed", and was one careless read away
-  // from reporting the chain of trust as verified.
-  // Which image to probe for depends on how the chip boots, not on the driver's preferences: the chain-of-trust path
-  // needs the FMC the FSP verifies, and the vbios path needs booter_load, which SEC2 runs to unpack GSP-RM. Probing for
-  // the FMC on an Ampere card reported "firmware is missing" about a tree that had everything that card needs.
-  // module C (audit L14): tinynv_fw_load now refuses a load with no pinned hash, so presence is a plain open of the path
-  // it would read
+
   const char *first_image = g.dev.fmc_boot ? "fmc-" TINYNV_FW_VER ".bin" : "booter_load-" TINYNV_FW_VER ".bin";
   char probe_path[1024];
   snprintf(probe_path, sizeof probe_path, "%s/nvidia/%s/gsp/%s", tinynv_fw_root(), g.dev.fw_name, first_image);
@@ -246,7 +199,7 @@ int main(int argc, char **argv) {
     CHECK(allow_no_fw, "firmware is missing and the reduced run was not asked for");
   }
 
-  // the software init of both firmware blocks: allocations and firmware images, no hardware
+
   int sw = have_fw ? tinynv_gpu_init_sw(&g) : -1;
   if (sw && have_fw) printf("software init: %s\n", tinynv_last_error());
   else if (!sw) {
@@ -258,7 +211,7 @@ int main(int argc, char **argv) {
            (unsigned long long)g.gsp.libos_args_sysmem, (unsigned long long)g.gsp.wpr_meta_sysmem);
   }
 
-  // starting the firmware: this one does touch hardware, which under replay means the recorded hardware
+
   int cot = sw ? 1 : tinynv_flcn_init_hw(&g);
   if (!cot) printf("chain of trust accepted: the gsp falcon has left boot lockdown\n");
   else if (!sw) printf("chain of trust: %s\n", tinynv_last_error());
@@ -267,11 +220,8 @@ int main(int argc, char **argv) {
   if (!hw) printf("gsp-rm is up: it answered on the status queue and the memory windows are retargeted\n");
   if (!hw) {
     printf("register sequences gsp-rm asked the driver to run: %u\n", g.gsp.cpu_seq_requests);
-    // Both directions are assertions, because the answer is not the same on the two boot paths and "zero or more" would
-    // check nothing. A chain-of-trust recording contains NO register sequences - there is not one register write
-    // between the chain of trust and the windows being retargeted - so the sequencer stays unexercised code there and a
-    // non-zero count means something changed. On the vbios path GSP-RM asks during its own bring-up, every time, so a
-    // count of zero there means the request was dropped rather than run, which would otherwise look like success.
+
+
     if (g.dev.fmc_boot)
       CHECK(g.gsp.cpu_seq_requests == 0, "the recording requested %u register sequences, which it did not before",
             g.gsp.cpu_seq_requests);
@@ -312,8 +262,7 @@ int main(int argc, char **argv) {
                  (unsigned long long)g.gsp.fifo_mem.va);
   else if (!cli) printf("queues: %s\n", tinynv_last_error());
 
-  // A self-recorded live boot carries these two ordinary register reads immediately after queue setup and before
-  // exec_init (tinynv.c). The recorder sees the reads; this deliberately does not replay or claim work submission.
+
   if (g_self && have_fw && !q) {
     icd_replay_stats_t before = {0}, after = {0};
     CHECK(!icd_replay_stats(pci, &before), "cannot read replay progress before the firmware carveout check");
@@ -333,20 +282,20 @@ int main(int argc, char **argv) {
 
   icd_replay_stats_t s;
   icd_replay_stats(pci, &s);
-  // the headline is how far into the recording the boot reached, in recorded operations. the serving count is larger than
-  // the recording because one coalesced poll is served many times, which reads as nonsense in a headline.
+
+
   printf("replay (%s): %zu of %zu recorded operations reproduced, %zu tolerated, %zu divergences\n",
          tinynv_is_faithful() ? "faithful" : "fast", s.ops_done, s.total, s.skipped, s.divergences);
   printf("  %zu reads and writes issued in total, the difference being polls the recording coalesced\n", s.consumed);
-  // the start-up wait's quarter-second PCI_COMMAND checks this run made where the recording had none: answered from the
-  // value held, nothing recorded consumed, so not in the tolerated count above (their number follows this run's speed)
+
+
   printf("  %zu timed PCI_COMMAND checks answered from the value held (wall-clock cadence, not tolerated: nothing recorded consumed)\n",
          s.timed_held);
   if (s.skipped) {
     printf("  %zu reads forgiven, each a place and value the driver already held, never a place left unread\n", s.skipped);
     printf("  of those, %zu were the only read-back of a write (a check lost on hardware, not just a repeat)\n",
            s.forgiven_readbacks);
-    // grouped by place as well as listed by line, so a new site shows up as a new place rather than as a bigger number
+
     for (size_t i = 0; i < s.nforgiven && i < 64; i++) {
       size_t first = i, n = 0;
       for (size_t j = 0; j < i; j++)
@@ -364,8 +313,8 @@ int main(int argc, char **argv) {
   if (s.divergences) printf("  first divergence: %s\n", s.first);
   if (s.skipped_writes) printf("  %zu recorded writes were never issued\n", s.skipped_writes);
   printf("declared gaps: %zu covering %zu operations (unported stages, reported not hidden)\n", s.ngaps, s.gap_ops);
-  // the declared write differences: each named, each with whether it fired. One that was declared for THIS trace and
-  // did not fire is a failure in its own right - the driver went back to the recording's bytes, or the trace changed.
+
+
   printf("declared write differences: %zu declared, %zu operations differed as declared (reported, not folded into the divergences)\n",
          s.nexpect, s.expected_diffs);
   for (size_t i = 0; i < s.nexpect; i++) {
@@ -381,12 +330,11 @@ int main(int argc, char **argv) {
   printf("accounting: cursor %zu = %zu finished + %zu stepped over + %zu gapped\n", s.cursor, s.ops_done, s.skipped, s.gap_ops);
   CHECK(s.cursor == s.ops_done + s.skipped + s.gap_ops, "the replay's books do not balance");
 
-  // The composition of what was forgiven, against a committed table. Regenerating is deliberate and explicit, so the
-  // table changes only when someone means it to, and the change is then a diff someone can read.
+
   {
     const char *golden = "test/tolerated-reads.txt";
-    if (tinynv_is_faithful()) { /* nothing is forgiven in faithful mode, so there is no composition to compare */ }
-    else if (g_self) { /* the oracle's table is not about this recording: its composition is asserted below */ }
+    if (tinynv_is_faithful()) { }
+    else if (g_self) { }
     else if (getenv("TINYNV_REGENERATE_TOLERATED")) {
       FILE *f = fopen(golden, "w");
       if (f) { icd_replay_forgiven_table(pci, f); fclose(f); printf("regenerated %s\n", golden); }
@@ -418,8 +366,8 @@ int main(int argc, char **argv) {
   CHECK(!s.skipped_writes, "%zu recorded writes were never issued", s.skipped_writes);
   int faithful = tinynv_is_faithful();
   if (have_fw && faithful) {
-    // nothing forgiven at all: this is the mode the first hardware runs use, so the card sees a sequence it has already
-    // accepted, with no operation missing from it
+
+
     CHECK(s.skipped == 0, "faithful mode forgave %zu reads; it is supposed to make every one the oracle makes", s.skipped);
     CHECK(s.forgiven_readbacks == 0, "faithful mode forgave %zu read-backs", s.forgiven_readbacks);
   }
@@ -433,24 +381,23 @@ int main(int argc, char **argv) {
     CHECK(!grc, "the graphics context was not set up");
     CHECK(!cli, "the working client was not opened");
     CHECK(!q, "the work channels were not created");
-    // nothing is declared away any more, and nothing may be added back without saying so here
+
     CHECK(s.ngaps == 0, "expected no declared gaps, got %zu", s.ngaps);
     if (!faithful && !g_self)
       CHECK(s.skipped == (size_t)TOLERATED_READS, "%zu reads were forgiven, not the %d the page table walks account for",
             s.skipped, TOLERATED_READS);
-    // all of them on the video memory window, which is what the rule was designed to cover and nothing else
+
     for (size_t i = 0; i < s.nforgiven && i < 64; i++)
       if (!g_self) CHECK(s.forgiven_res[i] == 1, "an operation was forgiven on bar %d, not the video memory window", s.forgiven_res[i]);
-    // and none of them the only read-back of a write: that would be a check this driver does not make on hardware
+
     CHECK(s.forgiven_readbacks == 0, "%zu forgiven reads were the only read-back of a write to that place",
           s.forgiven_readbacks);
     CHECK(s.gap_ops == GAP_OPS, "declared gaps cover %zu operations, not %d", s.gap_ops, GAP_OPS);
   } else {
     CHECK(s.ngaps == 0, "a run that never got to the gap declared %zu", s.ngaps);
   }
-  // A libicuda recording replayed by the driver that made it: the same reads in the same number. The one exception
-  // is the start-up wait's PCI_COMMAND check, made every quarter second of wall time on a live card (gsp.c rpc_wait),
-  // which a faster replay makes fewer of; the replay forgives those only as config reads of a value already held.
+
+
   if (g_self) {
     CHECK(icd_self_replay_skips_valid(&s, fingerprint),
           "the self-recorded trace skipped a read without evidence that it was timed, or exceeded the recorded detail limit");
@@ -460,7 +407,7 @@ int main(int argc, char **argv) {
             s.forgiven_is_bar_query[i] ? "the query of bar" : "res", s.forgiven_res[i], (unsigned long long)s.forgiven_off[i]);
     CHECK(s.skipped == s.nforgiven, "%zu operations stepped over, %zu of them forgiven reads", s.skipped, s.nforgiven);
   }
-  // a run that matched almost nothing must not pass either (a libicuda recording's boot is checked stage by stage above)
+
   size_t floor = have_fw ? (g_self ? 12 : 286000) : 12;
   CHECK(s.ops_done >= floor, "only %zu recorded operations were reproduced, expected at least %zu", s.ops_done, floor);
 

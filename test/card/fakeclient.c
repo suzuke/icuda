@@ -1,27 +1,6 @@
-// card_fakeclient: the stand-in for macuda's llama-simple-null in the card fault test's mock rehearsal
-// (test/card/kill-client-test.sh, `make test-card-mock`). It is started by test/card/kill-client.sh exactly where the
-// real run starts the macuda binary, with the same environment, so the script's path is the same: it reads
-// TINYNV_SOCKET as libtinynv does (tinynv.c:463), says on stderr what libtinynv says when its watchdog is off
-// (pci_tinygpu.c:628-631), and writes a growing stdout, as a decode does, for the script's trigger.
-//
-//   TINYNV_SOCKET=PATH card_fakeclient [MODE]
-//     dma         (default) CFG_READ PCI_COMMAND, MAP_BAR 0, one MAP_SYSMEM_FD (DMA mapped: icudad recycles the session
-//                 after its clear, as with the real client), CFG_WRITE PCI_COMMAND with bit 2 set (bus mastering on),
-//                 read back; then "running" on stdout and, until killed, 4 KB posted MMIO_WRITEs with a 4-byte
-//                 MMIO_READ fence every 16, one line of stdout per fence.
-//     early       CFG_READ, MAP_BAR, then "running" and reads only, never a write: killed before it turns bus
-//                 mastering on.
-//     exit-early  one CFG_READ, then exits 3 by itself, before "running": the client the script must not call killed.
-//     finish      as dma, but 200 batches, then bus mastering turned off and read back, and exit 0 (stage 1, --no-kill).
-//     finish-nobm as finish, but bus mastering is never turned on (stage 1 must not PASS: the card was not used).
-//     dma-pair    as dma, holding a socketpair besides (the script's pairing check (a) must refuse the kill).
-//     dma-server  as dma, also connected straight to $CARD_FAKE_SERVER (the server's socket; check (b) must refuse).
-//     dma-sink    as dma, with a datagram socket connected to $CARD_FAKE_SINK, a receiver other processes are connected
-//                 to too, as every program that logs is to /var/run/syslog; nothing is sent (the pairing checks must
-//                 leave that shared sink out and let the kill go).
-// Every TINYNV_* and TINYGPU_APP variable it has is printed on stderr ("card_fakeclient: env ..."), for the tests.
-// It stops by itself after 120 s, so a run that went wrong leaves nothing behind for long.
-// Exit: 0 finish; 1 transport failure; 2 usage; 3 exit-early.
+
+
+
 #include "../../common/tgc.h"
 #include <signal.h>
 #include <stdio.h>
@@ -51,8 +30,8 @@ int main(int argc, char **argv) {
   alarm(120);
   const char *sock = getenv("TINYNV_SOCKET");
   if (!sock || !*sock) { fprintf(stderr, "card_fakeclient: TINYNV_SOCKET is not set\n"); return 2; }
-  // what libtinynv prints, word for word, when tg_watch finds its watchdog turned off (pci_tinygpu.c:630); the script
-  // gates the kill on this line. Printed only when all three safety switches the script sets are set as it sets them.
+
+
   if (env_is("TINYNV_WATCHDOG", "0") && env_is("TINYNV_EMERGENCY_BM", "0") && getenv("TINYNV_BMCLEAR_HELPER"))
     fprintf(stderr, "libtinynv: TINYNV_WATCHDOG=0: no watchdog; a kill of this process or of the server leaves bus mastering as it is\n");
   else
@@ -110,7 +89,7 @@ int main(int argc, char **argv) {
     printf("batch %06lu: %s, word 0 = 0x%08x\n", i, early ? "one read" : "16 x 4096-byte posted writes and a read fence", v);
     usleep(2000);
   }
-  // finish: a clean teardown, as a client that ends by itself does it - bus mastering off and read back, then exit 0
+
   if (!nobm && (tgc_rpc(fd, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, cmd & ~(uint64_t)TG_PCI_COMMAND_MASTER, NULL, 0, &r, NULL, 0, NULL, NULL) ||
                 tgc_rpc(fd, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL))) {
     fprintf(stderr, "card_fakeclient: turning bus mastering off failed\n");

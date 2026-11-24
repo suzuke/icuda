@@ -1,4 +1,4 @@
-// A private icudad client: detect a resident GSP and reset it to a verified cold state without booting GSP-RM.
+
 #include "icuda_pci.h"
 #include "tinynv.h"
 #include "dev.h"
@@ -14,7 +14,7 @@
 #define PCI_MEMORY 2u
 #define PCI_MASTER 4u
 
-// This owns no DMA. Even when it fails after a write, icudad drains and verifies its own clear on client end.
+
 static int cold_device(icd_dev_t *pci) {
   tinynv_dev_t d = {0};
   uint32_t cmd, vd, v, chip, wpr, boot;
@@ -58,7 +58,7 @@ static int cold_device(icd_dev_t *pci) {
   d.cfg_saved = 1;
   fprintf(stderr, "icuda-cold: firmware resident (%#x); resetting without booting GSP-RM\n", wpr);
   if (tinynv_dev_reset_cold_no_master(&d)) { fprintf(stderr, "icuda-cold: reset failed: %s\n", tinynv_last_error()); goto done; }
-  // Do not trust a successful reset alone: require the final observable region read too.
+
   if (icd_rd32(&d.mmio, NV_PFB_PRI_MMU_WPR2_ADDR_HI, &wpr) != ICD_OK || wpr != 0) {
     fprintf(stderr, "icuda-cold: post-reset region %#x, cold not verified\n", wpr); goto done;
   }
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
   errno = 0;
   long n = strtol(argv[2], &end, 10);
   if (errno || *end || n < 3 || n > 1048576) { fprintf(stderr, "icuda-cold: invalid private channel\n"); return 2; }
-  alarm(90); // standalone bound; icudad imposes its own shorter hard bound and always clears afterwards
+  alarm(90);
   icd_dev_t *pci = NULL;
   if (icd_open_tinygpu_socketpair((int)n, &pci) != ICD_OK) {
     fprintf(stderr, "icuda-cold: private channel: %s\n", icd_last_error()); return 1;

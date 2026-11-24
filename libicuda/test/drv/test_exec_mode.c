@@ -1,33 +1,18 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_exec_mode.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// Which submission path the driver takes, checked without a GPU.
-//
-// This test exists because that decision was, until it was written, invisible off a card: tinynv_exec_init runs only
-// after a boot, so the shipping default could be confirmed only by plugging in an eGPU and reading a startup line. A
-// default that can flip between "every batch waited on" and "nothing waited on" is not a good thing to find out about
-// that way, and the flip to async is exactly the change that needed a check somewhere cheaper.
-//
-// So the whole table is pinned here: what an unset environment gets, both spellings of each ask, the consistent pairs,
-// and the two contradictions. The reason strings are checked too, not only the mode - the startup line is what every
-// report of a hang is read against, and a line that names the wrong cause is worse than one that says nothing.
+
+
 #include "exec.h"
 #include "dev.h"
 #include <stdio.h>
 #include <string.h>
 
 static int fails;
-// Every CHECK counts itself, and the run asserts it executed at least as many as there are CHECK sites in this file -
-// a number the Makefile greps out at build time, so it cannot go stale the way a literal would.
-//
-// The reason, from Session C: their guarantee-5 test reported PASSED while testing nothing. The branch that asked the
-// question was never reached, it printed "(inconclusive)" and counted nothing, and the suite called that success. The
-// rule they drew is "any branch that cannot reach a verdict is a failure", and the same hole is open in this file
-// wherever checks sit inside a loop over recorded data: a recording that failed to parse would run the loop zero
-// times and still print "all checks passed". A floor cannot catch every skipped case, but it catches a whole block
-// going missing, which is the shape that actually happens.
+
+
 static int checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
-// NULL is unset; "" is set-but-empty, which every knob in exec.c treats as no answer either way.
+
 static const struct { const char *async, *sync; int want; const char *why; const char *what; } TABLE[] = {
   {NULL, NULL, 0, "the default",                "an unset environment is asynchronous - this is the shipping default"},
   {"",   "",   0, "the default",                "empty is not an answer, so it is still the default"},
@@ -38,14 +23,14 @@ static const struct { const char *async, *sync; int want; const char *why; const
   {"0",  NULL, 1, "TINYNV_ASYNC=0 was asked for","TINYNV_ASYNC=0 is the other spelling of asking for sync"},
   {"0",  "1",  1, "TINYNV_SYNC was asked for",  "both asking for sync is not a contradiction"},
   {"1",  "0",  0, "TINYNV_ASYNC was asked for", "both asking for async is not one either"},
-  // A command line that already carries TINYNV_ASYNC=1 - and they all do - with TINYNV_SYNC=1 added to it is someone
-  // reaching for the proven path because something is wrong. Async winning there would make that step do nothing.
+
+
   {"1",  "1",  1, "TINYNV_SYNC and TINYNV_ASYNC ask for opposite things; taking the synchronous path",
    "asking for both takes the synchronous path and says so"},
   {"0",  "0",  1, "TINYNV_SYNC and TINYNV_ASYNC ask for opposite things; taking the synchronous path",
    "refusing both is the same contradiction and is reported the same way"},
-  // A value is on when it is anything non-empty that does not start with '0', which is the convention the arena and
-  // prefetch knobs already use. Nobody should write these, but somebody will.
+
+
   {NULL, "yes", 1, "TINYNV_SYNC was asked for", "a non-numeric value is still an ask"},
   {NULL, "0x", 0, "TINYNV_SYNC=0 was asked for","and one starting with '0' is still off"},
 };
@@ -61,9 +46,8 @@ int main(void) {
           TABLE[i].async ? TABLE[i].async : "(unset)", TABLE[i].sync ? TABLE[i].sync : "(unset)",
           why ? why : "(none)", TABLE[i].why);
   }
-  // The two defaults a run with NO environment at all now depends on. They were opt-in until 2026-09-15 and are the
-  // path itself now, so "the defaults carry it" has to be something that can fail here rather than something read off
-  // a startup line by whoever happened to run it.
+
+
   struct { const char *e; int want; const char *what; } depths[] = {
     {NULL,   TINYNV_EXEC_CHAIN_DEFAULT, "unset chains as deep as the default"},
     {"",     TINYNV_EXEC_CHAIN_DEFAULT, "empty is the same as unset"},
@@ -102,10 +86,7 @@ int main(void) {
           dma[i].e ? dma[i].e : "(unset)", why ? why : "(none)", dma[i].why);
   }
 
-  // Where the timeline release lives, which decides which release carries the profile's clock. Pinned here because
-  // getting it wrong is not visible in any output: both configurations run, both produce correct results, and the only
-  // symptom is an instrument measuring a release that the run never executes. That happened three times on the card
-  // before anyone checked which branch the default takes.
+
   {
     static const struct { const char *e; int want; const char *what; } tails[] = {
       {NULL, 1, "unset: only the chain's tail releases, the default since 2026-09-19 and the path a decode takes"},
@@ -124,9 +105,7 @@ int main(void) {
           "profile stamps must move with it - and the delta path's per-token identity of descriptors goes with it");
   }
 
-  // The delta path's two knobs. On by default since 2026-09-19 because the three together (with the tail release
-  // above) are what measured as a win on both models; delivery without the rewind is the one combination measured
-  // as a loss, and the rewind without delivery is meaningless, so it follows delivery off.
+
   {
     static const struct { const char *d, *r; int want_d, want_r; const char *what; } deltas[] = {
       {NULL, NULL, 0, 0, "an empty environment sends the full copy - the shipping default since 2026-10-15"},
@@ -150,7 +129,7 @@ int main(void) {
           "delta delivery is no longer off by default (2026-10-15: on cost 25%% of the split decode), or =1 no longer opts in");
   }
 
-  // The descriptor-tail measurement knobs: the oracle's choice unless asked, and only the spellings that name a mode.
+
   {
     static const struct { const char *e; int want; } mb[] = {{NULL, TINYNV_QMD_MEMBAR_NONE}, {"", TINYNV_QMD_MEMBAR_NONE}, {"sys", TINYNV_QMD_MEMBAR_SYS},
                                                              {"gpu", TINYNV_QMD_MEMBAR_GPU}, {"none", TINYNV_QMD_MEMBAR_NONE}, {"1", TINYNV_QMD_MEMBAR_NONE}, {"GPU", TINYNV_QMD_MEMBAR_NONE}};
@@ -166,7 +145,7 @@ int main(void) {
           "the defaults moved: no barrier on non-releasing descriptors (2026-09-19, +3%% dense) and the oracle's invalidates");
   }
 
-  // The inline-upload size cap: 4,096 unless asked, a dword multiple, never past the per-call ceiling.
+
   {
     static const struct { const char *e; uint32_t want; } im[] = {{NULL, TINYNV_INLINE_MAX}, {"", TINYNV_INLINE_MAX}, {"4096", 4096},
                                                                    {"8192", 8192}, {"8193", 8192}, {"3", TINYNV_INLINE_MAX},
@@ -179,8 +158,7 @@ int main(void) {
           "the inline-upload default moved from the 32,764-byte per-call ceiling (2026-09-19, +2.3%% MoE)");
   }
 
-  // The per-kernel profile: off unless asked, four windows not counted unless asked, and the name reader that turns
-  // what nvcc emits into what a reader of the report wants. Real shapes from ggml-cuda, plus the edges.
+
   {
     static const struct { const char *e; int want; } kp[] = {{NULL, 0}, {"", 0}, {"0", 0}, {"1", 1}, {"yes", 1}};
     for (size_t i = 0; i < sizeof(kp) / sizeof(*kp); i++)
@@ -213,8 +191,7 @@ int main(void) {
       CHECK(strlen(small) == 7 && !strncmp(small, "mul_mat", 7), "a short buffer is filled and terminated, got \"%s\"", small); }
   }
 
-  // Whether a download drains the compute on the host before issuing its copy. Off by default: it is a test of a
-  // mechanism, not yet a fix, and the two arms want measuring against each other rather than one being assumed.
+
   {
     static const struct { const char *e; int want; } dl[] = {{NULL, 0}, {"", 0}, {"0", 0}, {"1", 1}};
     for (size_t i = 0; i < sizeof(dl) / sizeof(*dl); i++)
@@ -223,7 +200,7 @@ int main(void) {
     CHECK(tinynv_exec_download_sync_first(NULL) == 0, "a download still issues its copy before draining, by default");
   }
 
-  // The keep-alive: off unless asked, its spin ceiling 2,000 us unless asked and never absurd.
+
   {
     static const struct { const char *e; int want; } ka[] = {{NULL, 0}, {"", 0}, {"0", 0}, {"1", 1}};
     for (size_t i = 0; i < sizeof(ka) / sizeof(*ka); i++)
@@ -244,10 +221,7 @@ int main(void) {
           "device-to-device copies go by kernel by default since 2026-09-19 (+30%% on a Mamba hybrid); =0 is the way back");
   }
 
-  // Whether small host-to-device copies ride in the pushbuffer. ON by default since it measured clean twice and +3%
-  // on both models; it shipped off for a day first, because it changes the data path rather than an instrument and a
-  // wrong one reads stale memory somewhere else entirely. The row for the default is the one that matters here - a
-  // silent flip back is a 3% regression on every model with nothing to attribute it to.
+
   {
     static const struct { const char *e; int want; } inl[] = {{NULL, 1}, {"", 1}, {"0", 0}, {"1", 1}};
     for (size_t i = 0; i < sizeof(inl) / sizeof(*inl); i++)
@@ -259,9 +233,7 @@ int main(void) {
     CHECK(tinynv_exec_inline_upload_mode("0") == 0, "there is no way back to the copy engine");
   }
 
-  // The short first chain after a standstill. Off by default and it must stay off until a card says otherwise: it
-  // makes the batch that restarts the engine a two-launch chain, which costs ~22 us of chain overhead a token, and
-  // that is only worth paying if it removes a handoff that costs more.
+
   {
     static const struct { const char *e; unsigned want; } sc[] = {{NULL, 0}, {"", 0}, {"0", 0}, {"2", 2}, {"-3", 0}};
     for (size_t i = 0; i < sizeof(sc) / sizeof(*sc); i++)
@@ -271,9 +243,7 @@ int main(void) {
                                               "chain's overhead a token for a benefit no card has confirmed");
   }
 
-  // How many small uploads are held before one must be pushed out. A knob rather than a constant so the number in the
-  // default comes off a measured curve: 16 is what a single-slot decode needs and is probably wrong for eight slots,
-  // and picking the replacement by arithmetic is what nearly had a list sized against the wrong field this morning.
+
   {
     static const struct { const char *e; unsigned want; } pe[] = {
       {NULL, 16}, {"", 16}, {"1", 1}, {"64", 64}, {"0", 1}, {"-4", 1}, {"100000", TINYNV_INLINE_PEND_CAP_N}};
@@ -294,17 +264,7 @@ int main(void) {
          "%zu depths and %zu delivery cases resolved\n", tinynv_exec_chain_depth(NULL),
          sizeof(depths) / sizeof(*depths), sizeof(dma) / sizeof(*dma));
 
-  // --- an exec nobody initialised ---------------------------------------------------------------------------------
-  //
-  // THE CASE THAT COST A CABLE. A boot that fails after the card is live but before tinynv_exec_init leaves a zeroed
-  // exec, and the teardown called tinynv_exec_idle on it: tinynv_exec_wait reaches through ex->g to submit the ring,
-  // ex->g is NULL, and the fault landed inside the signal handler that re-enters the same teardown - 98% CPU until
-  // SIGKILL, with the card still bus mastering, which latched a DART fault. Both ends are fixed; this is the end that
-  // can be checked with no card.
-  //
-  // WITHOUT THE GUARD THIS DOES NOT PRINT "FAIL", IT EXITS 139. That is a discriminating control - make test stops on
-  // the status either way - but ONLY if the control is read by exit status, which is the lesson two of this suite's
-  // controls taught on 2026-09-15 by exiting 139 while `grep -c FAIL` reported zero, same as a clean pass.
+
   {
     tinynv_exec_t empty;
     memset(&empty, 0, sizeof(empty));
@@ -313,10 +273,7 @@ int main(void) {
   }
   printf("  an exec that was never initialised refuses to idle instead of faulting inside the teardown\n");
 
-  // Whether an open resets the card first (dev.c). The two cases that matter most pull against each other: a chain-of-trust
-  // card a previous owner left with WPR2 = 0 MUST reset (the DART latch), and a card whose own run unloaded it - every
-  // VBIOS-boot card by default, a chain-of-trust card under TINYNV_UNLOAD=1 - must NOT, because there the reset-on-open
-  // is the operation that does not come back.
+
   {
     static const struct { uint32_t wpr2; const char *sr, *ul; int cot, want; const char *what; } rr[] = {
       {0x07f49000u, NULL, NULL, 1, 1, "firmware resident on a chain-of-trust card resets"},
@@ -340,10 +297,7 @@ int main(void) {
   }
   printf("  start reset: a card a previous owner left resets, a card our own run unloaded opens cold\n");
 
-  // Last statement in main, for the reason spelled out at the end of test_rm_free.c: that file's guard sat
-  // partway through main, the file grew past it, and two hundred lines of checks stopped counting without
-  // any sign. This one was still correct when that was found - it is written this way so it stays correct
-  // no matter what gets appended below.
+
   printf("test_exec_mode: %d checks, %d failed\n", checks, fails);
   return fails ? 1 : 0;
 }

@@ -1,4 +1,4 @@
-// The real decision code on the null backend; reset is a seam so no firmware or hardware is needed.
+
 #define ICUDA_COLD_TEST
 #define tinynv_dev_reset_cold_no_master fake_reset
 #include "../icudad/cold.c"
@@ -10,7 +10,7 @@ static int reset_count, reset_mode;
 int fake_reset(tinynv_dev_t *d) {
   reset_count++;
   if (reset_mode == 1) { (void)icd_wr32(&d->mmio, NV_PFB_PRI_MMU_WPR2_ADDR_HI, 0); return -1; }
-  if (reset_mode == 2) return 0; // bogus success: region still up
+  if (reset_mode == 2) return 0;
   return icd_wr32(&d->mmio, NV_PFB_PRI_MMU_WPR2_ADDR_HI, 0) == ICD_OK ? 0 : -1;
 }
 static int run_device(uint32_t initial, int mode, uint32_t cmd, int expected, int nreset) {

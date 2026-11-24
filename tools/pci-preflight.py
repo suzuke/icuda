@@ -1,4 +1,4 @@
-# Origin: macuda tools/pci-preflight.py @ 4dfe821.
+
 """Read an exact NVIDIA display node from an ioreg XML snapshot; never open hardware."""
 import plistlib
 import sys
@@ -21,8 +21,8 @@ def inspect(nodes):
     resourced = node.get('IOPCIResourced') is True
     speed = status & 15 if isinstance(status, int) else 0
     width = (status >> 4) & 63 if isinstance(status, int) else 0
-    # PCIe Link Status: training bit 11, DLL active bit 13. DLL active
-    # is mandatory only when Link Capabilities advertises reporting (bit 20).
+
+
     valid = (isinstance(status, int) and isinstance(caps, int)
              and 1 <= speed <= 6 and width in (1, 2, 4, 8, 12, 16, 32)
              and not status & (1 << 11)
@@ -32,9 +32,6 @@ def inspect(nodes):
     return f'0x{devid:04x} x{width} {rate} GT/s {"up" if valid and resourced else "unknown"}', node
 
 
-# PCI device id -> the ARCH setup.sh builds for. Ranges of NVIDIA's consumer and workstation families this driver
-# boots; the data-centre chips in the gaps (GH100 0x23xx, GB100 0x29xx) and anything newer are refused rather than
-# guessed. A wrong answer is still caught at run time: libtinynv refuses a cubin whose sm the card cannot run.
 ARCH_RANGES = (
     (0x2200, 0x22ff, 'sm_86'),    # Ampere GA102
     (0x2400, 0x25ff, 'sm_86'),    # Ampere GA103/GA104/GA106/GA107

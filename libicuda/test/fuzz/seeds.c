@@ -1,6 +1,6 @@
-// Synthetic seeds for module C's fuzz targets (libicuda/test/fuzz). No NVIDIA ROM or firmware is in this tree, so every
-// seed is built here from the structures the parsers read: one well-formed input per target (often several), which is
-// what lets the fuzzer reach past the first check. usage: seeds DIR  (writes DIR/<target>/seed-N)
+
+
+
 #include "flcn.h"
 #include "gsp.h"
 #include "gspq.h"
@@ -29,7 +29,7 @@ static void elf(void) {
   static uint8_t b[1 + 0x400];
   for (int cls = 1; cls <= 2; cls++) {
     memset(b, 0, sizeof b);
-    b[0] = 2;   // "image"
+    b[0] = 2;
     uint8_t *e = b + 1;
     memcpy(e, "\x7f" "ELF", 4);
     e[4] = (uint8_t)cls; e[5] = 1; e[6] = 1;
@@ -78,10 +78,10 @@ static void fwsec(void) {
   memcpy(img + 0x104, &ae, sizeof ae);
   tinynv_falcon_dmem_mapper_t m = {.cmd_in_buffer_offset = 0x100};
   memcpy(img + 0x140, &m, sizeof m);
-  put64(rom + ROM_LEN, 0x7fe00000ull);   // the FRTS offset
-  put32(rom + ROM_LEN + 8, 0);           // fuse: version 0, signature 0
+  put64(rom + ROM_LEN, 0x7fe00000ull);
+  put32(rom + ROM_LEN + 8, 0);
   out("fuzz_fwsec", 1, rom, sizeof rom);
-  put32(rom + ROM_LEN + 8, 1);           // fuse: version 1, signature 1
+  put32(rom + ROM_LEN + 8, 1);
   out("fuzz_fwsec", 2, rom, sizeof rom);
 }
 
@@ -111,7 +111,7 @@ static void bl(void) {
   out("fuzz_bl", 1, b, sizeof b);
 }
 
-// status queue snapshots: records built by gspq.c itself, so their checksums are right
+
 #define QSZ 0x10000u
 static void put_records(uint8_t *q, uint32_t first_slot, const uint32_t *lens, int n, uint32_t seq0, uint32_t *wp) {
   static uint8_t rec[TINYNV_GSPQ_REC_MAX], payload[TINYNV_GSPQ_REC_MAX];
@@ -146,7 +146,7 @@ static void gspq(void) {
     b[2] = 7;
     put16(b + 3, v ? 5000 : 64);
     out("fuzz_gspq", 1 + v, b, sizeof b);
-    b[0] |= 4;   // the racing writer
+    b[0] |= 4;
     out("fuzz_gspq", 3 + v, b, sizeof b);
   }
 }
@@ -160,7 +160,7 @@ static void seq(void) {
   put32(b + 5, (uint32_t)(sizeof ops / 4));
   memcpy(b + 41, ops, sizeof ops);
   out("fuzz_seq", 1, b, sizeof b);
-  b[0] = 3;   // the third device operation fails
+  b[0] = 3;
   out("fuzz_seq", 2, b, sizeof b);
 }
 
@@ -178,8 +178,7 @@ static void sha(void) {
   out("fuzz_sha", 4, big, 55);
 }
 
-// fuzz_image's input is the generator's choices, eight bytes each; any bytes are a cubin. A few lengths, so the first
-// inputs differ in how much of the table the fuzzer rather than the seeded generator decides.
+
 static void image(void) {
   static uint8_t b[512];
   for (int i = 0; i < 512; i++) b[i] = (uint8_t)(i * 37 + 11);

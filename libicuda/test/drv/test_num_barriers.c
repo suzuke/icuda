@@ -1,11 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_num_barriers.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// The barriers a kernel declares reach the descriptor (B, 2026-09-24; the C8 FP8 fault, docs log 5764d199).
-// CUTLASS's sm120 FP8 GEMM declares EIATTR_NUM_BARRIERS 8 and syncs on NAMED barrier 7; libtinynv granted every launch
-// BARRIER_COUNT 1 and the card faulted every SM with "Illegal Instruction Parameter". Rows, card-free:
-//   P1  the parser reads EIATTR_NUM_BARRIERS (0x4c) from captured compiler output: namedbar.sm120a.cubin (a3c3a408,
-//       CUDA 13.0 nvcc -arch=sm_120a on the 3090): nb_named (bar.sync 1, 64) declares 2, nb_plain (__syncthreads) declares 1
-//   Q1  the descriptor carries it: tinynv_qmd_program writes BARRIER_COUNT 2 for 2 and 8 for 8, read back from the bits
-//   Q2  a program that declares nothing (0) is still granted 1 - every kernel before this change, and the oracle's value
+
+
 #include "cubin.h"
 #include "tinynv_internal.h"
 #include "qmd.h"

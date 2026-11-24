@@ -1,16 +1,6 @@
 #!/bin/sh
-# Origin: macuda tools/dart-stale.sh @ 4dfe821.
-# Record the current pci-dart-error-data as known-stale, so preflight stops reading it as a fresh fault.
-#
-# The flag is latched by IOPCIFamily and an FLR does not clear it - only re-enumeration does, which means a replug, a
-# sleep/wake or a reboot. After a recovery FLR the card is reset and usable while the flag still says otherwise, and a
-# preflight that aborts on it forever stops being a check: it says the same thing whatever the truth is.
-#
-# So the flag's exact bytes are snapshotted here, with a reason, and preflight treats a byte-identical flag as the one
-# already accounted for. Anything else - one more fault record, a different address - does not match and aborts as before.
-#
-#   tools/dart-stale.sh "why this is known stale"      record
-#   tools/dart-stale.sh --clear                        forget it (after a replug)
+
+
 STATE_DIR=${ICUDA_STATE_DIR:-$HOME/Library/Application Support/icuda}
 SNAP=${DART_STALE:-$STATE_DIR/dart-stale}
 DEXT_SEEN=${DEXT_SEEN:-$(dirname "$SNAP")/dext-seen}

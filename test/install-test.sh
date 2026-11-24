@@ -1,9 +1,6 @@
 #!/bin/bash
-# make test-install: launchd/install.sh against a fake prefix, a fake LaunchAgents directory and a fake HOME only, with
-# a launchctl stub first on PATH that records any call (there must be none). Then the plist it wrote: plutil's view
-# of every key that matters, and the timing contract between ExitTimeOut, the supervisor's stop grace, the clear's
-# hard bound and icudad's worst stop.
-#   usage: test/install-test.sh BUILD_DIR
+
+
 set -u
 B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -64,9 +61,9 @@ echo "4: the timing contract: icudad's worst stop < the stop grace; grace + the 
 ETO=$(x ExitTimeOut)
 GRACE=$(x ProgramArguments.5) CDL=$(x ProgramArguments.7)
 check '[ "$(x ProgramArguments.4)" = --grace-s ] && [ "$(x ProgramArguments.6)" = --clear-deadline-ms ]' "the plist names the grace and the clear deadline"
-# icuda-bmclear's hard alarm: deadline + 2 x call (5 s default) + 3 s; the supervisor waits 1.5 s more (icudad/supervise.c)
+
 HARD_MS=$(( CDL + 2 * 5000 + 3000 + 1500 ))
-# icudad's worst stop with its default deadlines: one call 30 s + drain 30 s + 3 x clear 5 s = 75 s (icudad.c header)
+
 WORST=75
 check '[ "$ETO" -ge 90 ]' "ExitTimeOut >= 90 (got $ETO)"
 check '[ "$GRACE" -gt "$WORST" ]' "grace $GRACE s > icudad's worst stop $WORST s"
@@ -97,8 +94,8 @@ check '[ "$rc" = 0 ] && plutil -lint "$PL" >/dev/null' "the opt-in plist is writ
 check '[ "$(x ProgramArguments.8)" = --server ] && [ "$(x ProgramArguments.9)" = /Applications/TinyGPU.app/Contents/MacOS/TinyGPU ] && [ "$(x ProgramArguments.10)" = --snapshot-dir ] && [ "$(x ProgramArguments.11)" = "$D/logs" ]' "the opt-in names the server and snapshot directory"
 check '[ "$(x ProgramArguments.12)" = -- ] && [ "$(x ProgramArguments.13)" = "$P/libexec/icuda/icudad" ]' "icudad remains the supervised child"
 ETO=$(x ExitTimeOut)
-# Worst stop: grace, two hard clears, server socket wait, two child reaps, process scans,
-# bounded lsof and logger setup, server TERM/KILL, snapshots, and at least 10 s margin. Cold helper is inside GRACE.
+
+
 OWN_EXTRA=$(( 2 * HARD_MS + 10000 + 2 * 2000 + 32000 + 4000 + 4000 + 7000 + 13000 + 10000 ))
 check '[ $(( GRACE * 1000 + OWN_EXTRA )) -le $(( ETO * 1000 )) ]' "death during stop: grace, two clears, restart, scans, reaps and snapshots fit with margin"
 check 'grep -q "#define OWNER_SERVER_STOP_MS 5000" "$HERE/icudad/server_owner.inc" && grep -q "#define OWNER_REAP_MS 2000" "$HERE/icudad/server_owner.inc" && grep -q "now_ms() + 11000" "$HERE/icudad/server_owner.inc"' "the checked server and snapshot budgets match the implementation"

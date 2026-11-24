@@ -1,20 +1,6 @@
 #!/bin/bash
-# toolchain/build-ggml-cuda.sh - compile all of ggml's CUDA backend (top-level TUs and template-instances) through tinycc
-# and archive it as <out>/<arch>/libggml-cuda.a, with a sha256 list of every fatbin it embedded.
-# Origin: macuda cuda-shim/build/build-ggml-cuda.sh @ 4dfe821. Audit E/F row "build/build-ggml-cuda.sh": fix (M17, L20).
-# Changes:
-#   M17  the archive is written only when EVERY TU compiled and the object set is complete; a partial build exits 1
-#        and leaves the previous archive untouched (macuda archived the partial set and repointed libggml-cuda.a)
-#   L20  set -euo pipefail; the TU list is find -print0 | xargs -0 (no `ls | xargs`); llvm-ar from ICUDA_LLVM_PREFIX;
-#        ARCH matched exactly and rm -rf only on checked directories inside the output tree (lib.sh icb_rm_rf)
-#   one archive per ARCH in its own directory, so no libggml-cuda.a symlink to repoint; DEFS_EXTRA tokens validated
-#   the llama.cpp tree must be at the pinned commit with no local edits (L19), the image pinned and present (H6)
-#
-# Usage: build-ggml-cuda.sh --arch sm_86|sm_89|sm_120a|multi --llama <llama.cpp dir> [--jobs N] [--only "tu ..."] [--dry-run]
-#   --only   rebuild these TU basenames into the existing object set (the archive is still written only when the set
-#            is complete)
-# Environment: ICUDA_COMPAT_H (required; see docs/build.md), ICUDA_DEFS_EXTRA (more -D macros), ICUDA_OUT, and the
-# knobs in lib.sh. Needs toolchain/fetch-cuda-headers.sh to have run first.
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -51,7 +37,7 @@ OUT=$ICB_OUT/$ICB_ARCH OBJ=$ICB_OUT/$ICB_ARCH/obj LOGD=$ICB_OUT/$ICB_ARCH/logs F
 CUDA_HOME=$ICB_OUT/cuda-13
 [ "$ICB_DRY" = 1 ] || [ -f "$CUDA_HOME/include/cublas_v2.h" ] || icb_die "no CUDA headers in $CUDA_HOME: run toolchain/fetch-cuda-headers.sh first"
 
-# the macro set: macuda's final configuration (MMQ, no VMM, graphs on) and every flash-attention K/V pair
+
 defs=(-DGGML_CUDA_FORCE_MMQ -DGGML_CUDA_NO_VMM -DGGML_CUDA_USE_GRAPHS -DNDEBUG)
 read -r -a extras <<< "${ICUDA_DEFS_EXTRA:-}"   # read -a: split on blanks, never globbed
 for d in ${extras[@]+"${extras[@]}"}; do
@@ -77,8 +63,8 @@ fi
 
 if [ -z "$only" ]; then icb_rm_rf "$OBJ"; icb_rm_rf "$LOGD"; icb_rm_rf "$FAT"; fi
 mkdir -p "$OBJ" "$LOGD" "$FAT"
-# --only adds to objects from an earlier run: refuse unless that run had the same pins, toolchain and macros, so an
-# archive never mixes objects built two different ways
+
+
 newinfo=$(icb_build_info | grep -v '^icuda '); newdefs=$(printf '%s\n' "${defs[@]}")
 if [ -n "$only" ] && [ -n "$(find "$OBJ" -maxdepth 1 -name '*.o' -print -quit)" ]; then
   [ -f "$OUT/build-info.txt" ] && [ -f "$OUT/defs.txt" ] || icb_die "--only: $OBJ holds objects with no build record; rebuild without --only"
@@ -87,7 +73,7 @@ if [ -n "$only" ] && [ -n "$(find "$OBJ" -maxdepth 1 -name '*.o' -print -quit)" 
 fi
 printf '%s\n' "$newdefs" > "$OUT/defs.txt"
 
-# the TU list, NUL-separated
+
 all=$OUT/tus.all; list=$OUT/tus.list
 find "$G/src/ggml-cuda" "$G/src/ggml-cuda/template-instances" -maxdepth 1 -type f -name '*.cu' -print0 | sort -z > "$all"
 total=$(tr -cd '\0' < "$all" | wc -c | tr -d ' ')
@@ -119,7 +105,7 @@ ok=$(grep -c '^ok ' "$LOGD/results.txt" || true); fail=$(grep -c '^FAIL ' "$LOGD
 icb_log "compiled $ok/$want in $(( $(date +%s) - start )) s; failed: $(grep '^FAIL ' "$LOGD/results.txt" | cut -d' ' -f2 | tr '\n' ' ')"
 [ "$fail" -eq 0 ] && [ "$ok" -eq "$want" ] || icb_die "not archiving: $fail failed, $ok of $want ok (logs in $LOGD)"
 
-# M17: archive only a complete object set: one object and one fatbin per TU of the tree
+
 nobj=$(find "$OBJ" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' ')
 nfat=$(find "$FAT" -maxdepth 1 -type f -name '*.fatbin' | wc -l | tr -d ' ')
 [ "$nobj" -eq "$total" ] && [ "$nfat" -eq "$total" ] || icb_die "not archiving: $nobj objects and $nfat fatbins for $total TUs"

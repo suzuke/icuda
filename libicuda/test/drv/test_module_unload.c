@@ -1,15 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_module_unload.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// A module whose device did not drain is NOT freed (G's review, finding 1; A): tinynv_module_unload refuses by name and
-// the module, its code and its kernels stay usable; once the device drains, the unload frees it.
-//
-// The null device never uploads a module, so the real drain (tinynv_exec_idle) cannot be reached without a card. The
-// decision goes through tinynv_module_unload_drain (tinynv.c), which this test replaces: one stand-in that FAILS the way
-// the real drain does (a reason recorded, -1), one that succeeds. The default is restored for the last arm, which is
-// the null device's own path (never uploaded -> nothing can be running -> freed).
-//
-// PRE-REGISTERED (B, before the first run): against the code before this change - which ignored the drain's result -
-// arm "refused" gets TINYNV_OK and the module is freed. The CONTROL is tinynv.c with that one line put back (the drain
-// asked, its answer ignored): it must fail the "refused" arm and pass the others.
+
+
 #include "tinynv_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,7 +41,7 @@ int main(int argc, char **argv)
 	CHECK(tinynv_module_load(d, img, (size_t)len, &m) == TINYNV_OK, "load: %s", tinynv_last_error());
 	CHECK(tinynv_get_kernel(m, "kfat", &k) == TINYNV_OK, "kfat: %s", tinynv_last_error());
 
-	/* refused: the drain fails -> the unload is refused by name, and the module and its kernel still work */
+
 	tinynv_module_unload_drain = drain_fails;
 	drains = 0;
 	tinynv_status_t st = tinynv_module_unload(m);
@@ -62,7 +53,7 @@ int main(int argc, char **argv)
 	CHECK(st != TINYNV_OK && tinynv_get_kernel(m, "kfat", &k) == TINYNV_OK && tinynv_kernel_info(k, &ki) == TINYNV_OK &&
 	      ki.max_threads > 0, "refused: the module or its kernel did not survive the refused unload");
 
-	/* freed: the drain succeeds -> the same module unloads */
+
 	tinynv_module_unload_drain = drain_ok;
 	drains = 0;
 	if (st != TINYNV_OK) {
@@ -71,7 +62,7 @@ int main(int argc, char **argv)
 		printf("  freed: drain succeeded -> %d\n", st);
 	}
 
-	/* the default, on the null device: never uploaded, so nothing can be running, so it is freed */
+
 	tinynv_module_unload_drain = saved;
 	CHECK(tinynv_module_load(d, img, (size_t)len, &m2) == TINYNV_OK && tinynv_module_unload(m2) == TINYNV_OK,
 	      "default: the null device's own unload failed: %s", tinynv_last_error());

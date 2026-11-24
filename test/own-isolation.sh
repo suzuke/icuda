@@ -1,5 +1,5 @@
 #!/bin/bash
-# Two independent owntest processes at once; the second build may be another worktree.
+
 set -u
 A=$(cd "${1:?usage: own-isolation.sh BUILD [OTHER_BUILD]}" && pwd)
 B=$(cd "${2:-$1}" && pwd)
