@@ -3,7 +3,7 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-required=${DRIVER_FIXTURE_DIR:-${ICUDA_OUT:-$ICB_ROOT/build/cuda}/driver-fixtures}
+required=${DRIVER_FIXTURE_DIR:-$ICB_ROOT/build/cuda/driver-fixtures}
 optional=${NV_FIXTURES:-$ICB_ROOT/test/fixtures-nvidia}
 manifest=$ICB_DIR/driver-fixtures.manifest
 tab=$(printf '\t')

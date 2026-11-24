@@ -49,7 +49,7 @@ libicuda: $(B)/libicuda.a
 # The driver's offline tests (libicuda/test/drv; libicuda/test/drv/run.sh says which run, which are expected to fail
 # and why, and which skip for a fixture that is not in this tree).
 DRV_T := libicuda/test/drv
-DRIVER_FIXTURE_DIR ?= $(if $(ICUDA_OUT),$(ICUDA_OUT),build/cuda)/driver-fixtures
+DRIVER_FIXTURE_DIR ?= build/cuda/driver-fixtures
 NV_FIXTURES ?= test/fixtures-nvidia
 DRIVER_FIXTURE_ENV = DRIVER_FIXTURE_DIR="$(abspath $(DRIVER_FIXTURE_DIR))" NV_FIXTURES="$(abspath $(NV_FIXTURES))"
 .PHONY: verify-driver-fixtures
@@ -344,6 +344,7 @@ test: verify-driver-fixtures all
 test-toolchain:
 	bash toolchain/test/gate-test.sh
 	bash test/make-clean-test.sh
+	SHIM_CUBIN_DIR="$(SHIM_CUBIN_DIR)" DRIVER_FIXTURE_DIR="$(DRIVER_FIXTURE_DIR)" bash toolchain/test/output-roots-test.sh
 	bash toolchain/test/verify-cubins-test.sh
 	bash toolchain/test/pins-test.sh
 	bash toolchain/test/fetch-firmware-test.sh

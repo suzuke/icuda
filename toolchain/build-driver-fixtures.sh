@@ -21,6 +21,8 @@ icb_runtime
 icb_check_image
 icb_out
 
+dest=${DRIVER_FIXTURE_DIR:-$ICB_ROOT/build/cuda/driver-fixtures}
+[ "$name" != driver-fixtures-candidate ] || dest=$ICB_OUT/$name
 stage=$(mktemp -d "$ICB_OUT/.driver-fixtures.XXXXXX")
 trap 'icb_rm_rf "$stage"' EXIT
 mkdir -p "$stage/s/spike" "$stage/o/spike"
@@ -56,11 +58,11 @@ done < "$manifest"
 [ "$different" -eq 0 ] || [ "$name" = driver-fixtures-candidate ] ||
   icb_die "$different outputs differ from $manifest"
 
-mkdir -p "$ICB_OUT/$name/spike"
+mkdir -p "$dest/spike"
 while IFS="$tab" read -r path toolkit _; do
   case "$path" in ''|'#'*) continue;; esac
   [ "$toolkit" = 13.0 ] || continue
-  mv -f "$stage/o/$path" "$ICB_OUT/$name/$path"
+  mv -f "$stage/o/$path" "$dest/$path"
 done < "$manifest"
-mv -f "$stage/o/nvcc-version.txt" "$ICB_OUT/$name/nvcc-version.txt"
-printf 'build-driver-fixtures: %s differing outputs, files at %s\n' "$different" "$ICB_OUT/$name"
+mv -f "$stage/o/nvcc-version.txt" "$dest/nvcc-version.txt"
+printf 'build-driver-fixtures: %s differing outputs, files at %s\n' "$different" "$dest"

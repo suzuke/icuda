@@ -33,7 +33,7 @@ $(SB)/.inputs: | $(B)
 	@touch $@
 
 # ---- locally built cubins, checked on every invocation before embedding or testing ----
-SHIM_CUBIN_DIR ?= $(if $(ICUDA_OUT),$(ICUDA_OUT),build/cuda)/shim-cubins
+SHIM_CUBIN_DIR ?= build/cuda/shim-cubins
 SHIM_CUBIN_ARCHES := $(if $(filter multi,$(SHIM_ARCH)),sm_86 sm_120,$(SHIM_ARCH))
 SHIM_CUBINS := $(foreach a,sm_86 sm_120,$(addsuffix .$(a).cubin,shim/kernels/copy1d shim/kernels/copy2d shim/kernels/keepalive shim/cublas/gemm))
 .PHONY: verify-shim-cubins

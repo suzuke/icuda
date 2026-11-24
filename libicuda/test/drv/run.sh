@@ -12,7 +12,7 @@
 set -u
 b=${1:?usage: run.sh BUILD}
 d=libicuda/test/drv
-fixtures=${DRIVER_FIXTURE_DIR:-${ICUDA_OUT:-build/cuda}/driver-fixtures}
+fixtures=${DRIVER_FIXTURE_DIR:-build/cuda/driver-fixtures}
 s=$fixtures/spike
 verifier=toolchain/verify-driver-fixtures.sh
 bash "$verifier" required || exit 1

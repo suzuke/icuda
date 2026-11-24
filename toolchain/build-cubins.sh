@@ -7,7 +7,7 @@
 # Each source must have the manifest's source_sha256, or it is refused (a different source cannot vouch for the cubin).
 # Each build runs in a fresh mktemp -d: the source is copied in and mounted read-only, the output directory is the only
 # writable mount; --network=none, --pull=never, --user. --twice builds every row twice and requires identical bytes.
-# Writes the rebuilt cubins to <out>/cubins/<arch>/, or to the manifest paths under <out>/shim-cubins with
+# Writes the rebuilt cubins to <out>/cubins/<arch>/, or to the manifest paths under ${SHIM_CUBIN_DIR:-<repo>/build/cuda/shim-cubins} with
 # --install. Only matching outputs are published. Exits 1 if any row differs.
 #
 # Usage: build-cubins.sh [--install] [--arch sm_86|sm_120|all] [--src <tree>] [--twice] [--manifest <file>] [--dry-run]
@@ -55,7 +55,7 @@ while IFS="$T" read -r path a sum bytes _first srcpath srcsum args st; do
   dest=$ICB_OUT/cubins/$a/$name
   if [ "$install" = 1 ]; then
     case "$path" in
-      shim/kernels/"$name"|shim/cublas/"$name") dest=$ICB_OUT/shim-cubins/$path;;
+      shim/kernels/"$name"|shim/cublas/"$name") dest=${SHIM_CUBIN_DIR:-$ICB_ROOT/build/cuda/shim-cubins}/$path;;
       *) icb_die "invalid shim install path: $path";;
     esac
   fi

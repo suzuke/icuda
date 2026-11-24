@@ -10,7 +10,7 @@
 set -u
 B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
-CUBIN_KERNELS=${SHIM_CUBIN_DIR:-${ICUDA_OUT:-$HERE/build/cuda}/shim-cubins}/shim/kernels
+CUBIN_KERNELS=${SHIM_CUBIN_DIR:-$HERE/build/cuda/shim-cubins}/shim/kernels
 bash "$HERE/toolchain/verify-cubins.sh" --root "${CUBIN_KERNELS%/shim/kernels}" >/dev/null || exit 1
 SCRIPT="$HERE/test/card/kill-client.sh"
 D=$(mktemp -d /tmp/icuda-cardtest.XXXXXX)

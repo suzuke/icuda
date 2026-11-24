@@ -82,7 +82,7 @@ if [ -n "$fatdir" ]; then
   exit 0
 fi
 
-if [ -z "$repo" ] && [ -z "$root" ]; then root=${SHIM_CUBIN_DIR:-${ICUDA_OUT:-$ICB_ROOT/build/cuda}/shim-cubins}; fi
+if [ -z "$repo" ] && [ -z "$root" ]; then root=${SHIM_CUBIN_DIR:-$ICB_ROOT/build/cuda/shim-cubins}; fi
 [ -z "$repo" ] || [ -z "$root" ] || icb_die "--root and --git are exclusive"
 rev=${rev:-HEAD}
 [ -f "$man" ] || icb_die "no manifest $man"
