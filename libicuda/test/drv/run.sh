@@ -104,6 +104,9 @@ run test_arch_compat pass
 for a in shent offwrap nobits strwrap addrwrap relocwrap globalwrap kparam relaempty globalnowhere relinfo0 relinfofar relinfoother; do
   run test_cubin_malformed pass -- "$a" "$fixtures/abi8-sm80.cubin"
 done
+if [ "${#optional_cubins[@]}" -lt 4 ]; then
+  skip "test_cubin_malformed accept" "$((4 - ${#optional_cubins[@]})) cubins need ptxas 12.8; supply them with NV_FIXTURES=<dir>"
+fi
 run test_cubin_malformed pass -- accept "$fixtures/abi8-sm80.cubin" "$fixtures/attrs-c120.cubin" \
   "$fixtures/attrs-p75v86.cubin" "$fixtures/attrs-p80.cubin" "$fixtures/namedbar.sm120a.cubin" \
   "$s/vecadd.sm86.cubin" "$s/vecadd.sm90.cubin" "$s/vecadd.sm120.cubin" \

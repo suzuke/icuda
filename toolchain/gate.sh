@@ -11,6 +11,15 @@ failed=
 trace_state=available
 if [ -z "${ICUDA_TRACE:-}" ]; then trace_state=unset
 elif [ ! -f "$ICUDA_TRACE.trace" ]; then trace_state=missing; fi
+missing_128=0
+missing_128_names=""
+while IFS="$(printf '\t')" read -r path toolkit rest; do
+  [ "$toolkit" = 12.8 ] || continue
+  if [ ! -f "${NV_FIXTURES:-$root/test/fixtures-nvidia}/$path" ]; then
+    missing_128=$((missing_128 + 1))
+    missing_128_names="${missing_128_names}${missing_128_names:+, }$path"
+  fi
+done < "$root/toolchain/driver-fixtures.manifest"
 summary() {
   local step lines
   echo 'gate: summary'
@@ -30,9 +39,11 @@ summary() {
     echo 'gate: cubin corpus: not run (ICUDA_CUBIN_CORPUS)'
   fi
   [ -n "${ICUDA_NORM_CUBIN:-}" ] && [ -f "$ICUDA_NORM_CUBIN" ] || echo 'gate: reference image: not run (ICUDA_NORM_CUBIN)'
+  [ "$missing_128" -eq 0 ] || echo "gate: 12.8 fixtures: $missing_128 missing ($missing_128_names)"
   if [ -n "$failed" ]; then echo "gate: FAILED at $failed"
   elif [ "$trace_state" = unset ]; then echo 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE unset)'
   elif [ "$trace_state" = missing ]; then echo 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE has no <prefix>.trace)'
+  elif [ "$missing_128" -gt 0 ]; then echo "gate: PASS (reduced: missing $missing_128 CUDA 12.8 fixtures)"
   else echo 'gate: PASS (full)'; fi
 }
 fail_input() { failed=$1; summary; exit 1; }

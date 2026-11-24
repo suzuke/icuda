@@ -19,5 +19,18 @@ check() {
 }
 check pipeline match bash "$t/repo/toolchain/pipeline.sh" --arch sm_86 --llama "$t/llama" cubins
 check fixtures '' bash "$t/repo/toolchain/verify-driver-fixtures.sh" required
+n=$((n+1))
+if git -C "$root" check-ignore -q test/fixtures-nvidia/fuzz-seeds/relaempty-sm90.bin; then echo 'PASS ignore_optional_tree'
+else echo 'FAIL ignore_optional_tree'; f=$((f+1)); fi
+mkdir -p "$t/fake/drv" "$t/empty"
+printf '#!/bin/bash\nexit 0\n' > "$t/fake/stub"
+chmod +x "$t/fake/stub"
+for name in $(sed -nE 's/.*(run|run_optional) (test_[a-z_]+) .*/\2/p' "$root/libicuda/test/drv/run.sh" | sort -u); do
+  ln -s "$t/fake/stub" "$t/fake/drv/$name"
+done
+out=$(cd "$root" && NV_FIXTURES="$t/empty" DRIVER_FIXTURE_DIR="$t/repo/build/cuda/driver-fixtures" bash libicuda/test/drv/run.sh "$t/fake" 2>&1); rc=$?
+n=$((n+1))
+if [ "$rc" -eq 0 ] && [[ $out == *'SKIP test_cubin_malformed accept:'* ]]; then echo 'PASS accept_corpus_skip'
+else echo 'FAIL accept_corpus_skip'; f=$((f+1)); fi
 echo "output-roots-test: $n checks run, $f failed"
 [ "$f" -eq 0 ]

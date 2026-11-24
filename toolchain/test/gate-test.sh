@@ -7,6 +7,7 @@ t=$(cd "$t" && pwd -P)
 trap 'rm -rf -- "$t"' EXIT
 mkdir -p "$t/repo/toolchain" "$t/fw" "$t/repo/build"
 cp "$src" "$t/repo/toolchain/gate.sh"
+cp toolchain/driver-fixtures.manifest "$t/repo/toolchain/driver-fixtures.manifest"
 cat > "$t/repo/toolchain/fetch-firmware.sh" <<'STUB'
 #!/bin/bash
 printf '<%s>' "$@" > "$GATE_TEST_VERIFY_LOG"
@@ -57,7 +58,8 @@ check failing_step fail 'gate: FAILED at test-card-mock' ICUDA_FW_DIR="$t/fw" GA
 n=$((n + 1))
 if [ "$(cat "$GATE_TEST_CALLS")" = "$(printf 'all\ntest\ntest-card-mock')" ]; then echo 'PASS  stops_after_failure'; else f=$((f + 1)); echo 'FAIL  stops_after_failure'; cat "$GATE_TEST_CALLS"; fi
 : > "$t/boot.trace"
-check full pass 'gate: PASS (full)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot"
+check missing_128 pass 'gate: 12.8 fixtures: 5 missing' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"
+check reduced_128 pass 'gate: PASS (reduced: missing 5 CUDA 12.8 fixtures)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"
 check optional_inputs pass 'gate: cubin corpus: not run (ICUDA_CUBIN_CORPUS)' ICUDA_FW_DIR="$t/fw"
 
 # Default firmware: verify exactly, and every stubbed step must inherit the selected path.

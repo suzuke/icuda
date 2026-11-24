@@ -17,3 +17,5 @@ build-fuzz/
 *.blob
 *.trace.part
 *.blob.part
+
+/test/fixtures-nvidia/
