@@ -37,7 +37,7 @@ check() {
   local name=$1 expected=$2 needle=$3; shift 3
   : > "$GATE_TEST_CALLS"
   local out rc
-  out=$(env -u ICUDA_FW_DIR -u ICUDA_TRACE -u GATE_REQUIRE_TRACE -u ICUDA_NV_FIXTURES -u ICUDA_CUBIN_CORPUS -u ICUDA_NORM_CUBIN -u GATE_TEST_FAIL -u GATE_TEST_TOOLCHAIN -u GATE_TEST_VERIFY_RC "$@" bash "$t/repo/toolchain/gate.sh" "$t/make" 2>&1); rc=$?
+  out=$(env -u NV_FIXTURES -u ICUDA_FW_DIR -u ICUDA_TRACE -u GATE_REQUIRE_TRACE -u ICUDA_NV_FIXTURES -u ICUDA_CUBIN_CORPUS -u ICUDA_NORM_CUBIN -u GATE_TEST_FAIL -u GATE_TEST_TOOLCHAIN -u GATE_TEST_VERIFY_RC "$@" bash "$t/repo/toolchain/gate.sh" "$t/make" 2>&1); rc=$?
   n=$((n + 1))
   if { { [ "$expected" = pass ] && [ "$rc" -eq 0 ]; } || { [ "$expected" = fail ] && [ "$rc" -ne 0 ]; }; } && [[ $out == *"$needle"* ]]; then
     echo "PASS  $name"
@@ -65,7 +65,7 @@ check optional_inputs pass 'gate: cubin corpus: not run (ICUDA_CUBIN_CORPUS)' IC
 
 # Default firmware: verify exactly, and every stubbed step must inherit the selected path.
 : > "$GATE_TEST_FW_SEEN"; : > "$GATE_TEST_VERIFY_LOG"
-out=$(env -u ICUDA_FW_DIR -u ICUDA_TRACE -u GATE_REQUIRE_TRACE -u GATE_TEST_FAIL -u GATE_TEST_TOOLCHAIN \
+out=$(env -u NV_FIXTURES -u ICUDA_FW_DIR -u ICUDA_TRACE -u GATE_REQUIRE_TRACE -u GATE_TEST_FAIL -u GATE_TEST_TOOLCHAIN \
   GATE_TEST_VERIFY_RC=0 bash "$t/repo/toolchain/gate.sh" "$t/make" 2>&1); rc=$?
 n=$((n + 1))
 if [ "$rc" -eq 0 ] && [ "$(cat "$GATE_TEST_VERIFY_LOG")" = "<--verify><--dest><$t/repo/build/firmware>" ] &&
@@ -92,7 +92,7 @@ cat > "$t/child-make" <<'STUB'
 exec make --no-print-directory -f "$GATE_TEST_CHILD_MK" "$@"
 STUB
 chmod +x "$t/child-make"
-out=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u ICUDA_TRACE -u GATE_REQUIRE_TRACE \
+out=$(env -u NV_FIXTURES -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u ICUDA_TRACE -u GATE_REQUIRE_TRACE \
   ICUDA_FW_DIR="$t/fw" GATE_TEST_SCRIPT="$t/repo/toolchain/gate.sh" GATE_TEST_CHILD="$t/child-make" \
   GATE_TEST_CHILD_MK="$t/child.mk" nice -n 19 make -j2 --no-print-directory -f "$t/parent.mk" gate ICUDA_TRACE="$t/missing" 2>&1); rc=$?
 n=$((n + 1))
