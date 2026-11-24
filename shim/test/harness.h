@@ -1,6 +1,4 @@
-
-
-
+// New file (no macuda origin).
 #ifndef SHIM_HARNESS_H
 #define SHIM_HARNESS_H
 #include <signal.h>

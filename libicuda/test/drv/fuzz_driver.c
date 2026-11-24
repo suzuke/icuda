@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (fuzzing F7, F8 and the descriptor encoders)
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

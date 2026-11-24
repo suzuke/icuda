@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda cuda-shim/build/spike-cubin.sh @ 4dfe821.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 pos=()

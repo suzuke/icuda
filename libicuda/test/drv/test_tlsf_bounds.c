@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-M1, the allocator half)
 #include "tlsf.h"
 #include <stdio.h>
 #include <stdint.h>

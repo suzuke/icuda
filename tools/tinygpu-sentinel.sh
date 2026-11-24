@@ -1,6 +1,8 @@
 #!/bin/sh
 
 
+# Origin: macuda tools/tinygpu-sentinel.sh @ 4dfe821.
+# Pin from macuda install.sh and tinygrad-stable at the ported revision.
 commits() { echo c0d024f9ff0e1dc8fdf217f255da7101d91e8323; }
 
 caches() {

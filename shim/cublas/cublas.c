@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/libtinycublas/cublas.c @ 4dfe821.
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>

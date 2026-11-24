@@ -1,6 +1,7 @@
 #!/bin/sh
 
 
+# Origin: macuda cuda-shim/test/splitk_check.sh @ 4dfe821.
 set -u
 BIN="${1:?usage: splitk_check.sh <path to splitk_dispatch binary>}"
 ON=$(env -u TINYNV_SOCKET -u TINYNV_PCI TINYCUBLAS_SPLITK=1 TINYCUDART_TRACE=1 "$BIN" 2>&1); rc_on=$?

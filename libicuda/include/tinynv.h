@@ -3,6 +3,7 @@
 
 #ifndef TINYNV_H
 #define TINYNV_H
+// Mirrors tinygrad's ops_nv: module_load≈NVProgram, malloc/memcpy≈NVAllocator, event≈timeline signal.
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus

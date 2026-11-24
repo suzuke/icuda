@@ -281,6 +281,7 @@ uint32_t tinynv_qmd_cbuf0(uint32_t *out, uint32_t cap, int v3, uint64_t shared_w
   if (v3) {
 
 
+    // Both from the oracle and confirmed byte for byte against the constant buffers captured off a 3060.
     out[6] = (uint32_t)shared_window;
     out[7] = (uint32_t)(shared_window >> 32);
     out[8] = (uint32_t)local_window;

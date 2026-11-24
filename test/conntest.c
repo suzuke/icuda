@@ -1,6 +1,3 @@
-
-
-
 #include "../common/tgc.h"
 #ifndef CONNTEST_OLD_ONLY
 #include "../common/tg_conn.h"

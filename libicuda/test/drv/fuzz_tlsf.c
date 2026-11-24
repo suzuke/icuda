@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (fuzzing F8)
 #include "tlsf.h"
 #include <stdint.h>
 #include <stdio.h>

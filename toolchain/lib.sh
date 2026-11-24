@@ -1,6 +1,4 @@
-
-
-
+# New file (no macuda origin).
 LC_ALL=C; export LC_ALL
 
 ICB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)

@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda setup.sh @ 4dfe821 (deps' CUDA headers, llama, cuda, link).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }

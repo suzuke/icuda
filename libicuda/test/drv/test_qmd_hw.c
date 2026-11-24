@@ -1,4 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_qmd_hw.c (phase 1b skeleton; libicuda/docs/port-status.md).
+// These are the descriptors and command buffers from a recorded session, captured inside the driver at the moment
+// they existed as bytes
 
 
 #include "qmd.h"

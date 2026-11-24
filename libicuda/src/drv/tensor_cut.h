@@ -1,8 +1,6 @@
-
-
-
 #ifndef TINYNV_TENSOR_CUT_H
 #define TINYNV_TENSOR_CUT_H
+// Written for the port (phase 1b skeleton)
 #include "tinynv_internal.h"
 #include <stdlib.h>
 #include <string.h>

@@ -1,6 +1,4 @@
-
-
-
+# Origin: macuda cuda-shim/Makefile @ 4dfe821 (its shim rules only).
 SB := $(B)/shim
 SHIM_ARCH ?= sm_120
 CUDA_INC ?= build/cuda/cuda-13/include
@@ -73,6 +71,7 @@ $(SB)/mock_tinynv.o: $(SHIM_T)/mock_tinynv.c $(SHIM_T)/mock_tinynv.h libicuda/in
 $(SB)/findings $(SB)/threads $(SB)/fuzz_e: $(SB)/%: $(SHIM_T)/%.c $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_T)/mock_tinynv.h $(SHIM_T)/harness.h $(SHIM_T)/fixture.h
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_LINK)
 
+# macuda's shim tests, ported
 SHIM_NULL_TESTS := link_smoke cublas_contract splitk_dispatch batched_capture test_pick_image
 $(addprefix $(SB)/,$(SHIM_NULL_TESTS)): $(SB)/%: $(SHIM_T)/%.c $(SHIM_LIBS) $(B)/libicuda.a
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SHIM_LIBS) $(B)/libicuda.a $(SHIM_LINK)

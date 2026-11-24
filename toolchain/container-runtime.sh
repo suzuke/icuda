@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda cuda-shim/build/container-runtime.sh @ 4dfe821.
 set -eu
 case "${1:-}" in
   -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;

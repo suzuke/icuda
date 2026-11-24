@@ -1,4 +1,5 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_num_barriers.c (phase 1b skeleton; libicuda/docs/port-status.md).
+// captured compiler output: namedbar.sm120a.cubin (a3c3a408, CUDA 13.0 nvcc -arch=sm_120a on the 3090)
 
 
 #include "cubin.h"

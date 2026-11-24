@@ -1,6 +1,5 @@
-
-
-
+// Written for module C (docs/audit/C-bringup.md M5, M8, L1, L2)
+// The controls are synthetic, built from the structures in vbios_structs.h and nv_structs.h, not NVIDIA's files.
 #include "flcn.h"
 #include "fw.h"
 #include "gsp.h"

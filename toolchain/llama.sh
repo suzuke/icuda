@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# Origin: macuda setup.sh @ 4dfe821, function llama() (lines 74-88).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 d="" jobs="" bdir=""

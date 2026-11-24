@@ -1,6 +1,5 @@
-
-
-
+// New file (no macuda origin). It replaces the extern lines macuda repeated in each file (cudart_api.c:26-48,
+// graph.c:28-33, cublas.c:16-29) with one declaration each
 #ifndef ICUDART_H
 #define ICUDART_H
 #include <pthread.h>

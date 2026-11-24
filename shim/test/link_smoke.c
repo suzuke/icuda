@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/test/link_smoke.c @ 4dfe821.
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>

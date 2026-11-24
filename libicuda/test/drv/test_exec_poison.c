@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-H5, and D-H3's exec half)
 #include "exec_harness.h"
 #include <time.h>
 

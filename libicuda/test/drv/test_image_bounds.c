@@ -1,6 +1,4 @@
-
-
-
+// Written for module C (docs/audit/C-bringup.md H3, L13)
 #include "cubin.h"
 #include "tinynv_internal.h"
 #include <signal.h>

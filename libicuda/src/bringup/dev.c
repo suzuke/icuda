@@ -1,6 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/dev.c.
 
 
+// This mirrors tinygrad's NVDev._early_ip_init and _early_mmu_init operation for operation
 #include "dev.h"
 #include "tinynv_internal.h"
 #include <stdlib.h>
@@ -171,6 +172,7 @@ static int early_init(tinynv_dev_t *d, icd_dev_t *pci) {
   d->wpr2_was_up = wpr2 != 0 && wpr2 != 0xffffffff;
 
 
+  // ported from EGPU/cuda-shim 7655bf9
   const char *sr = getenv("TINYNV_START_RESET"), *ul = getenv("TINYNV_UNLOAD");
   int unload_flow = ul && !strcmp(ul, "1");
 

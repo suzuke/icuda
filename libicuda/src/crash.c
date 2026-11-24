@@ -1,6 +1,4 @@
-
-
-
+// Replaces macuda's catch_the_ways_out / quiesce_and_continue (macuda 523fe40 cuda-shim/libtinynv/src/tinynv.c:200-321)
 #include "internal.h"
 #include <errno.h>
 #include <pthread.h>

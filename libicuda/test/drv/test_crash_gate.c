@@ -1,6 +1,4 @@
-
-
-
+// Written for iCuda (no macuda origin)
 #include "tinynv.h"
 #include "tinynv_internal.h"
 #include <dlfcn.h>

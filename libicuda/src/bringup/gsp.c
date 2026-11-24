@@ -1,6 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/gsp.c.
 
 
+// This mirrors tinygrad's NV_GSP.init_sw allocation by allocation
 #include "gpu.h"
 #include "tinynv_internal.h"
 #include "nv_regs.h"
@@ -39,6 +40,7 @@ static uint64_t id8_of(const char *s) {
 }
 
 
+// this path is written from the oracle and has not been exercised by the replay
 static int seq_rd(void *ctx, uint32_t off, uint32_t *v) {
   tinynv_gpu_t *g = ctx;
   *v = tinynv_rd32(&g->dev, off);

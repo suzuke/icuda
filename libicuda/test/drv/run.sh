@@ -113,6 +113,7 @@ if [ -n "$corp" ] && [ -d "$corp" ]; then
 else skip test_cubin_malformed "no optional corpus directory (set ICUDA_CUBIN_CORPUS)"
 fi
 
+# NVIDIA-built images, not redistributable (macuda's test/fixtures/README.md says where each comes from)
 nvf=${ICUDA_NV_FIXTURES:-}
 if [ -n "$nvf" ] && [ -f "$nvf/cublaslt-cu128-deviceconstants.sm120.cubin" ]; then run test_global pass -- "$nvf/cublaslt-cu128-deviceconstants.sm120.cubin"
 else skip test_global "no cuBLASLt device-constants image (set ICUDA_NV_FIXTURES)"; fi

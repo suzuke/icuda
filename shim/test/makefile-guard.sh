@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# New file (no macuda origin).
 set -u
 src=$(cd "$(dirname "$0")/../.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/mk-guard.XXXXXX") || exit 2

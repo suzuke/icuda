@@ -1,6 +1,4 @@
-
-
-
+// From macuda 523fe40 cuda-shim/libtinynv/src/pci_tinygpu.c, whose policies are kept as they were
 #include "internal.h"
 #include "../../common/tg_conn.h"
 #include <errno.h>

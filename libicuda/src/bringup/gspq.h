@@ -1,8 +1,8 @@
-
-
-
 #ifndef TINYNV_GSPQ_H
 #define TINYNV_GSPQ_H
+// Written for module C (docs/audit/C-bringup.md H1, L7)
+// The rules are NVIDIA's own (src/common/shared/msgq/ msgq.c msgqRxLink and msgqTxGetFreeSpace,
+// src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c GspMsgQueueReceiveStatus, open-gpu-kernel-modules 570.86.16)
 #include "nv_structs.h"
 #include <stddef.h>
 #include <stdint.h>

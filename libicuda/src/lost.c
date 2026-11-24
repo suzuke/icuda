@@ -1,4 +1,4 @@
-// Ported from macuda 523fe40 cuda-shim/libtinynv/src/lost.c. The classification is kept as it was (audit: "sound"):
+// Ported from macuda 523fe40 cuda-shim/libtinynv/src/lost.c. The classification is kept as it was (audit: "sound")
 
 
 #include "../include/icuda_lost.h"

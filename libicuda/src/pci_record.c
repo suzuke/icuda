@@ -1,6 +1,5 @@
-
-
-
+// Written for iCuda; macuda recorded in python, inside tinygrad (cuda-shim/libtinynv/tools/nv_trace.py), and this keeps
+// that recorder's line format and its rules
 #include "../include/icuda_record.h"
 #include "../include/icuda_replay.h"
 #include "internal.h"

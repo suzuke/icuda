@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 
+# The pinned tree is open-gpu-kernel-modules at 81fe4fb417c8ac3b9bdcc1d56827d116743892a5 (570.86.16), the one macuda
+# vendors under cuda-shim/libtinynv/third_party/.
 import os, re, subprocess, sys, tempfile
 
 if len(sys.argv) < 2:

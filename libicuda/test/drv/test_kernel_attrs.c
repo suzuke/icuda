@@ -1,4 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_kernel_attrs.c (phase 1b skeleton; libicuda/docs/port-status.md).
+// The expected values are NOT worked out here. They are what NVIDIA's own driver (580.126.18, RTX 3090) reported via
+// cuFuncGetAttribute for these same cubins on 2026-09-21 (B, cuda-shim-b 68b6070 vm/rmtrace/kernel-attrs-20260921/).
+// The cubins are fixtures built by CUDA 13.0 from attrs-props.cu / attrs-clusters.cu
 
 
 #include "tinynv.h"

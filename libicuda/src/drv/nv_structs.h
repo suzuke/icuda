@@ -3,6 +3,7 @@
 
 #ifndef TINYNV_NV_STRUCTS_H
 #define TINYNV_NV_STRUCTS_H
+// These are NVIDIA's, from open-gpu-kernel-modules at the pinned commit.
 #include <stdint.h>
 #include <stddef.h>
 
@@ -230,6 +231,7 @@ TINYNV_AT(tinynv_unloading_guest_driver_t, newLevel, 4);
 #define TINYNV_CLASS_VASPACE 0x90f1
 
 
+// Transcribed from class/cl00de.h in the pinned tree.
 #define TINYNV_CLASS_USER_SHARED_DATA 0x00de
 
 
@@ -486,6 +488,7 @@ TINYNV_AT(tinynv_memory_virtual_alloc_t, limit, 8);
 TINYNV_AT(tinynv_memory_virtual_alloc_t, hVASpace, 16);
 
 
+// The four PCF encodings this driver writes into a leaf page-table entry, from NVIDIA's dev_mmu.h
 #define TINYNV_PCF_RW_CACHED   0x0u
 #define TINYNV_PCF_RW_UNCACHED 0x1u
 

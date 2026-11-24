@@ -1,6 +1,4 @@
-
-
-
+// New file (no macuda origin).
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif

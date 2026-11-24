@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (fuzzing the descriptor encoders and the launch parameters they are handed, src/exec/qmd.c)
 #include "qmd.h"
 #include <stdint.h>
 #include <stdio.h>

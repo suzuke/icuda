@@ -1,6 +1,4 @@
-
-
-
+// Written for module D (D-M6, D-H9)
 #include "exec_harness.h"
 #include <time.h>
 #include <unistd.h>

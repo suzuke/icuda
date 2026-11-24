@@ -78,6 +78,8 @@ books:
 #define TRACE_SHA "f031b84cb4fa180cbec1315a9203cd5f46efacd5fc1ae22281d9defda7543caf"
 
 
+// port: macuda's tinynv_replay_fingerprint (pci_replay.c:571-588) was not ported with the replay backend (it needs
+// sha256.c, module C; include/icuda_replay.h), so the test carries it
 static int replay_fingerprint(const char *prefix, char out[65]) {
   tinynv_sha256_t c;
   tinynv_sha256_init(&c);
@@ -146,6 +148,7 @@ int main(int argc, char **argv) {
   if (icd_open_replay(argv[1], &pci) != ICD_OK) { fprintf(stderr, "replay: %s\n", icd_last_error()); return 1; }
 
 
+// The recording is of the oracle's boot (tinygrad's NV driver through the wire proxy)
   static const char *why_notifier = "channel-alloc params: the error notifier is described as FB memory with its real "
                                     "size, and the PBDMA acquire timeout is asked for; the recording carries the oracle's bug";
   int declared[3] = {450516, 454026, 0}, declared_here[3] = {0, 0, 0}, ndeclared = 2;

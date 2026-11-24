@@ -1,6 +1,4 @@
-
-
-
+// New file (no macuda origin).
 #ifndef SHIM_FIXTURE_H
 #define SHIM_FIXTURE_H
 #include <stdint.h>

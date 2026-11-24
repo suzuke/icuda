@@ -1,6 +1,4 @@
-
-
-
+// No NVIDIA ROM or firmware is in this tree, so every seed is built here from the structures the parsers read
 #include "flcn.h"
 #include "gsp.h"
 #include "gspq.h"

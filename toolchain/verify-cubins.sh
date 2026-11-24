@@ -1,6 +1,7 @@
 #!/bin/bash
 
 
+# New file (no macuda origin).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

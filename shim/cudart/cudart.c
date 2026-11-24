@@ -1,6 +1,4 @@
-
-
-
+// Origin: macuda cuda-shim/libtinycudart/cudart.c @ 4dfe821.
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdatomic.h>

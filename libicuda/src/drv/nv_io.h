@@ -1,8 +1,9 @@
-
-
-
 #ifndef TINYNV_NV_IO_H
 #define TINYNV_NV_IO_H
+// macuda's register accessors (nv_rd32, nv_wr32, nv_rd_block, nv_wr_block) as thin wrappers over
+// libicuda/include/icuda_pci.h
+// Written for the port (phase 1b skeleton); it replaces macuda 4dfe821 cuda-shim/libtinynv/include/tinynv_pci.h for the
+// driver, whose reshaping is audited in docs/audit/A-B-transport-teardown.md ("Interface recommendation").
 #include "../../include/icuda_pci.h"
 #include "../../include/icuda_lost.h"
 #include <stdio.h>

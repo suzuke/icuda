@@ -1,7 +1,6 @@
-
-
 #ifndef ICUDA_REPLAY_H
 #define ICUDA_REPLAY_H
+// The replay backend's own API (macuda 523fe40 cuda-shim/libtinynv/include/tinynv_pci.h:122-194, renamed).
 #include "icuda_pci.h"
 #include <stdio.h>
 

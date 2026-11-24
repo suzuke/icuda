@@ -1,6 +1,8 @@
 #!/bin/bash
 
 
+# Every finding listed in libicuda/test/drv/analyze-baseline-{C,D}.txt was reported by the same analyzer on macuda
+# 4dfe821's own files (same messages, lines offset by the port's header)
 set -u
 flags=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do flags+=("$1"); shift; done

@@ -3,6 +3,8 @@
 
 #ifndef ICUDA_TG_H
 #define ICUDA_TG_H
+// Wire format: macuda cuda-shim/libtinynv/src/pci_tinygpu.c:68-76 (client) and
+// tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c (the AF_UNIX server TinyGPU.app runs).
 #include <stddef.h>
 #include <stdint.h>
 
@@ -26,6 +28,8 @@ _Static_assert(sizeof(tg_resp_t) == 17, "response is 17 packed bytes");
 #define TG_SOCKBUF (64 << 20)
 
 
+// FRAMING, FROM server.c ONLY (macuda tinygrad-stable/extra/usbgpu/tbgpu/installer/Shared/server.c, the server
+// TinyGPU.app runs; its handle_client switch is server.c:203-253).
 #define TG_MAX_BARS 6
 
 #define TG_MAX_ERRMSG 4096
@@ -74,6 +78,7 @@ static inline uint64_t tg_resp_tail(uint8_t cmd, uint64_t req_arg1, const tg_res
 }
 
 
+// Derived from server.c only (handle_client, server.c:185-253; the dext lines where server.c passes a value through).
 #define TG_TAIL_UNKNOWN UINT64_MAX
 #define TG_MAX_SYSMEM 128
 enum { TG_RESP_OK = 0, TG_RESP_BAD = 1, TG_RESP_BROKEN = -1, TG_RESP_REFUSED = 2 };

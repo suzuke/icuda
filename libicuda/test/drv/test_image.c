@@ -1,6 +1,7 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_image.c (phase 1b skeleton; libicuda/docs/port-status.md).
 
 
+// Checks the loadable image against the one tinygrad's elf_loader builds for the same cubin.
 #include "cubin.h"
 #include "sha256.h"
 #include "tinynv_internal.h"
