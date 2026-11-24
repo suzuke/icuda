@@ -47,8 +47,8 @@ check() {
 }
 check firmware_missing fail 'bash toolchain/fetch-firmware.sh --dest' ICUDA_FW_DIR="$t/missing"
 check firmware_default_missing fail 'bash toolchain/fetch-firmware.sh --dest'
-check trace_unset pass 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE unset)' ICUDA_FW_DIR="$t/fw"
-check trace_missing pass 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE has no <prefix>.trace)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/missing"
+check trace_unset pass 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE unset; missing 5 CUDA 12.8 fixtures)' ICUDA_FW_DIR="$t/fw"
+check trace_missing pass 'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE has no <prefix>.trace; missing 5 CUDA 12.8 fixtures)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/missing"
 check trace_required fail 'gate: FAILED at trace' ICUDA_FW_DIR="$t/fw" GATE_REQUIRE_TRACE=1
 check trace_required_nonzero fail 'gate: FAILED at trace' ICUDA_FW_DIR="$t/fw" GATE_REQUIRE_TRACE=yes
 check trace_required_zero pass 'gate: PASS (reduced:' ICUDA_FW_DIR="$t/fw" GATE_REQUIRE_TRACE=0
@@ -59,6 +59,7 @@ n=$((n + 1))
 if [ "$(cat "$GATE_TEST_CALLS")" = "$(printf 'all\ntest\ntest-card-mock')" ]; then echo 'PASS  stops_after_failure'; else f=$((f + 1)); echo 'FAIL  stops_after_failure'; cat "$GATE_TEST_CALLS"; fi
 : > "$t/boot.trace"
 check missing_128 pass 'gate: 12.8 fixtures: 5 missing' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"
+check missing_128_name pass 'abi7-sm80.cubin' ICUDA_FW_DIR="$t/fw" NV_FIXTURES="$t/absent"
 check reduced_128 pass 'gate: PASS (reduced: missing 5 CUDA 12.8 fixtures)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"
 check optional_inputs pass 'gate: cubin corpus: not run (ICUDA_CUBIN_CORPUS)' ICUDA_FW_DIR="$t/fw"
 
@@ -95,7 +96,7 @@ out=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u ICUDA_TRACE -u GATE_REQUIRE_TRA
   ICUDA_FW_DIR="$t/fw" GATE_TEST_SCRIPT="$t/repo/toolchain/gate.sh" GATE_TEST_CHILD="$t/child-make" \
   GATE_TEST_CHILD_MK="$t/child.mk" nice -n 19 make -j2 --no-print-directory -f "$t/parent.mk" gate ICUDA_TRACE="$t/missing" 2>&1); rc=$?
 n=$((n + 1))
-if [ "$rc" -eq 0 ] && [[ $out == *'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE has no <prefix>.trace)'* ]]; then
+if [ "$rc" -eq 0 ] && [[ $out == *'gate: PASS (reduced: boot-trace replay not run — ICUDA_TRACE has no <prefix>.trace; missing 5 CUDA 12.8 fixtures)'* ]]; then
   echo 'PASS  make_variable_missing_trace'
 else
   f=$((f + 1)); echo "FAIL  make_variable_missing_trace (rc $rc)"; printf '%s\n' "$out" | tail -7
