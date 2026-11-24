@@ -102,6 +102,7 @@ static int select_stock_signature(tinynv_gpu_t *g) {
   if (nv_dead(d->pci)) return tinynv_fail("tensor_unlock: transport lost reading the booter fuse");
   uint32_t ver = 0;
   for (uint32_t bits = raw; bits; bits >>= 1) ver++;
+  // bit-length of raw; only 0..1 valid for the 2-slot signature table
   if (ver >= STOCK_SIG_COUNT)
     return tinynv_fail("tensor_unlock: booter fuse version %u is outside the signature table", ver);
   uint32_t idx = STOCK_SIG_COUNT - 1u - ver;
@@ -281,6 +282,8 @@ int tinynv_tensor_unlock(tinynv_gpu_t *g) {
     fprintf(stderr, "libtinynv: tensor_unlock: PLM already open, skipping exploit fire\n");
     goto write_selectors;
   }
+  if (want_lock)
+    fprintf(stderr, "libtinynv: tensor_unlock: PLM gate closed; must open it to clear selector overrides\n");
 
   {
     if (boot_image_ready(&g->flcn.booter)) return -1;
@@ -364,4 +367,5 @@ void tinynv_tensor_cleanup(tinynv_gpu_t *g) {
   if (g->tensor.meta.size) tinynv_free_boot_mem(&g->mm, &g->tensor.meta);
   g->tensor.pending = 0;
   g->tensor.retry = 0;
+  // verify_after_reset and expected_ss0/ss1 kept for the retry path; gpu_open's memset zeros them on a fresh open
 }
