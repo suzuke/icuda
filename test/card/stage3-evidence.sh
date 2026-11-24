@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pure evidence rules for the mock-rehearsed stage-3 card run. No device or socket access.
+
 set -u
 case ${1:-} in
   kill-mark)

@@ -1,17 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_kernel_attrs.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// cuFuncGetAttribute values that come from the image, through tinynv_kernel_info on the null device.
-//
-// The expected values are NOT worked out here. They are what NVIDIA's own driver (580.126.18, RTX 3090) reported via
-// cuFuncGetAttribute for these same cubins on 2026-09-21 (B, cuda-shim-b 68b6070 vm/rmtrace/kernel-attrs-20260921/). The
-// cubins are fixtures built by CUDA 13.0 from attrs-props.cu / attrs-clusters.cu, one property per kernel:
-//   attrs-p80.cubin     nvcc -cubin -arch=sm_80 attrs-props.cu
-//   attrs-p75v86.cubin  nvcc -cubin -gencode arch=compute_75,code=sm_86 attrs-props.cu   (PTX 75, binary 86)
-//   attrs-c120.cubin    nvcc -cubin -arch=sm_120 attrs-clusters.cu
-// The sm_120 cluster values cannot be loaded on that card, so for those the expectation is the SOURCE's own
-// __cluster_dims__ - decoded, not driver-checked, and include/tinynv.h says so.
-//
-// And the refusal: the same sm_80 cubin with its PTX note renamed carries no PTX version, so bit 5 of attr_reported
-// must be CLEAR (the caller then refuses attribute 5 by name) rather than a 0 or a guess being reported.
+
+
 #include "tinynv.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,7 +34,7 @@ int main(int argc, char **argv) {
   char path[512];
   CHECK(tinynv_init() == TINYNV_OK && tinynv_device_get(&dev, 0) == TINYNV_OK, "init");
 
-  // attrs-p80.cubin: the driver's answers for attributes 0, 2, 3, 5, 7
+
   static const struct { const char *k; int a0, a2, a3, a5, a7; } p80[] = {
     {"k_plain", 1024, 2048, 0, 80, 0},   {"k_local", 1024, 2048, 0, 80, 0},
     {"k_const", 1024, 2048, 0, 80, 0},   {"k_bounds", 128, 2048, 0, 80, 0},
@@ -70,9 +59,7 @@ int main(int argc, char **argv) {
           "%s: sm_80 carries no cluster settings, yet some were reported", p80[i].k);
   }
 
-  // the refusal: rename the note (same length), so the image no longer carries a PTX version. The name is in the
-  // fixture twice, measured: once in .shstrtab (the section's own name, which the parser reads) and once in .strtab
-  // (its section symbol). Both are renamed; a count other than 2 means the fixture changed under this test.
+
   if (b) {
     int renamed = 0;
     for (long i = 0; i + 15 <= len; i++)
@@ -86,8 +73,7 @@ int main(int argc, char **argv) {
     free(b);
   }
 
-  // attrs-p75v86.cubin: the same source as PTX 75 against a binary of 86. The driver gave the p80 answers for 0, 2, 3
-  // and 7 and 75 for attribute 5 (its attribute 6 is 86), kernel for kernel.
+
   snprintf(path, sizeof path, "%s/attrs-p75v86.cubin", dir);
   b = slurp(path, &len);
   CHECK(b != NULL, "cannot read %s", path);
@@ -103,7 +89,7 @@ int main(int argc, char **argv) {
   }
   free(b);
 
-  // attrs-c120.cubin: compile-time clusters, against the source's own __cluster_dims__
+
   static const struct { const char *k; int must, w, h, d; } c120[] = {
     {"c_plain", 0, 0, 0, 0}, {"c_dims2", 1, 2, 1, 1}, {"c_dims22", 1, 2, 2, 1}, {"c_maxrank", 0, 0, 0, 0},
   };

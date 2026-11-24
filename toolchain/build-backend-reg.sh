@@ -1,11 +1,6 @@
 #!/bin/bash
-# toolchain/build-backend-reg.sh - compile ggml's backend registry (ggml-backend-reg.cpp) with GGML_USE_CUDA on, from the
-# llama.cpp CMake tree's own compile_commands.json, to <out>/ggml-backend-reg.cuda.o. link-llama.sh places it ahead of
-# libggml.a so the archive's registry-less copy is never pulled.
-# Origin: macuda cuda-shim/build/build-backend-reg.sh @ 4dfe821. Audit E/F row "build/build-backend-reg.sh": keep.
-# Changes: the command is run by Python as an argv list (subprocess, no shell) instead of `eval` of a re-joined string;
-# python3 -I; the cuda-metal mode is not ported (deferred with link-null-metal.sh, docs/build.md); relocatable paths.
-# Usage: build-backend-reg.sh --llama-build <llama.cpp CMake build dir, e.g. llama.cpp/build-null> [--dry-run]
+
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 lb=""

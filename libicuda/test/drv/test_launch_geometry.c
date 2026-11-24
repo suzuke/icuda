@@ -1,10 +1,6 @@
-// Written for module D (D-M2): launch geometry is validated as CUDA validates it, on the null device (the checks run
-// before the device is asked anything). threads = bx * by * bz was an unsigned product, so (1024, 1024, 4096) and
-// (32768, 32768, 4) wrapped to 0 and passed the per-block bound; a zero block or grid dimension was not refused at all.
-//
-// PRE-REGISTERED (before the fix): the two wrapping blocks and the four zero dimensions are accepted (6 checks fail);
-// the controls pass on both builds.
-//   usage: test_launch_geometry <vecadd cubin>
+
+
+
 #include "tinynv.h"
 #include <stdio.h>
 #include <stdlib.h>

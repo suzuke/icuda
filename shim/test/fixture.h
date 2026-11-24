@@ -1,8 +1,6 @@
-// shim/test/fixture.h - a fatbin as clang embeds one, for the tests that register kernels on the recording driver
-// (mock_tinynv.c loads any image and treats every name without "missing" as a kernel). New file (no macuda origin).
-// Layout: clang's wrapper -> a 16-byte fatbin header -> one 64-byte entry header (kind 2 = cubin, sm 120) -> one ELF
-// header and one (null) section header (128 bytes): a section table, so a reader that sizes an ELF by its tables finds
-// one (macuda's does; with no table it refused the image, and every kernel case failed for that reason alone).
+
+
+
 #ifndef SHIM_FIXTURE_H
 #define SHIM_FIXTURE_H
 #include <stdint.h>

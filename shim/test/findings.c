@@ -1,9 +1,6 @@
-// shim/test/findings.c - one API case (at least) per audit E/F finding the shim fixes, on the recording driver
-// (mock_tinynv.c). Only the public CUDA / cuBLAS API and the mock's record are used, so the same file builds against
-// macuda's shim (`make test-shim-red`, -DSHIM_OLD) and against this one (`make test-shim`).
-// New file (no macuda origin). Each case is marked RED (fails on macuda @ 4dfe821: the finding is real and this case
-// sees it) or GREEN (passes there too: a guard that the rewrite did not break what worked).
-// Usage: findings [--old] [case ...]
+
+
+
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -17,7 +14,7 @@
 #include "harness.h"
 #include "fixture.h"
 
-// the ABI clang's host stubs call (not declared by the CUDA 13 headers; shim/include/icudart_compat.h for C++)
+
 void **__cudaRegisterFatBinary(void *fat);
 void __cudaRegisterFatBinaryEnd(void **h);
 void __cudaUnregisterFatBinary(void **h);
@@ -27,10 +24,7 @@ cudaError_t cudaConfigureCall(dim3 grid, dim3 block, size_t sh, cudaStream_t s);
 cudaError_t cudaSetupArgument(const void *arg, size_t size, size_t offset);
 cudaError_t cudaLaunch(const void *func);
 
-// ---------------------------------------------------------------------------------------------------------------------
-// fixtures
 
-// host stubs: their addresses are the kernels' identities
 static char k_ok, k_refuse, k_driverfail, k_missing, k_two;
 static void **g_mod;
 static void register_kernels(void) {
@@ -44,7 +38,7 @@ static void register_kernels(void) {
   __cudaRegisterFatBinaryEnd(g_mod);
 }
 static dim3 D3(unsigned x, unsigned y, unsigned z) { dim3 d; d.x = x; d.y = y; d.z = z; return d; }
-// a classic-ABI launch of fn with one 8-byte argument
+
 static cudaError_t classic(const void *fn, unsigned gx, cudaStream_t s, uint64_t arg) {
   cudaError_t e = cudaConfigureCall(D3(gx, 1, 1), D3(32, 1, 1), 0, s);
   if (e) return e;
@@ -58,13 +52,11 @@ static int last_launch(mock_rec_t *out) {
 static void *dmalloc(size_t n) { void *p = NULL; return cudaMalloc(&p, n) == cudaSuccess ? p : NULL; }
 static const float one = 1.f, zero = 0.f;
 
-// ---------------------------------------------------------------------------------------------------------------------
-// H1: the last error, per thread, with CUDA's sticky errors
 
 static int h1_success_keeps_error(void) {
-  char buf[16];   // a refusal macuda's shim also makes, so the case is red only for H1
+  char buf[16];
   CHECK(cudaHostRegister(buf, sizeof buf, 0) == cudaErrorNotSupported, "cudaHostRegister is refused");
-  char *d = dmalloc(64);   // the audit's probe: a refusal, then a successful cudaMemsetAsync
+  char *d = dmalloc(64);
   CHECK(d && cudaMemsetAsync(d, 0, 64, 0) == cudaSuccess, "a later call succeeds");
   cudaError_t e = cudaGetLastError();
   CHECK(e == cudaErrorNotSupported, "cudaGetLastError still reports the refusal after a success (got %d)", e);
@@ -91,15 +83,14 @@ static int h1_refused_launch_surfaces(void) {
   CHECK(cudaGetLastError() == e && e != cudaSuccess, "and cudaGetLastError still reports the refused launch");
   return 0;
 }
-// The driver's lost latch (tinynv_device_lost, the shim's request to libicuda): any failure while the device is lost
-// is the sticky launch failure, whichever call it came from - not only a launch's. macuda's shim had no such query: a
-// cudaMalloc refused after the session died was "out of memory", and the next call tried again.
+
+
 static int drv_lost_sticky(void) {
   void *p = dmalloc(64), *q = NULL;
   CHECK(p != NULL, "a cudaMalloc on a healthy device");
   CHECK(cudaMalloc(&q, (size_t)13 << 30) == cudaErrorMemoryAllocation, "too much memory, while not lost, is out of memory");
   CHECK(cudaGetLastError() == cudaErrorMemoryAllocation && cudaGetLastError() == cudaSuccess, "and not sticky");
-  mock_set_lost(1);   // TINYNV_LOST_TRANSPORT (not in macuda's tinynv.h, which test-shim-red builds against)
+  mock_set_lost(1);
   CHECK(cudaMalloc(&q, (size_t)13 << 30) == cudaErrorLaunchFailure, "the same refusal on a lost device is the launch failure");
   CHECK(cudaGetLastError() == cudaErrorLaunchFailure && cudaGetLastError() == cudaErrorLaunchFailure, "sticky");
   CHECK(cudaMalloc(&q, 64) == cudaErrorLaunchFailure && cudaFree(p) == cudaErrorLaunchFailure, "every later call returns it");
@@ -115,8 +106,6 @@ static int h1_sticky(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// H2: stream handles (cuBLAS and the runtime)
 
 static int gemm16(cublasHandle_t h) {
   float *A = dmalloc(16 * 16 * 4), *B = dmalloc(16 * 16 * 4), *C = dmalloc(16 * 16 * 4);
@@ -164,8 +153,6 @@ static int h2_unknown_stream(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// H3: copy direction by ownership
 
 static int h3_default_h2d(void) {
   char *d = dmalloc(64), src[64], back[64];
@@ -182,7 +169,7 @@ static int h3_default_d2h(void) {
   return 0;
 }
 static int h3_default_d2d(void) {
-  setenv("TINYCUDART_D2D_KERNEL", "0", 1);   // the copy engine, which the recording driver executes (the copy kernel it only records)
+  setenv("TINYCUDART_D2D_KERNEL", "0", 1);
   char *a = dmalloc(64), *b = dmalloc(64), src[64], back[64];
   for (int i = 0; i < 64; i++) src[i] = (char)(5 * i);
   CHECK(cudaMemcpy(a, src, 64, cudaMemcpyHostToDevice) == cudaSuccess, "setup");
@@ -220,8 +207,6 @@ static int h3_memset_host(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// H4: launch state per thread, init once
 
 #define H4_THREADS 8
 #define H4_ITERS 300
@@ -264,8 +249,6 @@ static int h4_init_once(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// H5: GEMM arguments against cuBLAS's contract
 
 static cublasHandle_t blas(void) { cublasHandle_t h = NULL; return cublasCreate(&h) == CUBLAS_STATUS_SUCCESS ? h : NULL; }
 #define NO_LAUNCH(expr, want, what) do { int b_ = mock_count(MOCK_LAUNCH, 0); cublasStatus_t s_ = (expr); \
@@ -333,8 +316,6 @@ static int h5_batched_arrays(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M1: the fatbin reader
 
 static int m1_null_fatbin(void) {
   void **h = __cudaRegisterFatBinary(NULL);
@@ -343,8 +324,8 @@ static int m1_null_fatbin(void) {
   CHECK(1, "NULL is no image, not a crash");
   return 0;
 }
-// A cubin whose section-name table index and string-table offset lie: shstrndx past the section count, and a string
-// table 1 GB away. macuda's reader followed both. The ELF is the whole buffer, so ASan sees any read past it.
+
+
 static int m1_wild_section_table(void) {
   size_t eh = 64, elf_len = 64 + 2 * 64, len = 16 + eh + elf_len;
   unsigned char *f = calloc(1, len), *e = f + 16, *elf = e + eh;
@@ -353,18 +334,18 @@ static int m1_wild_section_table(void) {
   u16 = 2; memcpy(e, &u16, 2); u32 = (uint32_t)eh; memcpy(e + 4, &u32, 4); u64 = elf_len; memcpy(e + 8, &u64, 8); u32 = 120; memcpy(e + 28, &u32, 4);
   memcpy(elf, "\x7f" "ELF", 4); elf[4] = 2; elf[5] = 1; elf[6] = 1; elf[7] = 0x33;
   u32 = 120; memcpy(elf + 0x30, &u32, 4); u16 = 64; memcpy(elf + 0x34, &u16, 2);
-  u64 = 64; memcpy(elf + 0x28, &u64, 8);                                     // section headers right after the ELF header
+  u64 = 64; memcpy(elf + 0x28, &u64, 8);
   u16 = 64; memcpy(elf + 0x3a, &u16, 2); u16 = 2; memcpy(elf + 0x3c, &u16, 2);
-  u16 = 40; memcpy(elf + 0x3e, &u16, 2);                                     // shstrndx 40 of 2 sections
-  u32 = 1; memcpy(elf + 64 + 4, &u32, 4);                                    // section 0: PROGBITS, name at offset 0
-  u64 = (uint64_t)1 << 30; memcpy(elf + 128 + 24, &u64, 8);                  // section 1's offset: 1 GB away
+  u16 = 40; memcpy(elf + 0x3e, &u16, 2);
+  u32 = 1; memcpy(elf + 64 + 4, &u32, 4);
+  u64 = (uint64_t)1 << 30; memcpy(elf + 128 + 24, &u64, 8);
   struct { int magic, version; const void *data; void *filename; } w = { 0x466243b1, 1, f, NULL };
   static char k;
   void **h = __cudaRegisterFatBinary(&w);
   __cudaRegisterFunction(h, &k, (char *)"k_lies", "k_lies", -1, 0, 0, 0, 0, 0);
   __cudaRegisterFatBinaryEnd(h);
   CHECK(h != NULL, "registration returned (nothing read past the image)");
-  u16 = 1; memcpy(elf + 0x3e, &u16, 2);                                      // a valid index, but the string table still 1 GB away
+  u16 = 1; memcpy(elf + 0x3e, &u16, 2);
   void **h2 = __cudaRegisterFatBinary(&w);
   __cudaRegisterFatBinaryEnd(h2);
   CHECK(h2 != NULL, "and again with only the string table lying");
@@ -372,8 +353,6 @@ static int m1_wild_section_table(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M2: cudaSetupArgument
 
 static int m2_wrap(void) {
   register_kernels();
@@ -396,8 +375,6 @@ static int m2_large(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M3: error codes
 
 static int m3_oom(void) {
   void *p;
@@ -419,8 +396,6 @@ static int m3_unresolved_kernel(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M4: launch attributes
 
 static cudaError_t launch_ex(cudaLaunchAttribute *attrs, unsigned n, size_t dyn) {
   uint64_t a0 = 1; uint32_t a1 = 2;
@@ -469,8 +444,6 @@ static int m4_funcattr(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M5: capture
 
 static cudaStream_t stream_nb(void) { cudaStream_t s = NULL; cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking); return s; }
 static int m5_two_captures(void) {
@@ -509,7 +482,7 @@ static int m5_relaxed_allows(void) {
   return 0;
 }
 static int m5_peer_recorded(void) {
-  setenv("TINYCUDART_D2D_KERNEL", "0", 1);   // the copy engine: a copy that ran is a MOCK_D2D record, one recorded is not
+  setenv("TINYCUDART_D2D_KERNEL", "0", 1);
   cudaStream_t s = stream_nb();
   char *a = dmalloc(64), *b = dmalloc(64);
   CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) == cudaSuccess, "capture");
@@ -557,7 +530,7 @@ static int m5_end_recording(void) {
 }
 static int m5_legacy_implicit(void) {
   cudaStream_t s = NULL;
-  cudaStreamCreateWithFlags(&s, cudaStreamDefault);   // a blocking stream: ordered with the legacy stream
+  cudaStreamCreateWithFlags(&s, cudaStreamDefault);
   char *d = dmalloc(64);
   CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) == cudaSuccess, "capture on a blocking stream");
   CHECK(cudaMemsetAsync(d, 0, 64, 0) == cudaErrorStreamCaptureImplicit, "work on the legacy stream would join it: refused");
@@ -569,8 +542,6 @@ static int m5_legacy_capture_refused(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M6, M7: GEMM precision and the scalar kernel's index
 
 static const char *gemm_kernel_for(cublasHandle_t h, int math, cublasComputeType_t ct) {
   static char name[128];
@@ -601,12 +572,11 @@ static int m6_setmathmode(void) {
   CHECK(cublasSetMathMode(h, CUBLAS_TF32_TENSOR_OP_MATH) == CUBLAS_STATUS_SUCCESS, "TF32 is accepted");
   return 0;
 }
-// M7: the embedded cubins are rebuilt from the fixed gemm.cu (toolchain/cubins.manifest), whose scalar kernel indexes
-// in 64 bits, so the host guard that refused such a GEMM is gone: it reaches the scalar kernel. What the kernel does
-// with the index is device code, checked by the manifest's source hash, not here.
+
+
 static int m7_scalar_large(void) {
   cublasHandle_t h = blas();
-  int lda = 1 << 30;   // A transposed, k=1 by m=3: (3-1)*lda + 1 elements, past INT_MAX
+  int lda = 1 << 30;
   float *A = dmalloc(((size_t)2 * lda + 64) * 4), *B = dmalloc(4096), *C = dmalloc(4096);
   CHECK(A != NULL, "an 8 GB operand");
   int before = mock_count(MOCK_LAUNCH, 0);
@@ -617,8 +587,6 @@ static int m7_scalar_large(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// M8 .. M12
 
 static int m8_hostpool(void) {
   void *p = NULL, *q = NULL, *r = NULL;
@@ -655,7 +623,7 @@ static int m9_init_fail(void) {
 }
 static int m10_cublas_threads(void) {
   setenv("MOCK_MODE", "slow", 1);
-  void *p; cudaMalloc(&p, 16);   // init first, so only cuBLAS's own lazy state races
+  void *p; cudaMalloc(&p, 16);
   int loads = mock_module_loads();
   pthread_t t[4];
   for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, (void *(*)(void *))h2_gemm_thread, (void *)(intptr_t)(i & 1));
@@ -694,8 +662,6 @@ static int m12_attrs(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Low findings with an API-visible fix
 
 static int l2_set_device(void) {
   CHECK(cudaSetDevice(1) == cudaErrorInvalidDevice && cudaSetDevice(0) == cudaSuccess, "only device 0 exists");
@@ -770,10 +736,7 @@ static int l15_func_attrs(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// cuBLAS type table and cuBLASLt attributes (verifier findings on 91947b5)
 
-// stderr of fn, into out (NUL-terminated)
 static void capture_stderr(void (*fn)(void), char *out, size_t cap) {
   char path[] = "/tmp/icuda-cap.XXXXXX";
   int fd = mkstemp(path);
@@ -806,7 +769,7 @@ static int gemm_types_table(void) {
     { CUDA_R_32F, CUDA_R_16F, CUBLAS_COMPUTE_32F, "f32 into f16 C" }, { CUDA_R_32F, CUDA_R_16BF, CUBLAS_COMPUTE_32F, "f32 into bf16 C" },
     { CUDA_R_16BF, CUDA_R_16F, CUBLAS_COMPUTE_32F, "bf16 into f16 C" }, { CUDA_R_16F, CUDA_R_16BF, CUBLAS_COMPUTE_32F, "f16 into bf16 C" },
     { CUDA_R_32F, CUDA_R_16F, CUBLAS_COMPUTE_32F_FAST_TF32, "f32 FAST_TF32 into f16 C" },
-  }, served[] = {   // what ggml-cuda passes (shim/docs/gemm-types.md)
+  }, served[] = {
     { CUDA_R_32F, CUDA_R_32F, CUBLAS_COMPUTE_32F, "f32" }, { CUDA_R_16F, CUDA_R_16F, CUBLAS_COMPUTE_16F, "f16 COMPUTE_16F" },
     { CUDA_R_16F, CUDA_R_32F, CUBLAS_COMPUTE_32F, "f16 into f32" }, { CUDA_R_16BF, CUDA_R_16BF, CUBLAS_COMPUTE_32F, "bf16" },
     { CUDA_R_16BF, CUDA_R_32F, CUBLAS_COMPUTE_32F, "bf16 into f32" }, { CUDA_R_16F, CUDA_R_16F, CUBLAS_COMPUTE_32F, "f16 COMPUTE_32F into f16" },
@@ -837,12 +800,12 @@ static int lt_attributes(void) {
   CHECK(cublasLtMatmulDescCreate(&op, CUBLAS_COMPUTE_32F, CUDA_R_32F) == CUBLAS_STATUS_SUCCESS &&
         cublasLtMatrixLayoutCreate(&l, CUDA_R_32F, 8, 8, 8) == CUBLAS_STATUS_SUCCESS, "descriptors");
   cublasOperation_t tr = CUBLAS_OP_T; int32_t cnt = 2; int64_t stride = 64; const float *sp = &one;
-  // what ggml-cuda's fp8.cu sets
+
   CHECK(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_TRANSA, &tr, sizeof tr) == CUBLAS_STATUS_SUCCESS, "TRANSA");
   CHECK(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, &sp, sizeof sp) == CUBLAS_STATUS_SUCCESS, "B_SCALE_POINTER");
   CHECK(cublasLtMatrixLayoutSetAttribute(l, CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &cnt, sizeof cnt) == CUBLAS_STATUS_SUCCESS &&
         cublasLtMatrixLayoutSetAttribute(l, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &stride, sizeof stride) == CUBLAS_STATUS_SUCCESS, "batch count and stride");
-  // unknown attributes and wrong sizes
+
   CHECK(cublasLtMatmulDescSetAttribute(op, (cublasLtMatmulDescAttributes_t)9, &tr, sizeof tr) == CUBLAS_STATUS_INVALID_VALUE, "desc attribute 9 (undefined)");
   CHECK(cublasLtMatmulDescSetAttribute(op, (cublasLtMatmulDescAttributes_t)999, &tr, sizeof tr) == CUBLAS_STATUS_INVALID_VALUE, "desc attribute 999");
   CHECK(cublasLtMatrixLayoutSetAttribute(l, (cublasLtMatrixLayoutAttribute_t)99, &cnt, sizeof cnt) == CUBLAS_STATUS_INVALID_VALUE, "layout attribute 99");
@@ -852,9 +815,6 @@ static int lt_attributes(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Unsupported entry points fail loudly: a non-success status, and one log line per entry point however often called.
-// shim/tools/coverage.sh checks every symbol marked stub in shim/docs/api-status is named in this case.
 
 static int stubs_fail_loud(void) {
   register_kernels();
@@ -898,7 +858,6 @@ static int stubs_fail_loud(void) {
   return 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
 
 static const shim_case_t cases[] = {
   { "h1_success_keeps_error", "H1", RED, h1_success_keeps_error },

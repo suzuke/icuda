@@ -1,10 +1,6 @@
 #!/bin/sh
-# Origin: macuda cuda-shim/test/batched_capture_check.sh @ 4dfe821. Audit E/F: ported test (unchanged).
-# Rows for pointer-array batched cuBLAS calls under a stream capture (2026-11-19), read from test/batched_capture.c's
-# output, graph.c's capture summary and the launch trace. Card-free: null device. ACCEPT-OR-REFUSE, as splitk_check.sh.
-# The defect these refuse: cublasGemmBatchedEx / cublasSgemmBatched / cublasStrsmBatched read the DEVICE pointer arrays
-# on the host at capture time (a direct libtinynv dtoh + sync, neither refused nor recorded) and recorded one node per
-# element with those pointers frozen in - while the kernel that fills the arrays had only been recorded, not run.
+
+
 set -u
 BIN="${1:?usage: batched_capture_check.sh <path to batched_capture binary>}"
 OUT=$(env -u TINYNV_SOCKET -u TINYNV_PCI TINYCUDART_TRACE=1 "$BIN" 2>&1); rc=$?

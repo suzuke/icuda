@@ -1,5 +1,5 @@
-// Written for module C (docs/audit/C-bringup.md H1, L7): the GSP message queues, validated. gspq.h has the rules and
-// where each comes from.
+
+
 #include "gspq.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -16,8 +16,7 @@ static void say(char *why, size_t n, const char *fmt, ...) {
   va_end(ap);
 }
 
-// every access is checked against the span here, before the transport sees it: the offsets below are derived from
-// validated fields, so a refusal here is this file's own bug, and it is reported as corruption rather than made
+
 static int io_rd(const tinynv_gspq_io_t *io, uint64_t off, void *dst, size_t n, char *why, size_t wn) {
   if (off > io->span || n > io->span - off) {
     say(why, wn, "a queue read at %#llx+%#zx is outside the %#llx byte allocation", (unsigned long long)off, n,
@@ -82,8 +81,7 @@ int tinynv_gspq_attach(const tinynv_gspq_io_t *io, tinynv_rpcq_t *q, uint64_t ba
   return TINYNV_GSPQ_OK;
 }
 
-// One look at the record at the read pointer: copy it out of the ring element by element (a record may wrap), then
-// check the copy. TINYNV_GSPQ_OK, _EMPTY, _IO, or _CORRUPT with the reason, which the caller may retry.
+
 static int recv_once(const tinynv_gspq_io_t *io, const tinynv_rpcq_t *q, tinynv_gspq_rec_t *r, char *why, size_t n) {
   const uint32_t count = q->tx.msgCount, rp = q->ptr;
   uint32_t wp;
@@ -114,8 +112,8 @@ static int recv_once(const tinynv_gspq_io_t *io, const tinynv_rpcq_t *q, tinynv_
     say(why, n, "record at slot %u is %llu bytes in %u elements", rp, (unsigned long long)len, e.elemCount);
     return TINYNV_GSPQ_CORRUPT;
   }
-  // the sender's own rule: the checksum covers the record at its natural length, padded to eight bytes, with the
-  // checksum field in it, so a record that arrived whole folds to zero. len <= elemCount * 4096, a multiple of eight.
+
+
   uint32_t sum = tinynv_gspq_checksum(r->buf, (size_t)((len + 7) & ~7ull));
   if (sum) { say(why, n, "record at slot %u fails its checksum (%#x)", rp, sum); return TINYNV_GSPQ_CORRUPT; }
   if (e.seqNum != q->seq) {
@@ -137,7 +135,7 @@ int tinynv_gspq_recv(const tinynv_gspq_io_t *io, tinynv_rpcq_t *q, tinynv_gspq_r
     return TINYNV_GSPQ_CORRUPT;
   }
   int rc = TINYNV_GSPQ_CORRUPT;
-  // NVIDIA reads a record that fails again, up to three times in all: the sender may still be writing it
+
   for (int attempt = 0; attempt < TINYNV_GSPQ_RETRIES && rc == TINYNV_GSPQ_CORRUPT; attempt++)
     rc = recv_once(io, q, r, why, n);
   if (rc != TINYNV_GSPQ_OK) return rc;
@@ -165,7 +163,7 @@ uint32_t tinynv_gspq_build(const tinynv_rpcq_t *q, uint32_t func, const void *pa
   e.elemCount = elems;
   e.seqNum = q->seq;
   memcpy(rec, &e, sizeof e);
-  // with the checksum field zero, over the natural length padded to eight (the tail is zero: memset above)
+
   e.checkSum = tinynv_gspq_checksum(rec, (total + 7) & ~(size_t)7);
   memcpy(rec, &e, sizeof e);
   return elems;
@@ -183,13 +181,13 @@ int tinynv_gspq_send(const tinynv_gspq_io_t *io, tinynv_rpcq_t *q, const uint8_t
     say(why, n, "a %u element record does not fit a ring of %u slots", elems, count);
     return TINYNV_GSPQ_CORRUPT;
   }
-  uint32_t rp = 0;   // before the peer exists, nothing has been read: the ring starts at slot 0
+  uint32_t rp = 0;
   if (q->rx_off) {
     int rc = io_rd(io, q->rx_off, &rp, sizeof rp, why, n);
     if (rc != TINYNV_GSPQ_OK) return rc;
     if (rp >= count) { say(why, n, "the peer's read pointer %u is outside its %u slots", rp, count); return TINYNV_GSPQ_CORRUPT; }
   }
-  // msgqTxGetFreeSpace: one slot always stays empty, so a full ring and an empty one differ
+
   uint32_t free = rp + (count - 1 - wp);
   if (free >= count) free -= count;
   if (elems > free) return TINYNV_GSPQ_FULL;
@@ -199,7 +197,7 @@ int tinynv_gspq_send(const tinynv_gspq_io_t *io, tinynv_rpcq_t *q, const uint8_t
   int rc = io_wr(io, q->entries + off, rec, (size_t)first, why, n);
   if (rc == TINYNV_GSPQ_OK && first < total) rc = io_wr(io, q->entries, rec + first, (size_t)(total - first), why, n);
   if (rc != TINYNV_GSPQ_OK) return rc;
-  __sync_synchronize();   // the record before the pointer that publishes it
+  __sync_synchronize();
   uint32_t next = wp + elems < count ? wp + elems : wp + elems - count;
   rc = io_wr(io, q->base + offsetof(tinynv_msgq_tx_header_t, writePtr), &next, sizeof next, why, n);
   if (rc != TINYNV_GSPQ_OK) return rc;

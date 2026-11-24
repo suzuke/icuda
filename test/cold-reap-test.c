@@ -1,4 +1,4 @@
-// Drive the real helper watchdog with a synthetic child: no signals or sockets leave this test.
+
 #include "../common/tg_conn.h"
 #include <signal.h>
 #include <sys/socket.h>

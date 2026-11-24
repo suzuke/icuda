@@ -1,4 +1,4 @@
-// F10 (docs/audit/C-bringup.md, fuzz plan): sha256.c against CommonCrypto, on arbitrary bytes (differential).
+
 #include "sha256.h"
 #include <CommonCrypto/CommonDigest.h>
 #include "fuzz.h"

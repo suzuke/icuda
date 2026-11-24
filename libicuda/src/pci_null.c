@@ -1,8 +1,6 @@
-// The null device: no card, no socket. A fake config space (GA106's ids, memory decode on, bus mastering off) and two
-// BARs of anonymous host memory, so the whole transport contract - gate, bounds, latch, fork, tokens, barriers, the
-// mapped-pointer path the future DriverKit backend will take - runs on any machine. ICD_NULL_RPC presents the same
-// memory through ops instead of pointers, so both window paths run offline. New in iCuda (macuda's null device sat
-// above the PCI layer, in tinynv.c).
+
+
+
 #include "internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +15,7 @@ typedef struct {
   uint8_t *bar[2];
   uint64_t next_iova;
   unsigned long resets, fences;
-  icd_lock_t lock;   // the ops (not the mapped pointers: those are memory, as a card's BAR is) one at a time
+  icd_lock_t lock;
 } nul_t;
 
 static void cfg_defaults(nul_t *n) {
@@ -30,7 +28,7 @@ static void cfg_defaults(nul_t *n) {
 static int u_cfg_rd(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t *v) {
   nul_t *n = d->ctx;
   *v = 0;
-  memcpy(v, n->cfg + off, size);   // little endian, as config space is
+  memcpy(v, n->cfg + off, size);
   return ICD_OK;
 }
 static int u_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
@@ -97,7 +95,7 @@ static int u_reset(icd_dev_t *d) {
   nul_t *n = d->ctx;
   n->resets++;
   uint32_t bars[6];
-  memcpy(bars, n->cfg + 0x10, sizeof(bars));   // an FLR clears COMMAND; the BARs are the caller's to restore
+  memcpy(bars, n->cfg + 0x10, sizeof(bars));
   cfg_defaults(n);
   uint16_t cmd = 0;
   memcpy(n->cfg + ICD_PCI_COMMAND, &cmd, 2);
@@ -119,7 +117,7 @@ int icd_open_null(unsigned flags, icd_dev_t **out) {
   *out = NULL;
   nul_t *n = calloc(1, sizeof(*n));
   if (!n) return icd_fail(ICD_EFULL, "null: out of memory");
-  // not ICD_CAP_NO_DEVICE: its config space is real enough for icd_quiesce to clear and read back
+
   icd_dev_init(&n->dev, &nul_ops, n, "null", (flags & ICD_NULL_RPC) ? 0 : ICD_CAP_MAPPED);
   n->flags = flags;
   icd_lock_init(&n->lock);
@@ -134,10 +132,10 @@ int icd_open_null(unsigned flags, icd_dev_t **out) {
   return ICD_OK;
 }
 
-// test hook: what the null device saw
+
 void icd_null_counts(icd_dev_t *d, unsigned long *resets, unsigned long *fences) {
   nul_t *n = d && d->ops == &nul_ops ? d->ctx : NULL;
-  if (n && icd_lock(&n->lock, &n->dev) != 1) n = NULL;   // a forked child (or a re-entry) reads zeros, never waits
+  if (n && icd_lock(&n->lock, &n->dev) != 1) n = NULL;
   if (resets) *resets = n ? n->resets : 0;
   if (fences) *fences = n ? n->fences : 0;
   if (n) icd_unlock(&n->lock);

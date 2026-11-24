@@ -1,8 +1,6 @@
-// shim/test/harness.h - the shim tests' case runner: each case runs in a forked child (a fresh runtime: init is once per
-// process), its exit status is the verdict, and a crash or sanitizer abort is a failure of that case only.
-// New file (no macuda origin). The RED/GREEN convention is test/conntest.c's and libicuda/test/xporttest.c's: with
-// --old (the test built against macuda's shim, `make test-shim-red`) the run passes only when every case marked RED fails
-// and every case marked GREEN passes; otherwise every case must pass.
+
+
+
 #ifndef SHIM_HARNESS_H
 #define SHIM_HARNESS_H
 #include <signal.h>
@@ -17,7 +15,7 @@ typedef struct { const char *name, *finding; int red; int (*fn)(void); } shim_ca
 #define GREEN 0
 
 static int h_checks, h_failed;
-// inside a case: a failed check prints and makes the case fail
+
 #define CHECK(c, ...) do { h_checks++; if (!(c)) { h_failed++; printf("    check failed (%s:%d): ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 
 static int run_case(const shim_case_t *c) {
@@ -25,7 +23,7 @@ static int run_case(const shim_case_t *c) {
   pid_t pid = fork();
   if (pid < 0) { perror("fork"); exit(2); }
   if (pid == 0) {
-    alarm(60);   // a hung case fails instead of hanging the suite
+    alarm(60);
     h_checks = h_failed = 0;
     int rc = c->fn();
     fflush(stdout);
@@ -37,7 +35,7 @@ static int run_case(const shim_case_t *c) {
   return WIFEXITED(st) ? WEXITSTATUS(st) != 0 : 1;
 }
 
-// argv: [--old] [case names...]
+
 static int run_cases(const char *suite, const shim_case_t *cases, int n, int argc, char **argv) {
   if (getenv("TINYNV_SOCKET") || getenv("TINYNV_PCI")) {
     fprintf(stderr, "%s: TINYNV_SOCKET or TINYNV_PCI is set; these tests never touch a card (run them under env -u)\n", suite);

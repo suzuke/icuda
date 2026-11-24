@@ -1,5 +1,5 @@
 #!/bin/bash
-# Prepare local CUDA inputs using only the pinned, already-present image.
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 with_tests=0 force=0 dry=0
@@ -19,7 +19,7 @@ if [ "$dry" = 1 ]; then
   [ "$with_tests" = 0 ] || echo '+ bash toolchain/build-driver-fixtures.sh'
   exit 0
 fi
-# Headers have their own image and completeness check; force bypasses it.
+
 script=fetch-cuda-headers.sh
 if [ "$force" = 1 ]; then
   run_step "toolchain/$script" --force

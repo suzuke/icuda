@@ -1,32 +1,27 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/fw.c.
-// Audit: docs/audit/C-bringup.md (fw.c: fix M8 L14).
-// Port (phase 1b skeleton): moved onto icuda_pci.h per libicuda/docs/transport.md; audit findings are NOT fixed here.
-// Lines the port had to touch that carry a finding say so with an "AUDIT <module>-<id>" marker
-// (libicuda/docs/port-status.md). Macuda line numbers in markers and audits refer to the origin file.
-// glibc declares realpath and readlink (src/exe_path.h) under -std=c11 only with this; the bsd headers need nothing
-#ifndef _DEFAULT_SOURCE   // the Makefile passes it off macOS; this is for a build that compiles fw.c on its own
+
+
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
 #include "fw.h"
 #include "tinynv_internal.h"
 #include "sha256.h"
-#include "../exe_path.h"   // port: libicuda/src/exe_path.h, kept verbatim
+#include "../exe_path.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifndef TINYNV_FW_DEFAULT_DIR
-#define TINYNV_FW_DEFAULT_DIR "" // no build-time root: then the environment has to say, because guessing is what bit us
+#define TINYNV_FW_DEFAULT_DIR ""
 #endif
 
 static const char *fw_root_override;
 
 void tinynv_fw_set_root(const char *dir) { fw_root_override = dir; }
 
-// The release layout's firmware (exe_path.h): <prefix>/share/icuda/firmware for a program at <prefix>/bin/X, when it
-// is a directory, else the build tree's. Looked up once per process; said on stderr only when it is not the build
-// tree's, so a developer run stays quiet and a release says where its firmware came from.
+
 static char fw_found[PATH_MAX];
 static pthread_once_t fw_once = PTHREAD_ONCE_INIT;
 static void fw_resolve(void) {
@@ -51,7 +46,7 @@ int tinynv_fw_load(const char *chip_dir, const char *name, const char *sha256_he
   char path[1024];
   const char *root = tinynv_fw_root();
   if (!*root) return tinynv_fail("no firmware directory is configured: set TINYNV_FW_DIR, or build with TINYNV_FW_DEFAULT_DIR");
-  // audit L14: the hash is the version and the trust, so a load without one is refused rather than skipped
+
   if (!sha256_hex || strlen(sha256_hex) != 64) return tinynv_fail("firmware %s/%s has no pinned hash to check it against", chip_dir, name);
   int pn = snprintf(path, sizeof(path), "%s/nvidia/%s/gsp/%s", root, chip_dir, name);
   if (pn < 0 || (size_t)pn >= sizeof(path)) return tinynv_fail("the firmware path under %s is too long", root);
@@ -89,10 +84,9 @@ void tinynv_fw_free(tinynv_blob_t *b) {
   b->size = 0;
 }
 
-// little endian reads that stay inside the blob, because a truncated firmware file must be an error rather than a walk
-// off the end of an allocation
+
 static int rd(const tinynv_blob_t *b, uint64_t off, size_t width, uint64_t *out) {
-  if (off > b->size || width > b->size - off) return -1;   // audit M8: off + width wrapped
+  if (off > b->size || width > b->size - off) return -1;
   uint64_t v = 0;
   for (size_t i = 0; i < width; i++) v |= (uint64_t)b->data[off + i] << (i * 8);
   *out = v;
@@ -101,7 +95,7 @@ static int rd(const tinynv_blob_t *b, uint64_t off, size_t width, uint64_t *out)
 
 int tinynv_elf_section(const tinynv_blob_t *b, const char *name, const uint8_t **out, size_t *out_len) {
   if (!b->data || b->size < 64 || memcmp(b->data, "\x7f" "ELF", 4)) return tinynv_fail("firmware image is not an ELF");
-  // audit M8: the class and byte order are checked, not assumed (a class that was not 2 was read as 32-bit)
+
   if (b->data[4] != 1 && b->data[4] != 2) return tinynv_fail("firmware image has ELF class %u", b->data[4]);
   if (b->data[5] != 1) return tinynv_fail("firmware image is not little-endian (ELF data %u)", b->data[5]);
   int is64 = b->data[4] == 2;
@@ -110,8 +104,8 @@ int tinynv_elf_section(const tinynv_blob_t *b, const char *name, const uint8_t *
       rd(b, is64 ? 0x3c : 0x30, 2, &shnum) || rd(b, is64 ? 0x3e : 0x32, 2, &shstrndx))
     return tinynv_fail("firmware image has no readable ELF header");
   if (!shnum || shstrndx >= shnum) return tinynv_fail("firmware image has no section name table");
-  // a section header must hold the fields read from it, and the table must lie inside the file: shnum and shentsize
-  // are 16-bit, so their product cannot wrap, and shoff is checked before anything is added to it
+
+
   if (shentsize < (is64 ? 64u : 40u)) return tinynv_fail("firmware image's section headers are %llu bytes", (unsigned long long)shentsize);
   if (shoff > b->size || shnum * shentsize > b->size - shoff) return tinynv_fail("firmware image's section table is outside the file");
 
@@ -132,7 +126,7 @@ int tinynv_elf_section(const tinynv_blob_t *b, const char *name, const uint8_t *
     if (nm >= strtab_size) continue;
     const char *sname = (const char *)b->data + strtab_off + nm;
     size_t avail = (size_t)(strtab_size - nm);
-    if (!memchr(sname, 0, avail) || strcmp(sname, name)) continue; // unterminated inside the table is not a match
+    if (!memchr(sname, 0, avail) || strcmp(sname, name)) continue;
     if (off > b->size || size > b->size - off) return tinynv_fail("firmware section %s runs past the end of the file", name);
     *out = b->data + off;
     *out_len = (size_t)size;

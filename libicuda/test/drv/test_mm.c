@@ -1,13 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_mm.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// The memory manager, on its own, with no GPU.
-//
-// Everything the driver hands a caller comes through here: a virtual address, physical memory behind it, and page table
-// entries joining the two. It has only ever been exercised by the recorded boot, which allocates a fixed sequence of
-// round sizes once and never frees - so the first caller that allocated awkward sizes and freed them found a bug that
-// 454,812 replayed operations could not.
-//
-// It needs no hardware. Page tables are written through the window onto video memory, so a buffer standing in for that
-// window is enough to run the whole thing: allocate, map, free, unmap, and ask whether the result is self-consistent.
+
+
 #include "mmu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
@@ -20,18 +13,15 @@
 static int fails;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
-// A window onto "video memory" that is really a buffer. The page tables live inside the first megabytes of it, which is
-// all that is ever written: an allocation past the end is invisible here exactly as it is on a small bar card.
+
 #define WINDOW (128u << 20)
 #define VRAM (32ull << 30)
-#define REGS (16u << 20)   // the invalidate this path rings sits at 0xb830b0, so the window has to reach it
+#define REGS (16u << 20)
 
 static tinynv_dev_t dev;
 static tinynv_mm_t mm;
 
-// The allocator asks how big the window onto video memory is, to decide whether a buffer can live there at all. That is
-// the only thing it asks the backend on this path, so the backend can be this.
-// port: the backend is a mock icd_dev_t (icuda_pci.h) whose only op is bar_info; its head is filled in start_up.
+
 static int stub_bar_info(icd_dev_t *p, int bar, uint64_t *base, uint64_t *size) {
   (void)p; (void)bar;
   if (base) *base = 0;
@@ -41,10 +31,7 @@ static int stub_bar_info(icd_dev_t *p, int bar, uint64_t *base, uint64_t *size) 
 static const struct icd_dev_ops stub_ops = {.bar_info = stub_bar_info};
 static icd_dev_t stub_pci = {.ops = &stub_ops, .name = "test"};
 
-// A register window that models the one register the driver reads back. Writes are kept; a read of the invalidate
-// returns it with the trigger clear, which is a device whose mmu completes the invalidate immediately. Anything else
-// reads back what was written.
-// port: an RPC window (icd_bar_ops), called for whole words at window-relative, already checked offsets
+
 static uint32_t stub_regs[REGS / 4];
 static int stub_rd(const icd_bar_t *m, uint64_t off, void *dst, size_t n) {
   (void)m;
@@ -66,24 +53,17 @@ static int start_up(void) {
   memset(&dev, 0, sizeof(dev));
   void *window = calloc(1, WINDOW);
   if (!window) { printf("  cannot allocate a %u MB window\n", WINDOW >> 20); return -1; }
-  stub_pci.gen = atomic_load(&icd_proc_gen);   // port: the head icd_dev_init fills for a real backend
+  stub_pci.gen = atomic_load(&icd_proc_gen);
   stub_pci.owner = getpid();
   stub_pci.timeout_ms = ICD_TIMEOUT_DEFAULT_MS;
   dev.vram = (icd_bar_t){.ptr = window, .size = WINDOW, .index = 1, .flags = ICD_WIN_DEVICE, .dev = &stub_pci};
-  // Registers, through callbacks rather than plain memory, because the driver now READS one back.
-  //
-  // It used to say here that nothing reads these, and that was true until the mmu invalidate learned to wait for its
-  // trigger bit to clear - which is what the hardware does and what the vendor driver polls for. Backed by memory, a
-  // write of the trigger stores it and a read returns it forever, so the model was of a device that never finishes
-  // anything and the wait would never end. That is not a reason to weaken the wait; it is a reason for the model to
-  // model the thing the driver now depends on.
+
+
   dev.mmio = (icd_bar_t){.ptr = NULL, .size = REGS, .index = 0, .flags = ICD_WIN_DEVICE, .dev = &stub_pci, .ops = &stub_win_ops};
   dev.vram_size = VRAM;
-  dev.large_bar = 0;        // the card this driver runs on, so the page tables are reserved low
-  // BOTH GENERATIONS, because the memory manager is the same code for either and only the entry encoding differs.
-  // This was 3, so every check below described the tree a Blackwell card builds and none of them described the tree an
-  // Ampere card builds - which is where the allocator refused every mapping on a 3060 with "already mapped" about an
-  // address that was free.
+  dev.large_bar = 0;
+
+
   {
     const char *v = getenv("TINYNV_TEST_MMU_VER");
     dev.mmu_ver = (v && *v == '2') ? 2 : 3;
@@ -92,7 +72,7 @@ static int start_up(void) {
   return tinynv_mm_init(&mm, &dev);
 }
 
-// Every allocation live at once, so an overlap has something to overlap with.
+
 #define MAX_LIVE 64
 static tinynv_vmap_t live[MAX_LIVE];
 static uint64_t asked[MAX_LIVE];
@@ -104,7 +84,7 @@ static int take(uint64_t bytes) {
   if (nlive == MAX_LIVE) return -1;
   if (tinynv_mm_alloc_buffer(&mm, bytes, 0, 0, 0, 1, 0, &live[nlive])) {
     printf("  FAIL: allocating %#llx bytes: %s\n", (unsigned long long)bytes, tinynv_last_error());
-    // what the page tables actually hold, which is the question: a live range explains itself, a ghost does not
+
     printf("  mapped spans in the low 2 GB of the address space:\n");
     uint64_t base = 0x1000000000ull, span_from = 0;
     for (uint64_t at = base; at <= base + (2ull << 30); at += 4096) {
@@ -124,7 +104,7 @@ static int take(uint64_t bytes) {
     return -1;
   }
   asked[nlive] = bytes;
-  // what was handed back must cover what was asked for, and must not overlap anything already handed out
+
   CHECK(live[nlive].size >= bytes, "asked for %#llx and got a %#llx byte range", (unsigned long long)bytes,
         (unsigned long long)live[nlive].size);
   for (int i = 0; i < nlive; i++) {
@@ -135,9 +115,7 @@ static int take(uint64_t bytes) {
   return nlive++;
 }
 
-// Is anything still mapped over this range? Freeing has to take the page table entries with it: an address that comes
-// back to the allocator while its mapping does not is handed out again and collides, which is how this presents - and
-// worse, until it collides the GPU can still reach memory that now belongs to something else.
+
 static int still_mapped(uint64_t vaddr, uint64_t size) {
   int found = 0;
   for (uint64_t at = vaddr; at < vaddr + size; at += 4096) {
@@ -162,17 +140,14 @@ static void give_back(int i) {
   asked[i] = asked[nlive];
 }
 
-// Replay a sequence a real caller actually issued. The harness above guesses at orders; this one does not have to.
-//
-// A FREE names the size of the allocation that returned the pointer, not an address, so it is matched against the most
-// recent live allocation of that size - which is what a caller reusing buffers of a repeated shape does.
+
 static int replay(const char *path) {
   FILE *f = fopen(path, "r");
   if (!f) { printf("  cannot open %s\n", path); return 1; }
   char line[512];
   long mallocs = 0, frees = 0, launches = 0, unmatched = 0;
-  // the driver's local memory grows when a kernel wants more stack than any before it, and never shrinks: a few large
-  // frees early in a run, each leaving a hole the size of the last one
+
+
   static const uint64_t slm[] = {162ull << 20, 200ull << 20, 244ull << 20};
   size_t grown = 0;
   tinynv_vmap_t local = {0};
@@ -190,7 +165,7 @@ static int replay(const char *path) {
       frees++;
     } else if (!strncmp(line, "LAUNCH", 6)) {
       launches++;
-      // model the local-memory growth a launch can trigger: free the old range, take a bigger one
+
       if (grown < sizeof(slm) / sizeof(*slm) && launches % 640 == 1) {
         tinynv_vmap_t next;
         if (tinynv_mm_alloc_buffer(&mm, slm[grown], 0, 0, 0, 1, 0, &next)) {
@@ -222,9 +197,9 @@ static int replay(const char *path) {
 }
 
 int main(int argc, char **argv) {
-  setvbuf(stdout, NULL, _IONBF, 0);   // so a crash does not take the progress with it
+  setvbuf(stdout, NULL, _IONBF, 0);
   if (start_up()) { printf("  %s\n", tinynv_last_error()); return 1; }
-  if (argc > 1) {   // a recorded sequence beats a guessed one
+  if (argc > 1) {
     printf("replaying %s\n", argv[1]);
     int rc = replay(argv[1]);
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);
@@ -233,16 +208,13 @@ int main(int argc, char **argv) {
   printf("video memory %llu GB, page tables reserved at %#llx, root table at %#llx\n",
          (unsigned long long)(VRAM >> 30), (unsigned long long)mm.ptable.base, (unsigned long long)mm.root_page_table);
 
-  // The firmware's reservation at the top, derived from the sizes handed to the firmware (fw_layout.h) since
-  // 2026-09-19, against a replay-invariance guard: on a 32 GB card the page-table reservation rounds to the same 64 MB
-  // for any hold-back under 351 MB, so pa.base must not move - every address the recorded boot depends on follows
-  // from it - and pa.size must end exactly at the reservation.
+
   CHECK(mm.pa.base == 0x4200000ull, "the video-memory region starts at %#llx, not 0x4200000: the reservation moved the "
         "page-table size and every recorded address with it", (unsigned long long)mm.pa.base);
   CHECK(mm.pa.base + mm.pa.size == VRAM - TINYNV_FW_RESERVE_TOP, "the manager stops at %#llx, not %llu MB under the "
         "top", (unsigned long long)(mm.pa.base + mm.pa.size), (unsigned long long)(TINYNV_FW_RESERVE_TOP >> 20));
-  // And the check the boot makes against the chip's wpr2 registers, driven with synthetic values: the layout this
-  // card is expected to show, an overlap, hidden registers, two misreads, and the exact boundary from both sides.
+
+
   {
     const uint64_t M = 1ull << 20, V = VRAM, top = mm.pa.base + mm.pa.size;
     char line[256];
@@ -267,21 +239,19 @@ int main(int argc, char **argv) {
           "a non-wpr heap reaching one page into the manager's range was accepted");
   }
 
-  // Round sizes first, which is all the recorded boot ever asked for, so a failure here would mean something much worse.
+
   const uint64_t round[] = {4096, 64 << 10, 1 << 20, 2 << 20, 8 << 20, 32 << 20};
   for (size_t i = 0; i < sizeof(round) / sizeof(*round); i++) take(round[i]);
   printf("  %d round allocations placed without overlap\n", nlive);
   while (nlive) give_back(0);
 
-  // And then the sizes a real caller asks for. ggml's test cases use dimensions like k=129 and n=509, which become
-  // byte counts that are not a multiple of anything convenient - and those are what found the bug this test is for.
+
   const uint64_t awkward[] = {129 * 4, 509 * 4, 2051 * 4, 0x402000, 0x201000, 0x1001, 2 * 1024 * 1024 + 4096,
                               4 * 1024 * 1024 + 8192, 129 * 129 * 4, 509 * 4 * 33, 1, 0x300000 + 17};
   for (size_t i = 0; i < sizeof(awkward) / sizeof(*awkward); i++) take(awkward[i]);
   printf("  %d awkward allocations placed without overlap\n", nlive);
 
-  // Then free every other one and allocate again into the gaps, which is what a caller that reuses buffers does and
-  // what the boot never did. A range whose page table entries outlive its virtual address shows up here.
+
   for (int i = nlive - 1; i >= 0; i -= 2) give_back(i);
   int after_free = nlive;
   for (size_t i = 0; i < sizeof(awkward) / sizeof(*awkward); i++) take(awkward[i] + 4096);
@@ -290,16 +260,12 @@ int main(int argc, char **argv) {
   while (nlive) give_back(0);
   CHECK(nlive == 0, "%d allocations were still live at the end", nlive);
 
-  // One more round after everything has been returned: if a free leaves anything behind, the address space it occupied
-  // comes back and the mapping under it does not, which is exactly how this presents.
+
   for (size_t i = 0; i < sizeof(awkward) / sizeof(*awkward); i++) take(awkward[i]);
   printf("  %d placed again after everything was returned\n", nlive);
   while (nlive) give_back(0);
 
-  // An allocation bigger than what is free must fail AND give back what it had taken. It is built a chunk at a time,
-  // and the failure used to return with every chunk it had taken, and its address range, still held by nobody: a model
-  // whose weights did not fit (Flash-Next at -ts 30/18 on 10-15) lost ~30 GB to one refused cudaMalloc, so a caller
-  // that retries smaller (torch's caching allocator, llama's fit) would be refused again on an empty card.
+
   {
     tinynv_vmap_t big, after;
     uint64_t whole = mm.pa.size + (64ull << 20);
@@ -312,20 +278,11 @@ int main(int argc, char **argv) {
     printf("  a refused oversize allocation gave back what it had taken: %s\n", ok ? "yes" : "NO");
   }
 
-  // --- what a mapping SHAPE costs in page tables -----------------------------------------------------------------
-  //
-  // Guarantee 10 named the wrong resource. Session C measured that the whole VM spends ONE of the dext's 128 mappings
-  // - for the slab, which the guest subdivides - so a guest cannot exhaust that by asking. What it CAN exhaust is
-  // page-table memory: every mapping programs entries, entries live in tables this driver allocates, and a table
-  // appears at each level a range does not already have.
-  //
-  // Measured rather than argued, and measured BEFORE a cap is chosen, so the number in the cap comes off real shapes
-  // instead of my arithmetic. The same total bytes, two shapes: one contiguous range, then the same bytes as small
-  // ranges spread far enough apart that each needs its own tables.
+
   {
-    const uint64_t SPAN = 64u << 20;          // 64 MiB of mappings either way
+    const uint64_t SPAN = 64u << 20;
     const uint64_t CHUNK = 4096;
-    uint64_t base = mm.va_base + (1ull << 40); // somewhere nothing else has mapped
+    uint64_t base = mm.va_base + (1ull << 40);
     uint64_t before = mm.tables_made;
 
     tinynv_paddr_range_t one = {.paddr = 0x10000000, .size = SPAN};
@@ -334,8 +291,7 @@ int main(int argc, char **argv) {
     uint64_t contiguous = mm.tables_made - before;
     CHECK(!tinynv_mm_unmap_range(&mm, mm.root_page_table, base, SPAN), "unmapping the contiguous range failed");
 
-    // The same bytes, scattered: one small range per 1 GiB, so every one lands under a different table at the level
-    // above it. This is the shape a hostile guest would choose and it is CHEAPER for the guest than contiguous.
+
     before = mm.tables_made;
     const int N = 64;
     uint64_t scattered_base = mm.va_base + (2ull << 40);
@@ -351,32 +307,14 @@ int main(int argc, char **argv) {
       tinynv_mm_unmap_range(&mm, mm.root_page_table, scattered_base + (uint64_t)i * (1ull << 30), CHUNK);
 
     CHECK(placed == N, "only %d of %d scattered ranges could be mapped", placed, N);
-    // The finding, asserted rather than only printed: scattered costs more tables PER BYTE, and by a wide margin. If
-    // this ever stops being true the premise of the budget has changed and the cap built on it is wrong.
+
+
     CHECK(scattered > contiguous,
           "scattered mapping cost %llu tables and contiguous cost %llu for %llu times fewer bytes - the shape is not "
           "the expensive thing after all, and guarantee 10's replacement needs rethinking",
           (unsigned long long)scattered, (unsigned long long)contiguous, (unsigned long long)(SPAN / (CHUNK * N)));
-    // WHERE THE COST SATURATES, and therefore what the worst case actually is. The line above says scattered is
-    // dearer; it does not say how dear, and a cap needs that. Same 4 KiB range repeated at five VA spacings:
-    //
-    //        4 KiB spacing   0.012 tables/range      (ranges share every level)
-    //       64 KiB spacing   0.039
-    //        2 MiB spacing   1.008                   <- one table each
-    //      512 MiB spacing   2.004                   <- saturated
-    //        1 GiB spacing   2.004
-    //
-    // TWO CONSTRAINTS BOUND A HOSTILE GUEST, and which one binds decides the answer. The slab caps the RANGE COUNT
-    // at one 4 KiB range per 4 KiB of slab; the virtual address space caps how far apart they can be. Wide spacing
-    // costs 2 tables each but 16 TiB only holds 32,768 ranges at 512 MiB apart - 65,536 tables, 256 MiB. Narrow
-    // spacing costs ~1 table each and the VA space stops binding, so the SLAB binds: at Session C's measured
-    // 2,292,144 KiB peak that is 573,036 ranges at 2 MiB apart (1,146 GiB of VA, comfortably inside 16 TiB) for
-    // ~577,600 tables - 2.20 GiB of page tables against a 2.19 GiB slab.
-    //
-    // SO THE WORST CASE IS ROUGHLY ONE BYTE OF PAGE TABLE PER BYTE OF SLAB, and it scales with the slab rather than
-    // with anything this driver chooses. C's demand measurement raising the slab ~9.3x raises this exposure by the
-    // same 9.3x. That is the number a cap has to be set against, and it is why the cap must be a BUDGET rather than
-    // a count: a fixed table count that suits a 256 MiB slab is wrong by an order of magnitude at 2.8 GiB.
+
+
     {
       const uint64_t spacings[] = {4096, 64u << 10, 2u << 20, 512u << 20};
       double per_range[4] = {0};
@@ -394,15 +332,15 @@ int main(int argc, char **argv) {
           tinynv_mm_unmap_range(&mm, mm.root_page_table, pbase + (uint64_t)i * sp, CHUNK);
         CHECK(np == 256, "only %d of 256 ranges placed at %llu B spacing", np, (unsigned long long)sp);
       }
-      // Asserted because the whole bound rests on it: cost per range RISES with spacing and stops at about 2. If it
-      // ever exceeds 2 the arithmetic above understates the worst case and the budget derived from it is too small.
+
+
       CHECK(per_range[0] < per_range[2] && per_range[2] < per_range[3],
             "tables per range did not rise with VA spacing (%.3f, %.3f, %.3f) - the guest's cheap direction is not "
             "the one the budget assumes", per_range[0], per_range[2], per_range[3]);
       CHECK(per_range[3] <= 2.5,
             "a widely spaced range now costs %.3f tables, not ~2 - the saturation the worst case is computed from "
             "has moved and the page-table budget is understated", per_range[3]);
-      // Stated against C's measured slab so it moves when that does, rather than being a number frozen in a comment.
+
       const double SLAB_KIB = 2292144.0;
       double ranges = SLAB_KIB * 1024.0 / 4096.0;
       printf("  page-table budget: %.3f tables per 4 KiB range at 2 MiB spacing, %.3f saturated at 512 MiB; a %.2f "

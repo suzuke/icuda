@@ -1,7 +1,6 @@
 #!/bin/bash
-# toolchain/test/fetch-firmware-test.sh - fetch-firmware.sh keeps only pinned bytes, and its real manifest agrees with
-# the hashes libicuda refuses to boot without. No network: a private manifest with file:// mirrors under a mktemp -d.
-# Usage: fetch-firmware-test.sh [<repo root>]
+
+
 set -u
 R=$(cd "${1:-$(dirname "$0")/../..}" && pwd)
 S=$R/toolchain/fetch-firmware.sh
@@ -13,7 +12,7 @@ sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 size() { wc -c < "$1" | tr -d ' '; }
 COMMIT=0123456789abcdef0123456789abcdef01234567
 
-# a fake upstream: two mirrors, three images for two families
+
 mk_src() { mkdir -p "$T/$1/$COMMIT/nvidia/aa/gsp" "$T/$1/$COMMIT/nvidia/bb/gsp"; }
 mk_src m1; mk_src m2
 printf 'gsp-rm image bytes\n' > "$T/m1/$COMMIT/nvidia/aa/gsp/gsp-1.bin"
@@ -32,30 +31,30 @@ manifest "$T/man" "$T/m1"
 run() { local d=$1; shift; bash "$S" --manifest "$T/man" --dest "$d" "$@" > "$T/out" 2>&1; }
 nostage() { [ -z "$(find "$1" -name '.fetch.*' 2>/dev/null)" ]; }
 
-# 1 a clean fetch
+
 run "$T/d1"; rc=$?
 check '[ $rc = 0 ] && [ "$(sha "$T/d1/nvidia/aa/gsp/gsp-1.bin")" = "$(sha "$G")" ] && [ -f "$T/d1/nvidia/aa/gsp/booter-1.bin" ] && [ -f "$T/d1/nvidia/bb/gsp/booter-1.bin" ] && nostage "$T/d1"' 'a clean fetch lands all three images, verified, and leaves no staging directory'
-# 2 a second run fetches nothing, even with the mirror gone
+
 mv "$T/m1" "$T/m1.away"; run "$T/d1"; rc=$?; mv "$T/m1.away" "$T/m1"
 check '[ $rc = 0 ] && [ "$(grep -c "^fetch-firmware: have " "$T/out")" = 3 ] && ! grep -q fetching "$T/out"' 'verified images are not fetched again'
-# 3 wrong bytes at the mirror: refused, nothing kept
+
 cp "$G" "$T/G.good"; printf 'gsp-rm image bytez\n' > "$G"
 run "$T/d3"; rc=$?
 check '[ $rc != 0 ] && grep -q "HASH MISMATCH for aa/gsp-1.bin" "$T/out" && ! [ -e "$T/d3/nvidia/aa/gsp/gsp-1.bin" ] && nostage "$T/d3"' 'wrong bytes of the right size are refused and nothing is kept'
-# 4 a wrong file already at the final name: left alone when the fetch fails, replaced when it verifies
+
 mkdir -p "$T/d4/nvidia/aa/gsp"; echo stale > "$T/d4/nvidia/aa/gsp/gsp-1.bin"
 run "$T/d4"; rc=$?
 check '[ $rc != 0 ] && [ "$(cat "$T/d4/nvidia/aa/gsp/gsp-1.bin")" = stale ]' 'a failed fetch does not touch the file already there'
 cp "$T/G.good" "$G"
 run "$T/d4"; rc=$?
 check '[ $rc = 0 ] && [ "$(sha "$T/d4/nvidia/aa/gsp/gsp-1.bin")" = "$(sha "$G")" ]' 'a wrong file at the final name is replaced by verified bytes'
-# 5 the size pin: longer than pinned (curl stops or the gate refuses), shorter than pinned (the gate refuses)
+
 printf 'gsp-rm image bytes\nmore\n' > "$G"; run "$T/d5"; rc=$?
 check '[ $rc != 0 ] && ! [ -e "$T/d5/nvidia/aa/gsp/gsp-1.bin" ] && nostage "$T/d5"' 'an image longer than its pinned size is refused'
 printf 'gsp' > "$G"; run "$T/d5"; rc=$?
 check '[ $rc != 0 ] && ! [ -e "$T/d5/nvidia/aa/gsp/gsp-1.bin" ] && nostage "$T/d5"' 'an image shorter than its pinned size is refused'
 cp "$T/G.good" "$G"
-# 6 the second mirror serves what the first cannot
+
 manifest "$T/man" "$T/nowhere" "$T/m2"
 run "$T/d6"; rc=$?
 check '[ $rc = 0 ] && grep -q "that mirror failed" "$T/out" && [ -f "$T/d6/nvidia/bb/gsp/booter-1.bin" ]' 'the next mirror is tried when one fails'
@@ -63,18 +62,18 @@ manifest "$T/man" "$T/nowhere"
 run "$T/d6b"; rc=$?
 check '[ $rc != 0 ] && grep -q "every mirror failed" "$T/out" && ! [ -e "$T/d6b/nvidia" ]' 'no mirror left: fails with nothing written'
 manifest "$T/man" "$T/m1"
-# 7 --chip takes one family's images (GSP-RM is shared)
+
 run "$T/d7" --chip bb; rc=$?
 check '[ $rc = 0 ] && [ -f "$T/d7/nvidia/aa/gsp/gsp-1.bin" ] && [ -f "$T/d7/nvidia/bb/gsp/booter-1.bin" ] && ! [ -e "$T/d7/nvidia/aa/gsp/booter-1.bin" ]' '--chip fetches that family only, with the shared image'
 bash "$S" --manifest "$T/man" --dest "$T/d7" --chip zz > "$T/out" 2>&1; rc=$?
 check '[ $rc = 2 ]' 'an unknown --chip is refused'
-# 8 --from: by content, whatever the name; no match fails
+
 mkdir -p "$T/local/x"; cp "$G" "$T/local/x/renamed.dat"; cp "$A" "$T/local/a.dat"; cp "$B" "$T/local/b.dat"; echo decoy > "$T/local/gsp-1.bin"
 mv "$T/m1" "$T/m1.away"; run "$T/d8" --from "$T/local"; rc=$?; mv "$T/m1.away" "$T/m1"
 check '[ $rc = 0 ] && [ "$(sha "$T/d8/nvidia/aa/gsp/gsp-1.bin")" = "$(sha "$G")" ] && grep -q "renamed.dat" "$T/out"' '--from takes an image by content, not by name, with no mirror'
 rm "$T/local/x/renamed.dat"; run "$T/d8b" --from "$T/local"; rc=$?
 check '[ $rc != 0 ] && grep -q "no file under" "$T/out" && ! [ -e "$T/d8b/nvidia/aa/gsp/gsp-1.bin" ]' '--from with no matching file fails; a same-named decoy is not taken'
-# 9 --verify and --dry-run fetch nothing
+
 run "$T/d9" --verify; rc=$?
 check '[ $rc = 1 ] && ! [ -e "$T/d9" ]' '--verify on an empty destination exits 1 and creates nothing'
 run "$T/d1" --verify; rc=$?
@@ -83,7 +82,7 @@ echo x >> "$T/d1/nvidia/bb/gsp/booter-1.bin"; run "$T/d1" --verify; rc=$?
 check '[ $rc = 1 ] && grep -q "MISSING OR WRONG: .*bb/gsp/booter-1.bin" "$T/out"' '--verify names an altered image'
 run "$T/d9" --dry-run; rc=$?
 check '[ $rc = 0 ] && ! [ -e "$T/d9" ] && [ "$(grep -c "would fetch" "$T/out")" = 3 ]' '--dry-run says what it would fetch and touches nothing'
-# 10 the manifest is validated before anything is touched
+
 bad() {   # $1 = description, rest = manifest lines
   local what=$1; shift; printf '%s\n' "$@" > "$T/bad"
   bash "$S" --manifest "$T/bad" --dest "$T/dbad" > "$T/out" 2>&1; local rc=$?
@@ -103,7 +102,7 @@ bad 'no file lines' "commit $COMMIT" "mirror file://$T/m1/@COMMIT@/nvidia/@CHIP@
 bash "$S" --manifest "$T/man" --dest relative/dir > "$T/out" 2>&1; rc=$?
 check '[ $rc = 2 ]' 'a relative --dest is refused'
 
-# 11 the real manifest against the driver: the same hashes, the same version, https only
+
 RM=$R/toolchain/firmware.manifest
 VER=$(sed -n 's/^#define TINYNV_FW_VER "\(.*\)"$/\1/p' "$R/libicuda/src/bringup/fw.h")
 check '[ -n "$VER" ]' 'TINYNV_FW_VER is readable from fw.h'

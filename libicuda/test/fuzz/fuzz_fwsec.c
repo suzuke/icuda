@@ -1,6 +1,6 @@
-// F1 (docs/audit/C-bringup.md, fuzz plan): the VBIOS FWSEC parse on ROM bytes. The last 4 bytes are the rollback fuse,
-// the 8 before them the FRTS offset; the rest is the ROM. Invariants: on success the image holds IMEM + DMEM (M5), and
-// every patch stayed inside it (ASan, on a heap image of exactly image_len bytes).
+
+
+
 #include "vbios.h"
 #include "tinynv_internal.h"
 #include "fuzz.h"

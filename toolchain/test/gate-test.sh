@@ -1,5 +1,5 @@
 #!/bin/bash
-# Exercise a copy of gate.sh with a fake recursive make and firmware verifier; no real suites or network.
+
 set -u
 src=${1:-toolchain/gate.sh}
 t=$(mktemp -d "${TMPDIR:-/tmp}/gate-test.XXXXXX") || exit 2
@@ -75,7 +75,7 @@ check missing_128_name pass 'abi7-sm80.cubin' ICUDA_FW_DIR="$t/fw" NV_FIXTURES="
 check reduced_128 pass 'gate: PASS (reduced: missing 5 CUDA 12.8 fixtures)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"
 check optional_inputs pass 'gate: cubin corpus: not run (ICUDA_CUBIN_CORPUS)' ICUDA_FW_DIR="$t/fw"
 
-# Default firmware: verify exactly, and every stubbed step must inherit the selected path.
+
 : > "$GATE_TEST_FW_SEEN"; : > "$GATE_TEST_VERIFY_LOG"
 out=$(env -u NV_FIXTURES -u ICUDA_FW_DIR -u ICUDA_TRACE -u GATE_REQUIRE_TRACE -u GATE_TEST_FAIL -u GATE_TEST_TOOLCHAIN \
   GATE_TEST_VERIFY_RC=0 bash "$t/repo/toolchain/gate.sh" "$t/make" 2>&1); rc=$?
@@ -87,7 +87,7 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$GATE_TEST_VERIFY_LOG")" = "<--verify><--dest><$
 else
   f=$((f + 1)); echo "FAIL  firmware_verified_exported (rc $rc, verifier: $(cat "$GATE_TEST_VERIFY_LOG"), step firmware: $(sort -u "$GATE_TEST_FW_SEEN"))"
 fi
-# A real parent and child make exercise MAKEFLAGS propagation of a command-line variable.
+
 cat > "$t/parent.mk" <<'MAKEFILE'
 .PHONY: gate
 gate:

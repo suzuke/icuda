@@ -1,17 +1,6 @@
 // Ported from macuda 523fe40 cuda-shim/libtinynv/src/lost.c. The classification is kept as it was (audit: "sound"):
-//   transport lost  the session has latched (macuda: the server is gone): no read has reached the card since
-//   card lost       the session answers, but config space reads all ones: the function is not on the bus
-//   window lost     config space answers, but BAR0's NV_PMC_BOOT_0 reads all ones: decode was cleared under it
-// Only a live backend is asked anything; on replay and the null device the only evidence is the session's latch.
-// The audit's fixes:
-//   M1  nothing slow comes before the clear. There is no in-process rescue any more: on a transport loss the backend
-//       has already shut the session down (its latch runs the disconnect before it logs), so the owner (icudad)
-//       clears bus mastering at once; the line here is bounded (icd_say) and nothing is fsynced before it.
-//   L3  the kind is a lock-free atomic, latched by compare-and-swap.
-//   L4  a lost card or window latches with the connection still working: bus mastering is cleared at the latch
-//       (nothing more will be submitted), not left for the teardown.
-// The emergency bus-master clear (macuda's tinynv_gpu_rescue, tinynv-bmclear) is gone from this process: recovery
-// belongs to the session's owner (design.zh-TW.md, decided 1).
+
+
 #include "../include/icuda_lost.h"
 #include "internal.h"
 
@@ -41,7 +30,7 @@ static int latch(icd_lost_t *l, int kind, const char *found_by) {
             icd_lost_name(kind), found_by, why);
     return kind;
   }
-  // L4: the connection still works, so bus mastering is cleared now, read back, and said
+
   int bm = icd_quiesce(l->dev);
   icd_say("GPU LOST: %s (found by %s). Nothing more is staged or announced and every wait fails at once; bus mastering "
           "cleared at the latch: %s", icd_lost_name(kind), found_by,
@@ -64,9 +53,9 @@ int icd_lost_classify(icd_lost_t *l, const char *found_by, int b0_all_ones) {
     uint32_t b0 = 0xffffffffu;
     if (l->bar0) icd_rd32(l->bar0, NV_PMC_BOOT_0, &b0);
     if (session_down(l)) return latch(l, ICD_LOST_TRANSPORT, found_by);
-    if (b0 != 0xffffffffu) return 0;   // BAR0 answers: whatever read all ones, the card is reachable
+    if (b0 != 0xffffffffu) return 0;
   }
-  // config space only now, after BAR0 has read all ones: one read on a path already failing, never a poll
+
   uint32_t vid = 0xffffffffu;
   icd_cfg_rd(l->dev, 0x00, 2, &vid);
   if (session_down(l)) return latch(l, ICD_LOST_TRANSPORT, found_by);
@@ -76,7 +65,7 @@ int icd_lost_classify(icd_lost_t *l, const char *found_by, int b0_all_ones) {
 int icd_lost_probe(icd_lost_t *l, const char *found_by) {
   if (atomic_load(&l->kind) || icd_lost_note_transport(l, found_by)) return ICD_ELOST;
   if (!l->dev || !(l->dev->caps & ICD_CAP_LIVE)) return ICD_OK;
-  // a wait spinning on host memory touches no socket, so nothing would notice a dead session: this read does
+
   uint32_t b0 = 0xffffffffu;
   if (l->bar0) icd_rd32(l->bar0, NV_PMC_BOOT_0, &b0);
   if (b0 != 0xffffffffu && !session_down(l)) return ICD_OK;

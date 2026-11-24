@@ -1,19 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_qmd_cost.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// What a launch costs the processor, with no GPU and no card time.
-//
-// This exists because the number it measures was being guessed at. Record-once-replay (HANDOFF item 4) is worth
-// exactly the host work it removes per launch, and nobody had measured that work: the null device cannot, because its
-// launch path prints a line and returns without ever calling into exec.c, so a null-device rate measures fprintf and
-// the shim above it, not the descriptor building underneath.
-//
-// So this times the descriptor building on its own, which is the bulk of what exec.c does per launch on the processor:
-// build the program's half of the QMD, apply the launch, attach the release, link it to its predecessor, and copy the
-// constant buffer and parameters that go with it. It deliberately does NOT time the arena bookkeeping or the flush,
-// which are per batch rather than per launch, so the number it prints is a floor on the host cost rather than the whole
-// of it - and a floor is the honest shape for sizing a change that can only ever remove some of it.
-//
-// Reported as microseconds per launch next to the measured per-launch total on the card, because that ratio is the
-// whole question: if the processor is a tenth of a launch, removing it cannot be the lever.
+
+
 #include "qmd.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,8 +9,7 @@
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
 
-// What a real decode launch carries, taken from the 27B's own kernels rather than invented: mul_mat_vec_q passes 160
-// bytes of parameters, and the driver injects a 896 byte constant buffer zero for Blackwell.
+
 #define PARAM_BYTES 160
 #define CBUF0_BYTES 896
 #define REPS 200000
@@ -41,7 +27,7 @@ int main(int argc, char **argv) {
   prog.shmem = 0;
   prog.slm_per_thread = 0;
   prog.prog_size = 4096;
-  prog.sass_version = tinynv_sass_version(0xa04);   // sm_120, this card
+  prog.sass_version = tinynv_sass_version(0xa04);
   prog.constbuf_size[0] = CBUF0_BYTES;
   prog.constbuf_used[0] = 1;
 
@@ -62,7 +48,7 @@ int main(int argc, char **argv) {
     if (tinynv_qmd_launch(cur, &l)) return printf("  FAIL: launch\n"), 1;
     if (tinynv_qmd_release(cur, 0x7f0000200000ull, i + 1, 0) < 0) return printf("  FAIL: release\n"), 1;
     if (i) tinynv_qmd_chain(prev, 0x7f0000300000ull + (i << 9), 1);
-    // the two copies that ride with every launch
+
     memcpy(dest, cbuf0, sizeof(cbuf0));
     memcpy(dest + CBUF0_BYTES, params, sizeof(params));
   }

@@ -1,5 +1,5 @@
-// Shared by module C's fuzz harnesses: a broken invariant names its line before it aborts (libFuzzer's stack for a
-// plain abort() stops at the harness without a line number).
+
+
 #ifndef FUZZ_H
 #define FUZZ_H
 #include <stdio.h>

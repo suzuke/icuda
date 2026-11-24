@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-# bin-sm.py BINARY: the CUDA machine code a linked binary carries, for test/card/kill-client.sh --run-model.
-# Walks every fatbin container (magic 0xBA55ED50) in the file and every entry in it, as shim/cudart/fatbin.c does,
-# and also counts bare CUDA ELF images (e_machine 190) outside the containers (the shim's own cubins). For each image,
-# the SM is read by the driver's rule (shim/cudart/fatbin.c elf_sm). Prints one line:
-#   sm=86 images=N containers=C other_entries=K       (sm lists every SM seen, comma-separated, ascending)
-# other_entries counts container entries that are not an ELF (PTX, compressed); the run-model check wants 0 of them.
+
+
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
 sms, images, containers, other = set(), 0, 0, 0

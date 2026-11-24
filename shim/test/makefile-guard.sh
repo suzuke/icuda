@@ -1,8 +1,6 @@
 #!/bin/bash
-# shim/test/makefile-guard.sh - the top Makefile builds the shim archives as part of `all`, and a checkout without
-# shim/shim.mk fails instead of reporting nothing to do (the `shim/` directory alone satisfies a target named `shim`).
-# New file (no macuda origin). Runs `make -n` (nothing is built) in copies of this checkout's tracked files.
-# Usage: makefile-guard.sh   Prints "N checks run, F failed".
+
+
 set -u
 src=$(cd "$(dirname "$0")/../.." && pwd -P)
 T=$(mktemp -d "${TMPDIR:-/tmp}/mk-guard.XXXXXX") || exit 2

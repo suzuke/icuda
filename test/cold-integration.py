@@ -78,7 +78,7 @@ def case(mode):
             if at_start: args += ['--confirm-start']
             if mode not in ('off', 'start_off'): args += ['--cold-helper', str(build/('icuda-cold' if real_helper else 'cold-fake'))]
             if mode == 'start_resident':
-                # leave the mock card with firmware resident before icudad exists: a direct client on the mock, then gone
+
                 direct = connect(upstream)
                 for addr, value in [(0, 0x170000a1), (0xa00, 0x17000000), (0x118128, 1), (0x118234, 0xff), (0x1fa828, 0x1234)]:
                     mmio_write(direct, addr, value)
@@ -87,7 +87,7 @@ def case(mode):
             ip = subprocess.Popen(args, stdout=io, stderr=subprocess.STDOUT, env=env)
             if not wait_for(listen.exists): raise RuntimeError('icudad did not start')
             if at_start:
-                # The helper runs once at start (with --confirm-start), before any client, and only with the flag.
+
                 confirmed = wait_for(lambda: 'upstream session 1 confirmed' in read(ilog))
                 check(confirmed, mode+': start confirm')
                 if mode == 'start_off':

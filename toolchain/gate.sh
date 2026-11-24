@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline gate. The optional argument is the recursive make executable (also used by the tests).
+
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root" || exit 1
@@ -67,7 +67,7 @@ if [ "$trace_state" != available ]; then
   unset ICUDA_TRACE
   case ${GATE_REQUIRE_TRACE:-} in ''|0) ;; *) echo 'gate: boot trace required (set ICUDA_TRACE)'; fail_input trace ;; esac
 fi
-# A command-line make assignment also lives in MAKEFLAGS; override it on every recursive make.
+
 invoke_make() {
   if [ "$trace_state" = available ]; then "$make_cmd" --no-print-directory "$1"
   else "$make_cmd" --no-print-directory "$1" ICUDA_TRACE=; fi
@@ -77,7 +77,7 @@ run_step() {
   echo "gate: running $step"
   invoke_make "$step" 2>&1 | tee "$tmp/$step.log"
   rc=${PIPESTATUS[0]}
-  # Keep the suites' own counts, never add unlike checks together. Driver runs are an aggregate.
+
   grep -E '^[[:alnum:]_-]+: ([0-9]+ checks run, [0-9]+ failed|[0-9]+ runs:|all [0-9]+ (checks|cases) passed|[0-9]+ checks, [0-9]+ failed)' "$tmp/$step.log" | paste -sd ';' - > "$tmp/$step.counts" || :
   if [ "$step" = analyze ]; then
     grep -E "^analyze: the driver's [0-9]+ files compile and report only the [0-9]+ known findings" "$tmp/$step.log" >> "$tmp/$step.counts" || :

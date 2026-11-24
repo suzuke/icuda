@@ -1,9 +1,6 @@
-// Written for module D (D-H4, port-status gpu.c:149): tinynv_gpu_close used to drop the unload's status - a firmware that
-// was never told to leave closed with the same 0 as one that was. On libicuda's null device (RPC windows, a real enough
-// config space for the quiesce to clear and read back) with the gpu marked lost, so the unload refuses to send its
-// notice: bus mastering still goes off, the close still frees, and the close now says the unload did not happen.
-//
-// PRE-REGISTERED (before the fix): the lost arm returns 0 (1 check fails); the control passes on both builds.
+
+
+
 #include "gpu.h"
 #include "gsp.h"
 #include "tinynv_internal.h"
@@ -29,13 +26,13 @@ static void open_gpu(void) {
 }
 
 int main(void) {
-  { // control: nothing came up, nothing to unload, mastering off
+  {
     open_gpu();
     int rc = tinynv_gpu_close(&g);
     CHECK(rc == ICD_BM_OFF, "control: close returned %d: %s", rc, tinynv_last_error());
     icd_close(g.dev.pci);
   }
-  { // the firmware came up and the gpu is lost: the notice is not sent, and the close must say so
+  {
     open_gpu();
     g.gsp.up = 1;
     atomic_store(&g.lost.kind, 1);

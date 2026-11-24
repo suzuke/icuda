@@ -1,4 +1,4 @@
-// Deterministic NOTE_EXIT-before-reap simulation; no sockets or real child processes in the simulated wait.
+
 #include <sys/event.h>
 #include <sys/wait.h>
 int test_kevent(int, const struct kevent *, int, struct kevent *, int, const struct timespec *);
@@ -30,7 +30,7 @@ int test_kevent(int kq, const struct kevent *changes, int nchanges, struct keven
     if (with_signal) { EV_SET(events + 1, SIGTERM, EVFILT_SIGNAL, 0, 0, 0, NULL); return 2; }
     return 1;
   }
-  if (!timeout) { pause(); return -1; } // old code sleeps indefinitely after consuming the one-shot event
+  if (!timeout) { pause(); return -1; }
   nanosleep(timeout, NULL);
   return 0;
 }

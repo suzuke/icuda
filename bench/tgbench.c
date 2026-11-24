@@ -1,7 +1,6 @@
-// What icudad's hop costs, per op, against the mock: two mocks from the same binary, one reached directly and one
-// through icudad, with every op run on both in alternation (direct, proxied, direct, ...) so drift in clock speed or
-// load falls on both alike. Times are client-side wall time from the first byte sent to the last byte received.
-//   usage: tgbench BUILD_DIR [scale]    (scale multiplies the iteration counts; default 1)
+
+
+
 #include "../common/tgc.h"
 #include <signal.h>
 #include <stdio.h>
@@ -23,14 +22,14 @@ static uint32_t rd32(int fd, uint32_t bar, uint64_t off) {
   return v;
 }
 
-// one op, one timed run; returns ns
+
 static uint64_t run_op(int op, int fd) {
   tg_resp_t r;
   uint64_t t0 = tgc_now_ns();
   switch (op) {
   case 0: if (tgc_rpc(fd, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL)) die("cfg read"); break;
   case 1: rd32(fd, 0, 0x110100); break;
-  case 2: {   // the doorbell pattern: posted 4-byte writes, then one read whose reply says they all landed
+  case 2: {
     for (uint32_t i = 0; i < BURST; i++) { uint32_t v = i; if (tgc_post(fd, CMD_MMIO_WRITE, 0, 0xbb0000 + 4 * i, &v, 4)) die("post"); }
     rd32(fd, 0, 0xbb0000);
     break;
@@ -43,8 +42,8 @@ static uint64_t run_op(int op, int fd) {
     int sfd = -1;
     if (tgc_rpc(fd, CMD_MAP_SYSMEM_FD, 0, 64 << 10, 0, 0, NULL, 0, &r, NULL, 0, NULL, &sfd) || sfd < 0) die("map_sysmem_fd");
     uint64_t t1 = tgc_now_ns();
-    // outside the timing: the fd maps the server's own buffer - its (iova, length) table is at the head, as the dext
-    // leaves it - and it is writable here
+
+
     uint8_t *va = mmap(NULL, r.resp0, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
     close(sfd);
     if (va == MAP_FAILED) die("mmap of the fd");
@@ -105,9 +104,9 @@ int main(int argc, char **argv) {
     int n = (int)(ITERS[op] * (op == 7 ? 1.0 : scale));
     if (n < 10) n = 10;
     uint64_t *t[2] = {malloc(n * 8), malloc(n * 8)};
-    for (int w = 0; w < (op == 7 ? 0 : op >= 5 ? 5 : 200); w++) for (int s = 0; s < 2; s++) run_op(op, fd[s]);   // warm-up
+    for (int w = 0; w < (op == 7 ? 0 : op >= 5 ? 5 : 200); w++) for (int s = 0; s < 2; s++) run_op(op, fd[s]);
     for (int i = 0; i < n; i++) {
-      int first = i & 1;   // alternate which path goes first
+      int first = i & 1;
       t[first][i] = run_op(op, fd[first]);
       t[!first][i] = run_op(op, fd[!first]);
     }

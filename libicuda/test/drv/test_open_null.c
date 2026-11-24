@@ -1,16 +1,6 @@
-// Written for the port (phase 1b skeleton; libicuda/docs/port-status.md): not from macuda.
-//
-// The ported bring-up's open, on libicuda's null device, which is the only device in this tree that dev.c can open
-// (there is no recorded boot here for the replay backend, so test_dev skips). It runs the call sites the port changed
-// (config reads and checked writes, the reset, BAR windows, the quiesce) and checks what each now returns:
-//   1. tinynv_gpu_open over a null device seeded with an Ampere's identity: reset (TINYNV_START_RESET=1), bus
-//      mastering on, BAR1 opened, the memory manager up;
-//   2. tinynv_gpu_close: the quiesce reads back off, so the frees run; PCI_COMMAND has MASTER clear afterwards;
-//   3. a poll on a latched session ends at once with the session's cause, not at its timeout (transport.md: poll loops
-//      test icd_state);
-//   4. the gpu-level loss latch maps onto libicuda's (a latched session is a lost transport);
-//   5. the fp8 cut: TINYNV_TENSOR_UNLOCK set is a refusal by name, unset is nothing.
-// It cannot say anything about a card: the null device has no firmware, so nothing past the open runs.
+
+
+
 #include "gpu.h"
 #include "nv_regs.h"
 #ifdef ICUDA_TENSOR_UNLOCK
@@ -26,7 +16,7 @@
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
-// what an Ampere's boot firmware leaves for the open to read: an id, GA106, the GFW-done handshake, 8 GB
+
 static int seed(icd_dev_t *d) {
   icd_bar_t r;
   if (icd_bar_open(d, 0, 0, 0, &r) != ICD_OK) return -1;
@@ -35,7 +25,7 @@ static int seed(icd_dev_t *d) {
   rc |= icd_wr32(&r, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK,
                  NV_SET(NV_PGC6_AON_SECURE_SCRATCH_GROUP_05_PRIV_LEVEL_MASK, READ_PROTECTION_LEVEL0, 1));
   rc |= icd_wr32(&r, NV_PGC6_AON_SECURE_SCRATCH_GROUP_05(0), 0xff);
-  rc |= icd_wr32(&r, NV_PGC6_AON_SECURE_SCRATCH_GROUP_42, 8192);   // MB
+  rc |= icd_wr32(&r, NV_PGC6_AON_SECURE_SCRATCH_GROUP_42, 8192);
   return rc ? -1 : 0;
 }
 
@@ -74,7 +64,7 @@ static void open_and_close(unsigned flags) {
   icd_close(d);
 }
 
-// a poll on a session that has latched returns at once with the cause; macuda's spun to its timeout on all ones
+
 static void poll_on_latched(void) {
   icd_dev_t *d;
   if (icd_open_null(ICD_NULL_RPC, &d) != ICD_OK) { CHECK(0, "null device: %s", icd_last_error()); return; }

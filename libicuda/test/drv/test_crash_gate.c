@@ -1,12 +1,6 @@
-// Written for iCuda (no macuda origin): the boot's crash-handler gate (tinynv.c device_boot). A card is opened only
-// when icd_crash_install says every required signal is covered, and the refusal comes before tinynv_gpu_open, so
-// before bus mastering. This executable defines sigaction itself, which the static link binds libicuda's calls to;
-// with REFUSE set every install fails (EINVAL), as a real installation failure would, and queries still answer.
-//   control  sigaction is libc's: the boot gets past the gate and asks the session for its first op (BAR0; refused
-//            here, so the boot then fails)
-//   refuse   every install refused: the boot is refused naming the crash handler, and not one op reaches the session,
-//            so bus mastering (a config write, after BAR0 and a reset) cannot have gone on
-//   usage: test_crash_gate control|refuse      (one case per process: the gate's state is process-wide)
+
+
+
 #include "tinynv.h"
 #include "tinynv_internal.h"
 #include <dlfcn.h>

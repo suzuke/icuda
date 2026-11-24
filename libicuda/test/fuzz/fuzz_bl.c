@@ -1,5 +1,5 @@
-// F4 (docs/audit/C-bringup.md, fuzz plan): the riscv bootloader container's header check on arbitrary bytes.
-// Invariants: the payload is inside the file and within the reservation's bound.
+
+
 #include "gsp.h"
 #include "fw_layout.h"
 #include "tinynv_internal.h"

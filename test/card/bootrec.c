@@ -1,10 +1,6 @@
-// The boot recorder's client (docs/boot-trace.zh-TW.md): boots the card through libicuda's public API and exits, so that
-// ICUDA_RECORD=<prefix> records a cold boot and nothing else - no model, no weights, no work submission. The exit
-// teardown (unload, the mastering clear) runs as for any client and is recorded after the boot.
-//   bootrec                     boot (TINYNV_SOCKET names icudad's socket), print the build and the device, exit 0 on a
-//                               booted card, 1 otherwise
-//   bootrec --check <prefix>    offline: <prefix>.trace is complete (the recorder's last line) and every recorded read's
-//                               bytes are in <prefix>.blob with the recorded hash (icd_replay_selftest); exit 0 / 1
+
+
+
 #include "icuda_replay.h"
 #include "tinynv.h"
 #include <stdio.h>
@@ -38,7 +34,7 @@ int main(int argc, char **argv) {
   tinynv_device_t d;
   if (tinynv_device_get(&d, 0) != TINYNV_OK) { fprintf(stderr, "bootrec: no device: %s\n", tinynv_last_error()); return 1; }
   uint64_t free_b = 0, total_b = 0;
-  // the first call that needs a booted card: it boots it (tinynv.c device_boot) and asks nothing more of it
+
   if (tinynv_mem_info(d, &free_b, &total_b) != TINYNV_OK) { fprintf(stderr, "bootrec: boot failed: %s\n", tinynv_last_error()); return 1; }
   tinynv_device_props_t p;
   if (tinynv_device_props(d, &p) == TINYNV_OK) fprintf(stderr, "bootrec: device %s\n", p.name);

@@ -1,7 +1,6 @@
-// Module C (docs/audit/C-bringup.md M1, M4): the memory manager's size arithmetic and its zeroing contract, on a fake
-// card (the stub test_mm uses, plus host memory the stub fills with 0xaa so "zeroed" is observable).
-// Each case runs in a child with a 5 s alarm, so the hang M1 describes is a failure of that case and not of the run.
-//   usage: test_mm_bounds [CASE...]
+
+
+
 #include "mmu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
@@ -34,7 +33,7 @@ static int dma_alloc(icd_dev_t *d, size_t size, icd_dma_t *out) {
   out->va = malloc(np * 4096);
   out->pages = calloc(np, sizeof(uint64_t));
   if (!out->va || !out->pages) return ICD_EFULL;
-  memset(out->va, 0xaa, np * 4096);   // what a reused host buffer may hold
+  memset(out->va, 0xaa, np * 4096);
   for (size_t i = 0; i < np; i++) out->pages[i] = 0x80000000ull + i * 4096;
   out->size = np * 4096;
   out->npages = np;
@@ -89,14 +88,14 @@ static int mapped(uint64_t va) {
   return tinynv_pt_walk_next(&w, &left, &off, 0, &run) > 0 && tinynv_pt_valid(&mm, &run.pt, run.idx);
 }
 
-// a positive control: an ordinary allocation is granted, covers the ask and is mapped at both ends
+
 static void control(void) {
   tinynv_vmap_t m;
   CHECK(!tinynv_mm_alloc_buffer(&mm, 3 << 20, 0, 0, 0, 1, 0, &m), "a 3 MB buffer was refused: %s", tinynv_last_error());
   CHECK(m.size >= (3u << 20) && mapped(m.va) && mapped(m.va + m.size - 4096), "the 3 MB buffer is not mapped");
   tinynv_vmap_free(&mm, &m);
 }
-// M1 probe vawrap: within 2 MB of 2^64 the size rounded to 0 and came back as success with nothing mapped
+
 static void buffer_near_2_64(void) {
   uint64_t sizes[] = {~0ull, ~0ull - (1ull << 20), 1ull << 63, TINYNV_MM_SIZE_MAX + 1};
   for (int i = 0; i < 4; i++) {
@@ -108,7 +107,7 @@ static void buffer_near_2_64(void) {
     if (!rc) tinynv_vmap_free(&mm, &m);
   }
 }
-// M1 probe va: for a size of 2^63 or more the alignment loop's `want` shifted to 0 and never stopped
+
 static void va_2_63(void) {
   CHECK(tinynv_mm_alloc_va(&mm, 1ull << 63, 0) == TINYNV_BAD_ADDR, "a 2^63 byte address range was granted");
   CHECK(tinynv_mm_alloc_va(&mm, ~0ull, 0) == TINYNV_BAD_ADDR, "a 2^64 - 1 byte address range was granted");
@@ -127,8 +126,7 @@ static void palloc_wrap(void) {
         "that rounds to 0 was granted");
 }
 
-// ---- M4 ----
-// physical memory past the window: take what lies below it first
+
 static void fill_window(void) {
   uint64_t top = mm.pa.base;
   while (top < WINDOW) {
@@ -169,10 +167,10 @@ static void buffer_zero_host(void) {
   CHECK(!dirty, "a host buffer asked for zeroed has %d non-zero bytes", dirty);
   tinynv_vmap_free(&mm, &m);
 }
-static void buffer_host_va_refused(void) {   // L11: the DMA buffer goes back when the address range is refused
+static void buffer_host_va_refused(void) {
   mm.wedged = 0;
   tinynv_vmap_t m;
-  // take the address space so the next range cannot be had
+
   for (uint64_t sz = TINYNV_MM_SIZE_MAX >> 1; sz >= 4096; sz >>= 1)
     while (tinynv_mm_alloc_va(&mm, sz, 4096) != TINYNV_BAD_ADDR) {}
   int before = dma_frees;
@@ -180,11 +178,11 @@ static void buffer_host_va_refused(void) {   // L11: the DMA buffer goes back wh
   CHECK(dma_frees == before + 1, "the host buffer was not given back (%d frees)", dma_frees - before);
 }
 
-// ---- H4: a collision is logged and classified ----
+
 static void h4_stale_ours(void) {
   tinynv_vmap_t a, b;
   CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "first buffer: %s", tinynv_last_error());
-  // a release path that forgot to unmap: the address goes back, the entries stay
+
   tinynv_va_ledger_free(a.va, a.size);
   tinynv_tlsf_release(mm.va, a.va);
   int rc = tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &b);
@@ -192,8 +190,8 @@ static void h4_stale_ours(void) {
   CHECK(strstr(tinynv_last_error(), "candidate b") != NULL, "not classified as a stale entry of ours: %s", tinynv_last_error());
 }
 static void h4_foreign_writer(void) {
-  // a second writer: an entry at the address the allocator will hand out next, to the top of video memory
-  const uint64_t next = 0x1000000000ull;   // the first address a fresh allocator hands out (mmu.c), never asked for here
+
+  const uint64_t next = 0x1000000000ull;
   tinynv_paddr_range_t r = {.paddr = VRAM - (64ull << 20), .size = 4096};
   CHECK(!tinynv_mm_map_range(&mm, mm.root_page_table, next, 4096, &r, 1, 0), "the foreign entry: %s", tinynv_last_error());
   tinynv_vmap_t b;
@@ -203,14 +201,12 @@ static void h4_foreign_writer(void) {
         "not classified as a foreign entry into the firmware's memory: %s", tinynv_last_error());
 }
 
-// H4 follow-up (the verifier's h4fp.c): a range this driver mapped, UNMAPPED AND FREED properly, then handed out again,
-// meets an entry someone else wrote there in between. Our entries were cleared, so this is not candidate b (ours left
-// behind); it was reported as b because the ledger only knew "freed".
+
 static void h4_freed_then_foreign(void) {
   tinynv_vmap_t a, b;
   CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "first buffer: %s", tinynv_last_error());
   uint64_t va = a.va;
-  tinynv_vmap_free(&mm, &a);   // the proper release: unmap, invalidate, ledger, address back
+  tinynv_vmap_free(&mm, &a);
   tinynv_paddr_range_t r = {.paddr = VRAM - (64ull << 20), .size = 4096};
   CHECK(!tinynv_mm_map_range(&mm, mm.root_page_table, va, 4096, &r, 1, 0), "the foreign entry: %s", tinynv_last_error());
   int rc = tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &b);
@@ -219,8 +215,7 @@ static void h4_freed_then_foreign(void) {
         "an entry written after our own were cleared is blamed on us: %s", tinynv_last_error());
 }
 
-// H4 follow-up: a valloc refused for want of video memory gave its address range back without telling the ledger,
-// which then held it as live, so a later collision there read "handed this address out twice".
+
 static void h4_refused_valloc(void) {
   tinynv_vmap_t big, b;
   CHECK(tinynv_mm_valloc(&mm, 1ull << 40, PAGE_SZ, 0, 0, &big) != 0, "a 1 TB allocation on a 32 GB card was granted");
@@ -233,9 +228,7 @@ static void h4_refused_valloc(void) {
         "a range given back by a refused allocation is still live in the ledger: %s", tinynv_last_error());
 }
 
-// H4 follow-up (the verifier's h4lost.c): on a lost session every read of the page tables answers all ones, which looks
-// like a valid page. It was counted as a collision and reported as "already mapped", and on the card run that would have
-// read as evidence for GSP-RM writing into our tables. A lost session reports the loss, and nothing is counted.
+
 static int lost_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
   (void)b; (void)off; memset(dst, 0xff, n); return ICD_ELOST;
 }
@@ -256,8 +249,8 @@ static void h4_lost_session(void) {
         !strstr(tinynv_last_error(), "candidate"), "a lost session was reported as a collision (rc %d, %u counted): %s",
         rc, mm.h4_collisions, tinynv_last_error());
 }
-// the same with the transport still answering: a window that reads all ones (a card that has fallen off the bus) holds
-// no entry this driver or GSP-RM could have written; the session is latched LOST, and nothing is counted
+
+
 static void h4_all_ones(void) {
   dev.vram.ptr = NULL;
   dev.vram.ops = &ones_ops;
@@ -268,12 +261,7 @@ static void h4_all_ones(void) {
         "state %d): %s", rc, mm.h4_collisions, icd_state(&stub_pci, NULL, 0), tinynv_last_error());
 }
 
-// H4, the second fresh verifier's sweep (h4new.c), widened to the other walk paths: the window goes away at every read
-// position of a 4 KB mapping, a multi-run mapping and an unmap,
-// either latched LOST by the transport (mode 2) or reading all ones with the transport unaware (mode 1, a card off the
-// bus), for both MMU generations, with and without an earlier mapping beside it. Every one must be reported as lost and
-// nothing counted. Before, 250 of the 480 were "AUDIT C-M3 ... corrupted or foreign entry", "a page where a table was
-// needed" or "already mapped".
+
 static uint8_t *sw_backing;
 static long sw_reads, sw_at;
 static int sw_mode;
@@ -295,9 +283,8 @@ static int sw_wr(const icd_bar_t *b, uint64_t off, const void *src, size_t n) {
   return ICD_OK;
 }
 static const struct icd_bar_ops sw_ops = {.rd = sw_rd, .wr = sw_wr};
-// op 0: map 4 KB at 0x1000000000 (the verifier's case); op 1: map 2 MB + 8 KB at 0x1000200000, a run of 2 MB entries
-// and then 4 KB ones; op 2: unmap a 4 KB mapping made before the cut. Every read position of each, measured by an uncut
-// run first.
+
+
 static int sweep_op(int op) {
   if (op == 2) return tinynv_mm_unmap_range(&mm, mm.root_page_table, 0x1000000000ull, 4096);
   tinynv_paddr_range_t r[2] = {{.paddr = 0x7000000, .size = op ? 2u << 20 : 4096}, {.paddr = 0x7400000, .size = 8192}};
@@ -349,7 +336,7 @@ static void h4_lost_sweep(void) {
             cases++;
             const char *msg = rc ? tinynv_last_error() : "";
             int lost = rc && strstr(msg, "lost") && icd_state(&stub_pci, NULL, 0) == ICD_ST_LOST;
-            int finished_first = !rc && used <= k;   // done before the window went away
+            int finished_first = !rc && used <= k;
             if (mm.h4_collisions != before || !(lost || finished_first)) {
               if (bad++ < 5) printf("  sweep ver %d op %d mode %d premap %d read %ld of %ld: rc %d, %u counted: %.160s\n", ver,
                                     op, m, premap, k, total, rc, mm.h4_collisions - before, rc ? msg : "(done)");
@@ -360,18 +347,18 @@ static void h4_lost_sweep(void) {
   printf("  h4_lost_sweep: %d cases\n", cases);
 }
 
-// ---- M3: a corrupted table pointer is not followed ----
+
 static void m3_corrupt_pde(void) {
   tinynv_vmap_t a;
   CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "buffer: %s", tinynv_last_error());
   tinynv_pt_t lv[TINYNV_MAX_PT_LEVELS];
   int n = 0;
   CHECK(!tinynv_mm_page_tables(&mm, mm.root_page_table, a.va, 4096, lv, &n) && n >= 2, "the table chain (%d)", n);
-  // a victim page of ordinary video memory inside the window, with something in it
+
   uint64_t victim = tinynv_mm_palloc(&mm, 4096, 4096, 0, TINYNV_REGION_VRAM);
   uint8_t *v = (uint8_t *)dev.vram.ptr + victim;
   memset(v, 0x5a, 4096);
-  // the parent of the leaf table now points at the victim, a plausible-looking entry
+
   const tinynv_pt_t *parent = &lv[n - 2];
   uint32_t idx = (uint32_t)((a.va / mm.pte_covers[parent->lv]) % mm.pte_cnt[parent->lv]);
   tinynv_pt_set_entry(&mm, parent, idx, victim, 1, 0, 1);
@@ -382,8 +369,7 @@ static void m3_corrupt_pde(void) {
   CHECK(mm.wedged, "the refused unmap did not stop further allocations");
 }
 
-// port-status open item (pt.c:352): the invalidate's acknowledgement read is refused. All ones has bit 31 set, so
-// without the transport check the wait spun its whole second and then blamed the MMU.
+
 static void invalidate_refused(void) {
   tinynv_vmap_t a;
   CHECK(!tinynv_mm_alloc_buffer(&mm, 4096, 0, 0, 0, 1, 0, &a), "buffer: %s", tinynv_last_error());
@@ -396,7 +382,7 @@ static void invalidate_refused(void) {
   CHECK(mm.wedged, "a teardown that was not confirmed did not stop further allocations");
 }
 
-// L12: an unaligned mapping is refused before any table is touched
+
 static void map_unaligned(void) {
   uint8_t *copy = malloc(WINDOW);
   if (!copy) return;

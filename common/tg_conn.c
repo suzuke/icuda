@@ -1,5 +1,5 @@
-// The stream engine: see tg_conn.h for the contract. Everything here is non-blocking I/O (O_NONBLOCK, set at init,
-// and MSG_DONTWAIT) waited on with poll() against an absolute deadline, so no syscall can outlast one.
+
+
 #include "tg_conn.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -19,9 +19,9 @@ _Static_assert(TG_PIPE_SLOTS == 64, "a token's low 6 bits are its slot");
 _Static_assert(TG_MAX_PAYLOAD % 4 == 0, "chunks keep server.c's 32-bit mmio_copy word-wise across them");
 _Static_assert(TG_OWED_MAX > TG_PIPE_SLOTS, "every split read in flight, plus a call, fits in the owed queue");
 
-enum { K_CALL = 1, K_READ };   // what an owed reply is for: the call waiting on it, or a split read's slot
-enum { S_FREE = 0, S_ISSUED, S_DONE, S_LOST };   // a split read's slot
-enum { FR_OK = 0, FR_BAD = 1 };  // rx_frame: a reply read whole, in contract or not (TG_E_DEAD: not read whole)
+enum { K_CALL = 1, K_READ };
+enum { S_FREE = 0, S_ISSUED, S_DONE, S_LOST };
+enum { FR_OK = 0, FR_BAD = 1 };
 
 uint64_t tg_now_ns(void) {
   struct timespec ts;
@@ -45,7 +45,7 @@ const char *tg_conn_state_name(int s) {
   }
 }
 
-// ---- the latch: the first cause wins, and stays ----
+
 static void latch(tg_conn_t *c, int st, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void latch(tg_conn_t *c, int st, const char *fmt, ...) {
   if (st == TG_CONN_BROKEN || st == TG_CONN_CLOSED) atomic_store(&c->drainable, 0);
@@ -59,7 +59,7 @@ static void latch(tg_conn_t *c, int st, const char *fmt, ...) {
 }
 static int latched(tg_conn_t *c) { return atomic_load_explicit(&c->state, memory_order_acquire) != TG_CONN_OK; }
 
-// ---- exclusion: one entrant per half; a second one touches nothing ----
+
 static int grab(_Atomic int *f) { int e = 0; return atomic_compare_exchange_strong(f, &e, 1); }
 static void drop(_Atomic int *f) { atomic_store(f, 0); }
 static int grab_both(tg_conn_t *c) {
@@ -69,8 +69,8 @@ static int grab_both(tg_conn_t *c) {
   return 1;
 }
 static void drop_both(tg_conn_t *c) { c->tx_holds_rx = 0; drop(&c->recv_busy); drop(&c->send_busy); }
-// The O_NONBLOCK tripwire (tg_conn.h, "THE FD IS THE ENGINE'S"): nonzero when something cleared it on the fd or a
-// copy. A failing fcntl (a closed fd) is let through: the I/O then fails and latches CLOSED, as it should.
+
+
 static int nb_lost(const tg_conn_t *c) {
   int fl = fcntl(c->fd, F_GETFL);
   return fl != -1 && !(fl & O_NONBLOCK);
@@ -99,9 +99,8 @@ void tg_conn_init(tg_conn_t *c, int fd) {
 #endif
   int fl = fcntl(fd, F_GETFD);
   if (fl != -1) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
-  // non-blocking for real: macOS ignores MSG_DONTWAIT on a unix socket's send, which blocks on a full socket (measured
-  // on Darwin 24.5). The low-water mark is pinned so a 33-byte header send stays all or nothing: with less free space
-  // than the header, space < lowat, and the kernel answers EAGAIN instead of sending part of it.
+
+
   fl = fcntl(fd, F_GETFL);
   if (fl != -1 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
   int lowat = 2048;
@@ -118,9 +117,7 @@ int tg_conn_state(tg_conn_t *c, char *why, size_t n) {
   return s;
 }
 
-// ---- waiting ----
-// 1 ready (or an error the next call will report), 0 the deadline passed (or the caller's cut descriptor is readable:
-// tg_conn_set_cut), -1 poll itself failed
+
 static int wait_io(tg_conn_t *c, short ev, uint64_t deadline) {
   for (;;) {
     uint64_t now = tg_now_ns();
@@ -128,20 +125,15 @@ static int wait_io(tg_conn_t *c, short ev, uint64_t deadline) {
     uint64_t ms = (deadline - now + 999999u) / 1000000u;
     struct pollfd p[2] = {{.fd = c->fd, .events = ev, .revents = 0}, {.fd = c->cut_fd, .events = POLLIN, .revents = 0}};
     int n = poll(p, c->cut_on ? 2 : 1, ms > INT_MAX ? INT_MAX : (int)ms);
-    if (n > 0 && c->cut_on && p[1].revents) return 0;   // cut: as at the deadline
+    if (n > 0 && c->cut_on && p[1].revents) return 0;
     if (n > 0) return 1;
-    if (n == 0) continue;   // the clock decides, not poll's rounding
+    if (n == 0) continue;
     if (errno == EINTR) { atomic_fetch_add(&c->n_eintr, 1); continue; }
     return -1;
   }
 }
 
-// ---- the send half ----
-// A send found the peer gone. server.c's refusal (server.c:192-196) may be waiting in the receive buffer: it sends
-// the message, then ends the session, so a write still going out meets a closed socket. When no reply has been read
-// yet and the receive half is this thread's (held, or free to take), read it there, so the cause kept is the refusal
-// and its message rather than the failed send. A receiver busy on another thread reads it itself, if it gets there
-// first; otherwise the cause is the failed send.
+
 static void refusal_probe(tg_conn_t *c) {
   int mine = c->tx_holds_rx;
   if (!mine && !grab(&c->recv_busy)) return;
@@ -149,14 +141,14 @@ static void refusal_probe(tg_conn_t *c) {
     tg_resp_t r;
     ssize_t k;
     do k = recv(c->fd, &r, sizeof(r), MSG_PEEK | MSG_DONTWAIT); while (k < 0 && errno == EINTR);
-    if (k == (ssize_t)sizeof(r) && tg_resp_refusal(&r)) (void)rx_frame(c, tg_now_ns() + 200000000ull);   // all there: the peer is gone
+    if (k == (ssize_t)sizeof(r) && tg_resp_refusal(&r)) (void)rx_frame(c, tg_now_ns() + 200000000ull);
   }
   if (!mine) drop(&c->recv_busy);
 }
-// Up to n bytes from p. >0 sent, 0 the deadline passed with nothing more sent, -1 the socket failed (latched CLOSED).
+
 static ssize_t tx_some(tg_conn_t *c, const void *p, size_t n, uint64_t deadline) {
   for (;;) {
-    // the owner's stop flag (tg_conn_set_stop), before every send: no new header, no further piece of a payload
+
     if (stopped(c)) { latch(c, TG_CONN_BROKEN, "the owner's stop flag is set: nothing more is sent"); return -1; }
     ssize_t k = send(c->fd, p, n, MSG_DONTWAIT | MSG_NOSIGNAL);
     if (k > 0) return k;
@@ -174,8 +166,8 @@ static ssize_t tx_some(tg_conn_t *c, const void *p, size_t n, uint64_t deadline)
     return -1;
   }
 }
-// The rest of the message in tx_*: the header from the engine's own copy, in sends of its own (one, unless the socket
-// is nearly full), then the payload from `payload`. 0 out whole, 1 the deadline passed, -1 the socket failed.
+
+
 static int tx_run(tg_conn_t *c, const uint8_t *payload, uint64_t deadline) {
   while (c->tx_hdr_sent < sizeof(tg_req_t)) {
     ssize_t k = tx_some(c, (const uint8_t *)&c->tx_q + c->tx_hdr_sent, sizeof(tg_req_t) - (size_t)c->tx_hdr_sent, deadline);
@@ -191,12 +183,11 @@ static int tx_run(tg_conn_t *c, const uint8_t *payload, uint64_t deadline) {
   atomic_store(&c->tx_partial, 0);
   return 0;
 }
-// One whole message (q passed tg_req_check; payload is its plen bytes). An answered one is queued as owed first, as
-// `kind` with sequence `seq`, so a receiver on another thread can match its reply. 0 sent whole, TG_E_FULL nothing
-// sent, TG_E_DEAD latched.
+
+
 static int send_msg(tg_conn_t *c, const tg_req_t *q, const void *payload, uint64_t plen, int kind, uint64_t seq, uint64_t deadline) {
   struct tg_owed *e = NULL;
-  // the session's first message: only its reply can be server.c's refusal (tg_resp_check's `first`)
+
   int set_first = atomic_load(&c->first_cmd) < 0;
   if (tg_req_answered(q->cmd)) {
     uint64_t t = atomic_load_explicit(&c->tail, memory_order_relaxed);
@@ -219,9 +210,9 @@ static int send_msg(tg_conn_t *c, const tg_req_t *q, const void *payload, uint64
   int rc = tx_run(c, payload, deadline);
   if (rc == 0) return 0;
   if (c->tx_hdr_sent == 0) {
-    // nothing of it went out: the stream is on a boundary, and no reply will come for it
+
     atomic_store(&c->tx_partial, 0);
-    if (set_first) atomic_store(&c->first_cmd, -1);   // the session's first message is still to come
+    if (set_first) atomic_store(&c->first_cmd, -1);
     if (e) { atomic_store_explicit(&e->dead, 1, memory_order_release); atomic_fetch_sub(&c->owed, 1); }
     if (rc > 0) latch(c, TG_CONN_LATE, "a send waited past its deadline with nothing of it sent (cmd %u)", q->cmd);
   } else if (rc > 0) {
@@ -231,7 +222,7 @@ static int send_msg(tg_conn_t *c, const tg_req_t *q, const void *payload, uint64
   return TG_E_DEAD;
 }
 
-// ---- the receive half ----
+
 static void close_rx_fds(tg_conn_t *c) {
   for (int i = 0; i < c->rx_nfds; i++) close(c->rx_fds[i]);
   c->rx_nfds = 0;
@@ -244,15 +235,15 @@ static void take_fds(tg_conn_t *c, struct msghdr *m) {
     for (size_t i = 0; i < n; i++) {
       int fd;
       memcpy(&fd, CMSG_DATA(h) + i * sizeof(int), sizeof(int));
-      int fl = fcntl(fd, F_GETFD);   // close-on-exec at once (no MSG_CMSG_CLOEXEC on macOS)
+      int fl = fcntl(fd, F_GETFD);
       if (fl != -1) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
       if (c->rx_nfds < TG_RX_FDS) c->rx_fds[c->rx_nfds++] = fd;
       else { close(fd); c->rx_ctrunc = 1; }
     }
   }
 }
-// Up to n bytes into p, never past the current reply, with any descriptors that come along. >0 bytes, 0 the deadline
-// passed, -1 the socket failed or ended (latched CLOSED).
+
+
 static ssize_t rx_some(tg_conn_t *c, void *p, size_t n, uint64_t deadline) {
   for (;;) {
     union { char b[CMSG_SPACE(TG_RX_FDS * sizeof(int))]; struct cmsghdr align; } cb;
@@ -285,8 +276,8 @@ static int rx_late(tg_conn_t *c) {
     latch(c, TG_CONN_DESYNC, "a reply stopped at its deadline mid-message: %llu bytes of it in hand", (unsigned long long)rx_progress(c));
   return TG_E_DEAD;
 }
-// The owed request the reply now in hand answers: the oldest one still live. Requests that never went out are
-// marked dead before anything is sent after them, so their entries are passed over here.
+
+
 static struct tg_owed *rx_match(tg_conn_t *c) {
   uint64_t t = atomic_load_explicit(&c->tail, memory_order_acquire);
   uint64_t h = atomic_load_explicit(&c->head, memory_order_relaxed);
@@ -298,13 +289,13 @@ static struct tg_owed *rx_match(tg_conn_t *c) {
   c->rx_idx = h;
   return &c->ring[h % TG_OWED_MAX];
 }
-// where the next tail bytes of entry e go: the waiting call's buffer, a split read's slot, or nowhere (dst NULL)
+
 static void rx_target(tg_conn_t *c, const struct tg_owed *e, const tg_resp_t *r, uint8_t **dst, size_t *room) {
   uint64_t off = c->rx_tail - c->rx_left;
   *dst = NULL;
   *room = 0;
-  if (off != c->rx_stored) return;   // a gap (the call gave up mid-tail): the rest goes nowhere
-  if (c->rx_refused) {   // the refusal's message, whole, for the cause (and the call's tail, at the hand-over)
+  if (off != c->rx_stored) return;
+  if (c->rx_refused) {
     if (off < sizeof(c->rx_msg)) { *dst = c->rx_msg + off; *room = sizeof(c->rx_msg) - (size_t)off; }
     return;
   }
@@ -317,7 +308,7 @@ static void rx_target(tg_conn_t *c, const struct tg_owed *e, const tg_resp_t *r,
     if (s->seq == e->seq && off < sizeof(s->val)) { *dst = s->val + off; *room = sizeof(s->val) - (size_t)off; }
   }
 }
-// The cause for server.c's refusal: its message, printable bytes only (it is the peer's), as far as `why` holds.
+
 static void latch_refused(tg_conn_t *c, uint64_t n) {
   char m[200];
   size_t k = n < sizeof(m) - 1 ? (size_t)n : sizeof(m) - 1;
@@ -325,13 +316,10 @@ static void latch_refused(tg_conn_t *c, uint64_t n) {
   m[k] = 0;
   latch(c, TG_CONN_CLOSED, "the server refused the session (server.c:192-196): %s", m);
 }
-// Read the reply at the head of the owed queue to its end (resuming one cut before) and hand it to what waits for it:
-// the call, a token's slot, or nobody (then any descriptor is closed). FR_OK in contract; FR_BAD read whole but out of
-// contract (latched PEER; the stream is on a boundary); TG_E_DEAD not read whole (deadline, framing, socket).
-// server.c's refusal, the session's first reply (server.c:192-196), is read whole and latches CLOSED: FR_OK when it
-// answers an owed request (handed over as a status-1 reply), TG_E_DEAD when it answers a posted first write.
+
+
 static int rx_frame(tg_conn_t *c, uint64_t deadline) {
-  uint8_t sink[16384];   // dropped bytes only
+  uint8_t sink[16384];
   while (c->rx_have < sizeof(tg_resp_t)) {
     ssize_t k = rx_some(c, c->rx_hdr + c->rx_have, sizeof(tg_resp_t) - (size_t)c->rx_have, deadline);
     if (k == 0) return rx_late(c);
@@ -341,13 +329,13 @@ static int rx_frame(tg_conn_t *c, uint64_t deadline) {
   tg_resp_t r;
   memcpy(&r, c->rx_hdr, sizeof(r));
   if (!c->rx_whole) {
-    int first = !c->rx_any;   // the session's first reply: only it can be the refusal
+    int first = !c->rx_any;
     c->rx_any = 1;
     struct tg_owed *e = NULL;
     tg_req_t q;
     if (first && tg_resp_refusal(&r) && atomic_load(&c->first_cmd) == CMD_MMIO_WRITE) {
-      // The session began with a posted write. server.c answers a write only with its refusal, so this reply is
-      // that write's, not the oldest owed request's (one sent after it, whose reply will never come).
+
+
       memset(&q, 0, sizeof(q));
       q.cmd = CMD_MMIO_WRITE;
       c->rx_noentry = 1;
@@ -394,7 +382,7 @@ static int rx_frame(tg_conn_t *c, uint64_t deadline) {
     if (dst != sink) c->rx_stored += (uint64_t)k;
     c->rx_left -= (uint64_t)k;
   }
-  // read whole: the descriptors, the verdict, then the hand-over
+
   int v = c->rx_verdict, fd = -1;
   const char *why = c->rx_why;
   int want = c->rx_want_fd ? 1 : 0;
@@ -419,7 +407,7 @@ static int rx_frame(tg_conn_t *c, uint64_t deadline) {
   }
   if (e && e->kind == K_CALL && c->call_on && e->seq == c->call_seq) {
     c->call_done = 1;
-    c->call_ok = v == TG_RESP_OK || refused;   // the refusal is a status-1 reply to the call; the latch follows
+    c->call_ok = v == TG_RESP_OK || refused;
     c->call_stored = stored;
     if (refused) {
       size_t n = c->call_tail ? (stored < c->call_cap ? (size_t)stored : c->call_cap) : 0;
@@ -450,10 +438,8 @@ static int rx_frame(tg_conn_t *c, uint64_t deadline) {
   }
   return FR_OK;
 }
-// Bytes on the socket while no reply is owed: nothing asked for them. Checked before a call so that they are not
-// taken as its reply (one MSG_PEEK; nothing is consumed). The one exception: when the session began with a posted
-// write and no reply has been read, they may be server.c's refusal of the session (server.c:192-196), which is
-// read whole (by the deadline) and latches CLOSED; anything else there latches BROKEN as before. 1 when it latched.
+
+
 static int rx_stray(tg_conn_t *c, uint64_t deadline) {
   if (atomic_load(&c->owed) || c->rx_have) return 0;
   char b;
@@ -469,8 +455,7 @@ static int rx_stray(tg_conn_t *c, uint64_t deadline) {
   return 0;
 }
 
-// ---- calls ----
-// one request and its reply, both halves held; earlier owed replies (split reads) land in their slots on the way
+
 static int call_held(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, size_t *tail_len, int *fd_out, uint64_t deadline) {
   uint64_t seq = ++c->next_seq;
   int s = send_msg(c, q, NULL, 0, K_CALL, seq, deadline);
@@ -494,7 +479,7 @@ static int call_held(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, void *tail, 
   if (tail_len) *tail_len = (size_t)c->call_stored;
   return r->status ? 1 : 0;
 }
-// argument checks shared by tg_call and tg_rescue_call; TG_E_INVAL before anything is touched
+
 static int call_args(const tg_req_t *q, tg_resp_t *r, void *tail, size_t cap, int *fd_out) {
   uint64_t pay;
   const char *why;
@@ -522,7 +507,7 @@ int tg_rescue_call(tg_conn_t *c, const tg_req_t *q, tg_resp_t *r, uint64_t deadl
   if (!grab_both(c)) return TG_E_BUSY;
   int rc;
   if (!atomic_load(&c->drainable)) rc = TG_E_DEAD;
-  else if (atomic_load(&c->owed) || c->rx_have || atomic_load(&c->tx_partial)) rc = TG_E_INVAL;   // drain first
+  else if (atomic_load(&c->owed) || c->rx_have || atomic_load(&c->tx_partial)) rc = TG_E_INVAL;
   else if (rx_stray(c, deadline)) rc = TG_E_DEAD;
   else rc = call_held(c, q, r, NULL, 0, NULL, NULL, deadline);
   drop_both(c);
@@ -534,21 +519,21 @@ int tg_mmio_write(tg_conn_t *c, uint32_t bar, uint64_t off, const void *src, uin
   if (bar >= TG_MAX_BARS || off > UINT64_MAX - len || (len && !src) || nb_lost(c)) return TG_E_INVAL;
   if (!grab(&c->send_busy)) return TG_E_BUSY;
   int rc = 0;
-  uint64_t done = 0;   // bytes of src in whole chunks
+  uint64_t done = 0;
   while (rc == 0 && done < len) {
-    // Before every chunk, with the send half held: the receive half, on another thread, may have latched the
-    // connection during the chunk before. Then nothing more goes out.
+
+
     if (latched(c)) { rc = TG_E_DEAD; break; }
     uint64_t n = len - done < TG_MAX_PAYLOAD ? len - done : TG_MAX_PAYLOAD;
     tg_req_t q = {.cmd = CMD_MMIO_WRITE, .dev_id = 0, .bar = bar, .arg0 = off + done, .arg1 = n, .arg2 = 0};
     uint64_t pay;
     const char *why;
-    // the same validation icudad applies: it cannot fail here (bar, wrap and n <= TG_MAX_PAYLOAD were checked above)
+
     if (tg_req_check(&q, &pay, &why) != TG_FORWARD || pay != n) { rc = TG_E_INVAL; break; }
     rc = send_msg(c, &q, (const uint8_t *)src + done, n, 0, 0, deadline);
     if (rc == 0) done += n;
   }
-  if (rc == 0 && latched(c)) rc = TG_E_DEAD;   // never success once latched, even with every byte out
+  if (rc == 0 && latched(c)) rc = TG_E_DEAD;
   if (sent) *sent = done;
   drop(&c->send_busy);
   return rc;
@@ -557,8 +542,8 @@ int tg_mmio_write(tg_conn_t *c, uint32_t bar, uint64_t off, const void *src, uin
 int tg_mmio_read(tg_conn_t *c, uint32_t bar, uint64_t off, void *dst, uint64_t len, uint64_t deadline) {
   if (bar >= TG_MAX_BARS || off > UINT64_MAX - len || (len && !dst) || nb_lost(c)) return TG_E_INVAL;
   if (!grab_both(c)) return TG_E_BUSY;
-  // Both halves are held for the whole loop, so only its own chunks can latch the connection, and a chunk that
-  // latches returns nonzero, which ends the loop: no chunk is sent after a latch.
+
+
   int rc = latched(c) || rx_stray(c, deadline) ? TG_E_DEAD : 0;
   for (uint64_t done = 0; rc == 0 && done < len;) {
     uint64_t n = len - done < TG_MAX_PAYLOAD ? len - done : TG_MAX_PAYLOAD;
@@ -578,7 +563,7 @@ int tg_read_issue(tg_conn_t *c, uint32_t bar, uint64_t off, uint32_t len, tg_tok
   tok->seq = 0;
   if (nb_lost(c)) return TG_E_INVAL;
   if (!grab(&c->send_busy)) return TG_E_BUSY;
-  // one message at most: the loop looks for a free slot and sends once (or stops at TG_E_FULL, nothing sent)
+
   int rc = latched(c) ? TG_E_DEAD : TG_E_FULL;
   for (int i = 0; rc == TG_E_FULL && i < TG_PIPE_SLOTS; i++) {
     int k = (int)((c->next_rd + (uint64_t)i) % TG_PIPE_SLOTS);
@@ -594,7 +579,7 @@ int tg_read_issue(tg_conn_t *c, uint32_t bar, uint64_t off, uint32_t len, tg_tok
     rc = send_msg(c, &q, NULL, 0, K_READ, t, deadline);
     if (rc == 0) { c->next_rd++; tok->seq = t; }
     else if (rc == TG_E_FULL || (!atomic_load(&c->tx_partial) && c->tx_hdr_sent == 0)) {
-      atomic_store(&s->st, S_FREE);   // nothing went out for it
+      atomic_store(&s->st, S_FREE);
       if (rc == TG_E_FULL) break;
     }
   }
@@ -608,18 +593,18 @@ int tg_read_take(tg_conn_t *c, tg_tok_t tok, void *dst, uint32_t len, uint64_t d
   struct tg_slot *s = &c->slots[tok.seq & (TG_PIPE_SLOTS - 1)];
   int rc;
   int st = atomic_load_explicit(&s->st, memory_order_acquire);
-  if (st == S_FREE || s->seq != tok.seq || s->len != len) rc = TG_E_INVAL;   // never issued, taken already, or reused
+  if (st == S_FREE || s->seq != tok.seq || s->len != len) rc = TG_E_INVAL;
   else if (latched(c)) rc = TG_E_DEAD;
   else {
     rc = FR_OK;
-    // a latch from the send half (another thread) stops it at the next reply boundary, as it stops a write
+
     while (atomic_load_explicit(&s->st, memory_order_acquire) == S_ISSUED && rc == FR_OK && !latched(c)) rc = rx_frame(c, deadline);
     st = atomic_load_explicit(&s->st, memory_order_acquire);
     if (st == S_DONE) {
       memcpy(dst, s->val, len);
       rc = s->status ? 1 : 0;
       atomic_store_explicit(&s->st, S_FREE, memory_order_release);
-    } else rc = TG_E_DEAD;   // latched: its own reply, or one before it, broke
+    } else rc = TG_E_DEAD;
   }
   drop(&c->recv_busy);
   return rc;
@@ -634,7 +619,7 @@ int tg_conn_drain(tg_conn_t *c, const void *payload, uint64_t plen, uint64_t dea
     if (c->tx_pay_sent < c->tx_pay_len && (!payload || plen != c->tx_pay_len)) rc = TG_E_INVAL;
     else if (tx_run(c, payload, deadline)) rc = TG_E_DEAD;
   }
-  // every owed reply read and dropped; one out of contract (PEER) is still read whole, so the drain goes on
+
   while (rc == 0 && (atomic_load(&c->owed) || c->rx_have)) rc = rx_frame(c, deadline) == TG_E_DEAD ? TG_E_DEAD : 0;
   if (rc == 0 && rx_stray(c, deadline)) rc = TG_E_DEAD;
   drop_both(c);
@@ -660,7 +645,7 @@ int tg_conn_progress(tg_conn_t *c, tg_progress_t *p) {
   return 0;
 }
 
-// ---- pipelining (tg_conn.h: tg_send_batch, tg_take_reply) ----
+
 _Static_assert(TG_BATCH_N < TG_OWED_MAX, "a batch's answered requests fit in the owed queue");
 
 int tg_send_batch(tg_conn_t *c, const tg_req_t *q, const void *const *payload, unsigned n, unsigned *sent, uint64_t deadline) {
@@ -692,7 +677,7 @@ int tg_send_batch(tg_conn_t *c, const tg_req_t *q, const void *const *payload, u
     if (pl[i]) memcpy(buf + start[i] + sizeof(tg_req_t), payload[i], (size_t)pl[i]);
     ent[i] = NULL;
     if (!tg_req_answered(q[i].cmd)) continue;
-    struct tg_owed *e = &c->ring[t % TG_OWED_MAX];   // queued before the send, as send_msg queues
+    struct tg_owed *e = &c->ring[t % TG_OWED_MAX];
     e->q = q[i];
     e->seq = ++c->next_seq;
     e->kind = K_CALL;
@@ -703,10 +688,10 @@ int tg_send_batch(tg_conn_t *c, const tg_req_t *q, const void *const *payload, u
     ent[i] = e;
   }
   if (set_first) atomic_store(&c->first_cmd, q[0].cmd);
-  // the whole batch as one message in tx_*, so that progress and the drain see a cut exactly as for one message
+
   atomic_store(&c->tx_partial, 1);
   uint64_t off = 0, total = start[n];
-  int st = 0;   // 0 out whole, 1 the deadline passed, -1 the socket failed (latched CLOSED)
+  int st = 0;
   while (off < total) {
     ssize_t k = tx_some(c, buf + off, (size_t)(total - off), deadline);
     if (k <= 0) { st = k == 0 ? 1 : -1; break; }
@@ -718,15 +703,15 @@ int tg_send_batch(tg_conn_t *c, const tg_req_t *q, const void *const *payload, u
   if (st == 0) {
     atomic_store(&c->tx_partial, 0);
   } else {
-    // the requests after the cut never went out: their owed entries are dead, passed over by the receiver
+
     unsigned from = off > start[whole] ? whole + 1 : whole;
     for (unsigned i = from; i < n; i++)
       if (ent[i]) { atomic_store_explicit(&ent[i]->dead, 1, memory_order_release); atomic_fetch_sub(&c->owed, 1); }
-    if (off == start[whole]) {   // on a boundary: nothing of q[whole] went out
+    if (off == start[whole]) {
       atomic_store(&c->tx_partial, 0);
       if (whole == 0 && set_first) atomic_store(&c->first_cmd, -1);
       if (st > 0) latch(c, TG_CONN_LATE, "a send waited past its deadline with nothing of it sent (cmd %u)", q[whole].cmd);
-    } else {   // q[whole] is cut: the engine's tx state says where, as for any message
+    } else {
       uint64_t in = off - start[whole];
       c->tx_q = q[whole];
       c->tx_hdr_sent = in < sizeof(tg_req_t) ? in : sizeof(tg_req_t);
@@ -747,15 +732,14 @@ int tg_take_reply(tg_conn_t *c, tg_req_t *q, tg_resp_t *r, void *tail, size_t ca
   if (tail_len) *tail_len = 0;
   if (fd_out) *fd_out = -1;
   if (r) memset(r, 0, sizeof(*r));
-  // No O_NONBLOCK tripwire here (one fcntl per reply, which on a pipelined burst cost as much as the reads): this call
-  // only receives, and every receive is recvmsg(MSG_DONTWAIT), which macOS honours on a blocking socket too (only a
-  // send ignores it, tg_conn_init), each wait a poll bounded by the deadline. Nothing here can block past it.
+
+
   if (!q || !r) return TG_E_INVAL;
   if (!grab(&c->recv_busy)) return TG_E_BUSY;
   int rc = TG_E_DEAD;
   struct tg_owed *e = latched(c) || c->rx_have ? NULL : rx_match(c);
   if (!latched(c) && !c->rx_have) {
-    if (!e || e->kind != K_CALL) rc = TG_E_INVAL;   // nothing owed, or a split read is next
+    if (!e || e->kind != K_CALL) rc = TG_E_INVAL;
     else {
       *q = e->q;
       if ((q->cmd == CMD_MAP_SYSMEM_FD && !fd_out) || (q->cmd == CMD_MMIO_READ && q->arg1 && (!tail || cap < q->arg1))) rc = TG_E_INVAL;
@@ -793,17 +777,17 @@ int tg_take_ready(tg_conn_t *c, tg_reply_t *out, unsigned max, uint8_t *buf, siz
   if (!out || !buf || cap < sizeof(tg_resp_t)) return TG_E_INVAL;
   if (!grab(&c->recv_busy)) return TG_E_BUSY;
   int rc = 0;
-  // only on a boundary, in step, past the session's first reply (only that one can be server.c's refusal)
+
   if (latched(c) || c->rx_have || !c->rx_any || !max) { drop(&c->recv_busy); return latched(c) ? TG_E_DEAD : 0; }
   ssize_t k;
   do k = recv(c->fd, buf, cap, MSG_PEEK | MSG_DONTWAIT); while (k < 0 && errno == EINTR);
-  if (k < (ssize_t)sizeof(tg_resp_t)) { drop(&c->recv_busy); return 0; }   // nothing whole yet, or the socket's news: the take sees it
+  if (k < (ssize_t)sizeof(tg_resp_t)) { drop(&c->recv_busy); return 0; }
   uint64_t t = atomic_load_explicit(&c->tail, memory_order_acquire), h = atomic_load_explicit(&c->head, memory_order_relaxed);
   uint64_t off = 0, last = h;
   unsigned n = 0;
   for (; h < t && n < max; h++) {
     struct tg_owed *e = &c->ring[h % TG_OWED_MAX];
-    if (atomic_load_explicit(&e->dead, memory_order_acquire)) continue;   // never went out: passed over, as rx_match does
+    if (atomic_load_explicit(&e->dead, memory_order_acquire)) continue;
     if (e->kind != K_CALL || e->q.cmd == CMD_MAP_SYSMEM_FD || (uint64_t)k - off < sizeof(tg_resp_t)) break;
     tg_resp_t r;
     memcpy(&r, buf + off, sizeof(r));
@@ -820,7 +804,7 @@ int tg_take_ready(tg_conn_t *c, tg_reply_t *out, unsigned max, uint8_t *buf, siz
     last = h + 1;
   }
   if (!n) { drop(&c->recv_busy); return 0; }
-  // exactly those bytes, which are in the socket (the peek saw them, and this half is the only reader)
+
   uint64_t got = 0;
   int fds = 0;
   while (got < off) {
@@ -835,7 +819,7 @@ int tg_take_ready(tg_conn_t *c, tg_reply_t *out, unsigned max, uint8_t *buf, siz
       close_rx_fds(c);
       c->rx_ctrunc = 0;
     }
-    if (g <= 0) {   // cannot happen with the bytes peeked; if it does, the stream is mid-reply for good
+    if (g <= 0) {
       latch(c, TG_CONN_BROKEN, "a burst of replies peeked whole could not be read (%s)", g < 0 ? strerror(errno) : "end of file");
       drop(&c->recv_busy);
       return TG_E_DEAD;

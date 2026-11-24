@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fetch the pinned llama.cpp checkout.  --from makes the operation fully offline.
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

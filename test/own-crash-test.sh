@@ -1,13 +1,6 @@
 #!/bin/bash
-# make test-own-crash: the supervisor (icuda-supervise) on mocks. icudad is killed by SIGKILL, SIGSEGV and SIGABRT while
-# a client (card_fakeclient dma) has turned bus mastering on and mapped DMA: the one-shot clear must run at once and
-# verify, and the mock must end with bit 2 clear, in a session after icudad's. Then: a forwarded stop (exit 0, no
-# clear after), the stop grace (icudad WEDGED on a card that keeps bit 2: SIGKILL, the clear, exit 3), the clear first
-# (bus mastering left on before icudad starts), a stop during the clear first, and the setups it refuses.
-# Everything runs in a fresh /tmp directory (socket paths must fit sun_path); the only processes it signals are the
-# ones it started (mocks, supervisors, the clients), by pid, and icudad by the pid the supervisor logged. The real
-# server's socket is never connected to: the one --real case is a refusal before anything connects.
-#   usage: test/own-crash-test.sh BUILD_DIR
+
+
 set -u
 B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 D=$(mktemp -d /tmp/icuda-owncrash.XXXXXX)
@@ -19,8 +12,8 @@ trap cleanup EXIT
 echo "test-own-crash: working in $D"
 for x in mock_tg icudad icuda-bmclear icuda-supervise icuda-supervise-watchfail card_fakeclient; do [ -x "$B/$x" ] || { echo "test-own-crash: $B/$x missing"; exit 1; }; done
 TG_BEFORE=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server' | tr '\n' ' ')
-# a killed icudad under ASan/UBSan must die by the signal, not write a sanitizer report about it (test-asan fails on
-# any report): its SEGV/ABRT/BUS handlers off for the processes this test starts; every other ASan option is kept
+
+
 export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}handle_segv=0:handle_abort=0:handle_sigbus=0"
 
 has() { grep -q -- "$2" "$1" 2>/dev/null; }
@@ -48,11 +41,11 @@ wait_exit() {   # wait_exit PID MS: its status in ST (124 if it did not exit in 
   while [ "$(now_ms)" -lt $end ]; do kill -0 "$1" 2>/dev/null || { wait "$1"; ST=$?; return 0; }; sleep 0.05; done
   ST=124; return 1
 }
-# the line numbers in the mock's log: icudad's session ends, then the clear's session's write (the order the checks need)
+
 line_of() { grep -n -- "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
 line_after() { awk -v n="$2" -v p="$3" 'NR > n && index($0, p) { print NR; exit }' "$1"; }
 
-# ---- the gap this closes: icudad killed with no supervisor leaves the card with bus mastering on ----
+
 echo "BASELINE: icudad alone, SIGKILLed while the client runs with bus mastering on: nobody clears"
 start_mock base
 "$B/icudad" --listen "$D/base.i.sock" --upstream "$D/base.sock" 2>"$D/base.icudad.log" &
@@ -67,7 +60,7 @@ check 'has "$D/base.mock.log" "BUS MASTER ON" && [ "$(last_cmd "$D/base.mock.log
   "the mock is left with bus mastering on and nobody comes to clear it (the panic stand-in)"
 kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null; kill $MPID; wait $MPID 2>/dev/null
 
-# ---- icudad killed under the supervisor, a client mid-"decode" with bus mastering on and DMA mapped ----
+
 for sig in KILL SEGV ABRT; do
   n=crash$sig
   echo "$sig: icudad killed while the client runs with bus mastering on"
@@ -127,7 +120,7 @@ kill -KILL "$SPID"; wait "$SPID" 2>/dev/null
 wait_for "$D/orphan.sup.log" "supervisor exited" 3500
 wait_for "$D/orphan.sup.log" "bus master off and read back; closing the upstream" 3500
 check 'has "$D/orphan.sup.log" "supervisor exited" && [ "$(last_cmd "$D/orphan.mock.log")" = 0x0002 ] && ! has "$D/orphan.mock.log" "BUS MASTER ON"' "orphan detects the death and clears before its session ends"
-# If a regression leaves this test's child alive, identify it by its private listen path before cleanup.
+
 case "$(ps -ww -o command= -p "$IP" 2>/dev/null)" in
   *"$B/icudad"*"$D/orphan.i.sock"*) kill -KILL "$IP" 2>/dev/null ;;
 esac
@@ -159,7 +152,7 @@ sup first -- "$B/icudad" --listen "$D/first.i.sock"
 wait_for "$D/first.sup.log" "icudad started, pid" 5000
 C=$(line_of "$D/first.sup.log" "one-shot clear exited 0"); S=$(line_of "$D/first.sup.log" "icudad started")
 check '[ -n "$C" ] && [ -n "$S" ] && [ "$C" -lt "$S" ] && has "$D/first.mock.log" "PCI_COMMAND=0x0002 after CFG_WRITE"' "cleared (0x0006 -> 0x0002) before icudad started"
-# The supervisor's spawn log is not readiness: the child can still have default SIGTERM handling, especially under ASan.
+
 for _ in $(seq 1 300); do [ -S "$D/first.i.sock" ] && break; sleep 0.01; done
 check '[ -S "$D/first.i.sock" ]' "icudad is ready to handle a stop"
 kill -TERM $SPID; wait_exit $SPID 10000
@@ -226,7 +219,7 @@ kill -TERM "$SPID"
 wait_exit "$SPID" 3500
 check '[ "$ST" = 0 ] && has "$D/watchfail.sup.log" "SIGTERM received: passed on to icudad"' "failed process watch still forwards stop and reaps child (got $ST)"
 if [ "$ST" = 124 ]; then
-  # Both were started by this test; do not leave an unsupervised mock child behind on the red implementation.
+
   [ -n "$IP" ] && kill -KILL "$IP" 2>/dev/null
   kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
 fi

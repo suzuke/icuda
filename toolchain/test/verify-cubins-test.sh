@@ -1,8 +1,6 @@
 #!/bin/bash
-# toolchain/test/verify-cubins-test.sh - verify-cubins.sh must refuse a bad manifest or a path that leaves the tree.
-# New file. Cases from the verifier's review of f314381: duplicate rows, '..' and absolute paths, a symlinked parent.
-# Usage: verify-cubins-test.sh [<directory holding verify-cubins.sh, lib.sh and pins.env>]   (default: toolchain/)
-# Runs on synthetic files in a mktemp -d directory; touches nothing else. Prints "N checks run, F failed".
+
+
 set -u
 case "${1:-}" in -h|--help) sed -n '/^# [a-z]*\//,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0;; esac
 tool=${1:-$(cd "$(dirname "$0")/.." && pwd -P)}

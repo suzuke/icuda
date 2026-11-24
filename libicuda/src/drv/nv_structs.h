@@ -1,15 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/src/nv_structs.h.
-// Audit: none (no audit read this file; not reviewed: listed in libicuda/docs/port-status.md) (NVIDIA structure layouts; test_headers pins them against NVIDIA's tree).
-// Port (phase 1b skeleton): moved onto icuda_pci.h per libicuda/docs/transport.md; audit findings are NOT fixed here.
-// Lines the port had to touch that carry a finding say so with an "AUDIT <module>-<id>" marker
-// (libicuda/docs/port-status.md). Macuda line numbers in markers and audits refer to the origin file.
-// The structures the GPU's firmware reads out of host memory during boot, declared so the driver can build them.
-//
-// These are NVIDIA's, from open-gpu-kernel-modules at the pinned commit. They are re-declared here rather than included
-// so the library still builds on a machine that has not fetched the 108 MB tree; test/test_headers.c includes the real
-// headers and asserts every size and offset used here against them, so a re-declaration that drifts breaks the build
-// rather than the boot. Offsets are pinned below with static assertions for the same reason: a compiler that lays one of
-// these out differently must fail here, not hand the firmware a structure it will read as garbage and refuse to sign.
+
+
 #ifndef TINYNV_NV_STRUCTS_H
 #define TINYNV_NV_STRUCTS_H
 #include <stdint.h>
@@ -18,20 +9,18 @@
 #define TINYNV_AT(t, f, n) _Static_assert(offsetof(t, f) == (n), #t "." #f " is not where the oracle puts it")
 #define TINYNV_SIZE(t, n) _Static_assert(sizeof(t) == (n), #t " is not the size the oracle gives it")
 
-// how the firmware should reach an address we hand it. everything the boot path passes lives in coherent host memory.
+
 #define TINYNV_GSP_DMA_TARGET_COHERENT_SYSTEM 1
 
 #define TINYNV_NVDM_TYPE_COT 0x14
 
-// --- the chain of trust message -----------------------------------------------------------------------------------
-// Sent to the FSP to authorise the GSP firmware: where the boot image is, what it hashes to, and who signed it. Packed,
-// because the FSP reads it off the wire with no padding.
+
 #pragma pack(push, 1)
 typedef struct {
   uint16_t version, size;
   uint64_t gspFmcSysmemOffset, frtsSysmemOffset;
   uint32_t frtsSysmemSize;
-  uint64_t frtsVidmemOffset; // counted from the end of video memory, not the start
+  uint64_t frtsVidmemOffset;
   uint32_t frtsVidmemSize;
   uint32_t hash384[12], publicKey[96], signature[96];
   uint64_t gspBootArgsSysmemOffset;
@@ -45,11 +34,11 @@ TINYNV_AT(tinynv_cot_payload_t, publicKey, 84);
 TINYNV_AT(tinynv_cot_payload_t, signature, 468);
 TINYNV_AT(tinynv_cot_payload_t, gspBootArgsSysmemOffset, 852);
 
-// --- what the boot firmware is told when it starts ------------------------------------------------------------------
+
 typedef struct { uint32_t regkeys; } tinynv_gsp_fmc_init_params_t;
 
 typedef struct {
-  uint32_t target;        // which aperture gspRmDescOffset is in
+  uint32_t target;
   uint32_t gspRmDescSize;
   uint64_t gspRmDescOffset;
   uint64_t wprCarveoutOffset;
@@ -81,9 +70,7 @@ TINYNV_AT(tinynv_gsp_fmc_boot_params_t, bootGspRmParams, 8);
 TINYNV_AT(tinynv_gsp_fmc_boot_params_t, gspRmParams, 40);
 TINYNV_AT(tinynv_gsp_fmc_boot_params_t, gspSpdmParams, 56);
 
-// --- where GSP-RM's own firmware is -------------------------------------------------------------------------------
-// The descriptor the boot firmware reads to find the rest of GSP-RM. NVIDIA declares several of these fields in a union;
-// this is the arm the boot path fills, and the rest is zero, which is what the oracle writes.
+
 #define TINYNV_GSP_FW_WPR_META_MAGIC 0xdc3aae21371a60b3ull
 #define TINYNV_GSP_FW_WPR_META_REVISION 1
 typedef struct {
@@ -122,7 +109,7 @@ TINYNV_AT(tinynv_wpr_meta_t, vgaWorkspaceSize, 192);
 TINYNV_AT(tinynv_wpr_meta_t, pmuReservedSize, 244);
 TINYNV_AT(tinynv_wpr_meta_t, verified, 248);
 
-// --- the message queue GSP-RM answers on --------------------------------------------------------------------------
+
 typedef struct {
   uint32_t version, size, msgSize, msgCount, writePtr, flags, rxHdrOff, entryOff;
 } tinynv_msgq_tx_header_t;
@@ -150,7 +137,7 @@ TINYNV_AT(tinynv_gsp_args_cached_t, gpuInstance, 44);
 TINYNV_AT(tinynv_gsp_args_cached_t, bDmemStack, 48);
 TINYNV_AT(tinynv_gsp_args_cached_t, profilerArgs, 56);
 
-// --- the memory regions the GSP operating system is handed ---------------------------------------------------------
+
 #define TINYNV_LIBOS_MEMORY_REGION_CONTIGUOUS 1
 #define TINYNV_LIBOS_MEMORY_REGION_LOC_SYSMEM 1
 #define TINYNV_LIBOS_MEMORY_REGION_RADIX_PAGE_LOG2 12
@@ -163,10 +150,8 @@ TINYNV_AT(tinynv_libos_region_t, pa, 8);
 TINYNV_AT(tinynv_libos_region_t, kind, 24);
 TINYNV_AT(tinynv_libos_region_t, loc, 25);
 
-// --- the messages the driver and GSP-RM exchange -------------------------------------------------------------------
-// Each message sits in one or more page-sized slots of a ring. An element header carries the sequence number, the slot
-// count and a checksum over the whole record; inside it is the message header, and after that the payload.
-#define TINYNV_MSG_SIGNATURE_VALID 0x43505256u // "VRPC" read the other way round
+
+#define TINYNV_MSG_SIGNATURE_VALID 0x43505256u
 #define TINYNV_MSG_RESULT_PENDING 0xffffffffu
 #define TINYNV_MSG_HEADER_VERSION (3u << 24)
 
@@ -180,7 +165,7 @@ TINYNV_AT(tinynv_libos_region_t, loc, 25);
 #define TINYNV_MSG_EVENT_OS_ERROR_LOG 4102
 
 typedef struct {
-  uint8_t authTagBuffer[16], aadBuffer[16]; // confidential computing only; zero here
+  uint8_t authTagBuffer[16], aadBuffer[16];
   uint32_t checkSum, seqNum, elemCount, padding;
 } tinynv_msg_element_t;
 TINYNV_SIZE(tinynv_msg_element_t, 48);
@@ -196,8 +181,7 @@ TINYNV_AT(tinynv_msg_header_t, length, 8);
 TINYNV_AT(tinynv_msg_header_t, function, 12);
 TINYNV_AT(tinynv_msg_header_t, rpc_result, 16);
 
-// What GSP-RM is told about the machine it is running in. Only the fields the driver fills are named; the rest is a hole
-// that stays zero, and test_headers.c checks each named one against NVIDIA's own definition.
+
 typedef struct {
   uint64_t gpuPhysAddr, gpuPhysFbAddr, gpuPhysInstAddr, gpuPhysIoAddr;
   uint64_t nvDomainBusDeviceFunc;
@@ -217,7 +201,7 @@ TINYNV_AT(tinynv_gsp_system_info_t, PCIDeviceID, 88);
 TINYNV_AT(tinynv_gsp_system_info_t, PCIRevisionID, 96);
 TINYNV_AT(tinynv_gsp_system_info_t, bIsPassthru, 840);
 
-// The driver's registry, which is how a handful of behaviours are turned on inside GSP-RM.
+
 #define TINYNV_REGISTRY_TYPE_DWORD 1
 typedef struct { uint32_t size, numEntries; } tinynv_registry_table_t;
 TINYNV_SIZE(tinynv_registry_table_t, 8);
@@ -226,17 +210,15 @@ TINYNV_SIZE(tinynv_registry_entry_t, 16);
 TINYNV_AT(tinynv_registry_entry_t, type, 4);
 TINYNV_AT(tinynv_registry_entry_t, data, 8);
 TINYNV_AT(tinynv_registry_entry_t, length, 12);
-// rpc_unloading_guest_driver_v1F_07 (generated/g_rpc-structures.h): what GSP-RM is told when the driver is going away.
-// Two NvBools and a level; the oracle sends 0, 0 and bit 6 (__GPU_STATE_FLAGS_FAST_UNLOAD), and so does this.
+
+
 typedef struct { uint8_t bInPMTransition, bGc6Entering, _pad[2]; uint32_t newLevel; } tinynv_unloading_guest_driver_t;
 TINYNV_SIZE(tinynv_unloading_guest_driver_t, 8);
 TINYNV_AT(tinynv_unloading_guest_driver_t, bGc6Entering, 1);
 TINYNV_AT(tinynv_unloading_guest_driver_t, newLevel, 4);
 
-// --- the resource manager's objects ---------------------------------------------------------------------------------
-// Everything the GPU does is an object in a tree inside GSP-RM: a client at the root, a device under it, a subdevice for
-// the physical chip, an address space, channels. The driver creates them by remote call and refers to them by handle.
-#define TINYNV_RM_PRIV_ROOT 0xc1e00004u // the handle GSP-RM expects the privileged client to use
+
+#define TINYNV_RM_PRIV_ROOT 0xc1e00004u
 #define TINYNV_RM_FIRST_HANDLE 0xcf000000u
 
 #define TINYNV_MSG_FUNCTION_GSP_RM_CONTROL 76
@@ -247,25 +229,10 @@ TINYNV_AT(tinynv_unloading_guest_driver_t, newLevel, 4);
 #define TINYNV_CLASS_SUBDEVICE 0x2080
 #define TINYNV_CLASS_VASPACE 0x90f1
 
-// Freeing one object. NVOS00_PARAMETERS in NVIDIA's nvos.h, and the whole of it: an object is named by the client it
-// belongs to, its parent, and itself. Nothing else crosses, which is why a guest can ask for a free without either side
-// keeping a translation table - the handles mean the same thing on both.
-// Sensors, as the card reports them.
-//
-// GSP-RM writes this structure into host memory we allocate and hand it, then refreshes it on a timer of our choosing.
-// So reading a temperature costs a load rather than a message, which matters here more than it would elsewhere: on this
-// backend every register read is a round trip to another process.
-//
-// Transcribed from class/cl00de.h in the pinned tree. The whole structure is here rather than the four fields anyone
-// cares about, because the offsets of those four depend on everything in front of them - and every size and offset the
-// driver uses is asserted against the real header in test_headers.c, which is the only reason transcribing it is safe.
-//
-// NOT here, because NVIDIA does not publish it: fan speed. ctrl2080fan.h and ctrl2080thermal.h ship as empty stubs, and
-// there is no fan field anywhere in this structure. Temperature, power, clocks and utilisation are the whole of what a
-// card will tell us.
+
 #define TINYNV_CLASS_USER_SHARED_DATA 0x00de
 
-// Which groups the firmware should poll. Passed at allocation and again in the poll control.
+
 #define TINYNV_RUSD_POLL_CLOCK   0x1
 #define TINYNV_RUSD_POLL_PERF    0x2
 #define TINYNV_RUSD_POLL_MEMORY  0x4
@@ -273,17 +240,7 @@ TINYNV_AT(tinynv_unloading_guest_driver_t, newLevel, 4);
 #define TINYNV_RUSD_POLL_THERMAL 0x10
 #define TINYNV_RUSD_POLL_PCI     0x20
 
-// Hand the firmware the buffer, and tell it what to keep fresh. Both are subdevice controls, which is a thing this
-// driver already does ten of.
-// What GSP-RM has to allocate from, which this driver has never asked and has been reasoning about.
-//
-// Session C bisected a guest's virtual reservation to a ceiling of exactly 2 MiB - which is one 4 KB page table's
-// worth of coverage at the small page size, 512 entries of eight bytes. That arithmetic says the thing backing a
-// reservation gets one page and cannot get a second, and the obvious explanation is that GSP-RM has nothing to
-// allocate page tables from, because nothing in our bring-up ever gives it a heap and nothing has ever needed one:
-// libtinynv allocates every byte itself and hands over descriptors.
-//
-// That explanation is an inference. This is the control that measures it instead.
+
 #define TINYNV_CTRL_GET_GSP_RM_FREE_HEAP 0x20800aeb
 typedef struct { uint64_t freeHeapSize; } tinynv_gsp_free_heap_t;
 TINYNV_SIZE(tinynv_gsp_free_heap_t, 8);
@@ -294,10 +251,7 @@ typedef struct { uint64_t physAddr; } tinynv_rusd_init_t;
 typedef struct { uint64_t polledDataMask; uint32_t pollFrequencyMs; } tinynv_rusd_poll_t;
 typedef struct { uint64_t polledDataMask; } tinynv_rusd_alloc_t;
 
-// Each field is a timestamp followed by its contents. Read the timestamp, copy, read it again: if it changed, the
-// firmware was writing while we read and it has to be retried. A timestamp of zero means the reading is not available
-// on this platform, which is how we will find out whether a card in an enclosure reports temperature at all rather
-// than assuming it does.
+
 #define TINYNV_RUSD_TS_INVALID  0ull
 #define TINYNV_RUSD_TS_WRITING  0xffffffffffffffffull
 #define TINYNV_RUSD_SEQ_START   0xff00000000000000ull
@@ -306,7 +260,7 @@ typedef struct { uint64_t ts; uint32_t bar1Size, bar1AvailSize; } tinynv_rusd_ba
 typedef struct { uint64_t ts; uint64_t totalPmaMemory, freePmaMemory; } tinynv_rusd_pma_t;
 typedef struct { uint64_t ts; uint32_t shadowErrContVal; } tinynv_rusd_errcont_t;
 typedef struct { uint64_t ts; uint8_t bCtxswLoggingEnabled; } tinynv_rusd_gr_t;
-typedef struct { uint64_t ts; uint32_t targetClkMHz[4]; } tinynv_rusd_clk_t;   // graphics, memory, video, sm
+typedef struct { uint64_t ts; uint32_t targetClkMHz[4]; } tinynv_rusd_clk_t;
 typedef struct { uint64_t ts; uint32_t reasonMask; } tinynv_rusd_throttle_t;
 typedef struct { uint32_t clkPercentBusy, samplingPeriodUs; } tinynv_rusd_engutil_t;
 typedef struct { uint64_t ts; uint32_t gpuPercentBusy, memoryPercentBusy; tinynv_rusd_engutil_t engUtil[4]; }
@@ -316,7 +270,7 @@ typedef struct { uint64_t correctedVolatile, correctedAggregate, uncorrectedVola
   tinynv_rusd_memerr_t;
 typedef struct { uint64_t ts; tinynv_rusd_memerr_t count[3]; } tinynv_rusd_ecc_t;
 typedef struct { uint64_t ts; uint32_t requestedmW, enforcedmW; } tinynv_rusd_powerlimit_t;
-// Signed fixed point with eight fractional bits, so 256ths of a degree celsius. NvTemp in nvfixedtypes.h.
+
 typedef struct { uint64_t ts; int32_t temperature; } tinynv_rusd_temp_t;
 typedef struct { uint32_t histogramMax, histogramHigh, histogramPartial, histogramLow, histogramNone,
                  correctableRows, uncorrectableRows; uint8_t isPending, hasFailureOccurred; } tinynv_rusd_remapinfo_t;
@@ -336,7 +290,7 @@ typedef struct {
   tinynv_rusd_ecc_t memEcc;
   tinynv_rusd_pstate_t perfCurrentPstate;
   tinynv_rusd_powerlimit_t powerLimitGpu;
-  tinynv_rusd_temp_t temperatures[2];   // gpu, then memory
+  tinynv_rusd_temp_t temperatures[2];
   tinynv_rusd_remap_t memRowRemap;
   tinynv_rusd_avgpwr_t avgPowerUsage;
   tinynv_rusd_instpwr_t instPowerUsage;
@@ -382,8 +336,7 @@ TINYNV_AT(tinynv_vaspace_alloc_t, vaSize, 8);
 TINYNV_AT(tinynv_vaspace_alloc_t, bigPageSize, 32);
 TINYNV_AT(tinynv_vaspace_alloc_t, vaBase, 40);
 
-// The engines the chip has, and which runlist each is on. A channel has to be created against the right runlist, so this
-// table is the first thing the driver asks GSP-RM about once the object tree exists.
+
 #define TINYNV_CTRL_CMD_FIFO_GET_DEVICE_INFO_TABLE 0x20801112u
 #define TINYNV_FIFO_DEVICE_ENTRIES 32
 #define TINYNV_FIFO_ENGINE_DATA 16
@@ -405,8 +358,7 @@ typedef struct {
 TINYNV_SIZE(tinynv_fifo_device_info_t, 3212);
 TINYNV_AT(tinynv_fifo_device_info_t, entries, 12);
 
-// The tables the driver has already built, handed to GSP-RM so that both sides walk the same tree from the start rather
-// than discovering each other's later.
+
 #define TINYNV_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES 0x90f10106u
 #define TINYNV_MAX_PDE_LEVELS 6
 typedef struct { uint64_t physAddress, size; uint32_t aperture; uint8_t pageShift, _pad[3]; } tinynv_pde_level_t;
@@ -425,25 +377,18 @@ TINYNV_AT(tinynv_copy_pdes_t, pageSize, 8);
 TINYNV_AT(tinynv_copy_pdes_t, numLevelsToCopy, 32);
 TINYNV_AT(tinynv_copy_pdes_t, levels, 40);
 
-// --- a channel ------------------------------------------------------------------------------------------------------
-// Work reaches the GPU through a channel: a ring of pointers to command buffers, plus several small areas GSP-RM keeps
-// the channel's state in. The classes are per architecture; these are Blackwell's.
-// One set per architecture, and an object allocated under the wrong one does not fail cleanly: GSP-RM accepts the
-// allocation and the engine then answers to methods the driver is not sending. dev.c picks the set from the chip and
-// puts it in tinynv_dev_t, so nothing here is reachable without having chosen.
+
 #define TINYNV_CLASS_GPFIFO_AMPERE      0xc56f
 #define TINYNV_CLASS_COMPUTE_AMPERE     0xc7c0
 #define TINYNV_CLASS_DMA_COPY_AMPERE    0xc7b5
 #define TINYNV_CLASS_COMPUTE_ADA        0xc9c0
-// the class the descriptor generation turns on: at or above this, a launch descriptor is v5; below it, v3
+
 #define TINYNV_CLASS_COMPUTE_BLACKWELL_A 0xcdc0
 #define TINYNV_CLASS_GPFIFO_BLACKWELL   0xc96f
 #define TINYNV_CLASS_COMPUTE_BLACKWELL  0xcec0
 #define TINYNV_CLASS_DMA_COPY_BLACKWELL 0xcab5
-// NVB0B5_ALLOCATION_PARAMETERS (clb0b5sw.h): which copy engine this object drives. VERSION_1 makes engineType an
-// NV2080_ENGINE_TYPE ordinal - COPY0 is 0x9, COPY1 0xa, and so on. Passing NULL params defaults to CE0, which is
-// why the copy channel in the graphics group has always worked without them and why a channel on any OTHER copy
-// engine is refused: the default contradicts the channel's own engine.
+
+
 #define TINYNV_DMA_COPY_PARAMS_VERSION_1 1
 typedef struct { uint32_t version, engineType; } tinynv_dma_copy_alloc_t;
 TINYNV_SIZE(tinynv_dma_copy_alloc_t, 8);
@@ -482,11 +427,7 @@ TINYNV_AT(tinynv_gpfifo_alloc_t, errorNotifierMem, 248);
 TINYNV_AT(tinynv_gpfifo_alloc_t, ProcessID, 296);
 TINYNV_AT(tinynv_gpfifo_alloc_t, tpcConfigID, 360);
 
-// --- the graphics context ---------------------------------------------------------------------------------------------
-// A channel that runs compute needs a set of buffers the graphics engine keeps its own state in: the context itself, a
-// patch buffer, and a handful of configuration areas. GSP-RM says how big each must be and how it must be aligned, and
-// the driver allocates them and hands back where they are. Some are wanted by physical address, some by virtual, some by
-// both, which is what the flags on each entry say.
+
 #define TINYNV_CTRL_CMD_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO 0x20800a32u
 #define TINYNV_CTRL_CMD_GPU_PROMOTE_CTX 0x2080012bu
 #define TINYNV_GR_CTX_BUFFERS 26
@@ -522,10 +463,7 @@ TINYNV_AT(tinynv_promote_ctx_t, virtAddress, 24);
 TINYNV_AT(tinynv_promote_ctx_t, entryCount, 40);
 TINYNV_AT(tinynv_promote_ctx_t, promoteEntry, 48);
 
-// --- the client the driver actually works through -----------------------------------------------------------------
-// The objects above belong to a privileged client used to initialise the graphics context. Everything the driver does
-// afterwards belongs to a second, ordinary client with its own device, address space and channel group. Two clients,
-// because GSP-RM treats the privileged one specially and the work we submit is not privileged.
+
 #define TINYNV_RM_USER_ROOT 0xc1000000u
 #define TINYNV_CLASS_MEMORY_VIRTUAL 0x70
 #define TINYNV_CLASS_CHANNEL_GROUP 0xa06c
@@ -547,25 +485,15 @@ TINYNV_SIZE(tinynv_memory_virtual_alloc_t, 24);
 TINYNV_AT(tinynv_memory_virtual_alloc_t, limit, 8);
 TINYNV_AT(tinynv_memory_virtual_alloc_t, hVASpace, 16);
 
-// The four PCF encodings this driver writes into a leaf page-table entry, from NVIDIA's dev_mmu.h (gh100, which is
-// what tools/gen_nv_regs.py already pins VER3 against; Blackwell does not redefine them and gb202's own dev_mmu.h
-// carries no PCF definitions at all).
-//
-// PCF IS NOT A CACHING FIELD. It encodes privilege, read-only, atomic and caching in one number, and until
-// 2026-09-15 pt.c wrote `uncached ? 1 : 0` - which silently also chose REGULAR, READ-WRITE and ATOMIC for every
-// entry this driver has ever programmed. That made guarantee 7's GRANT half impossible to express: a guest allowed
-// a read-only mapping, which tinynv_rm_map_check correctly permits even against read-only memory, was handed a
-// WRITABLE one. Same defect as the mapping-type constant and pointed the same way - the refusal path was tested and
-// the grant path gave away more than was asked for.
-#define TINYNV_PCF_RW_CACHED   0x0u  // NV_MMU_VER3_PTE_PCF_REGULAR_RW_ATOMIC_CACHED_ACE
-#define TINYNV_PCF_RW_UNCACHED 0x1u  // NV_MMU_VER3_PTE_PCF_REGULAR_RW_ATOMIC_UNCACHED_ACE
+
+#define TINYNV_PCF_RW_CACHED   0x0u
+#define TINYNV_PCF_RW_UNCACHED 0x1u
 
 
 typedef struct { uint32_t flags, duration; } tinynv_perf_boost_t;
 TINYNV_SIZE(tinynv_perf_boost_t, 8);
 
-// How long the scheduler lets this channel group hold an engine before it may switch to another. Issued on the
-// channel GROUP, not a channel. See TINYNV_TIMESLICE_US.
+
 #define TINYNV_CTRL_CMD_SET_TIMESLICE 0xa06c0103u
 typedef struct { uint64_t timesliceUs; } tinynv_timeslice_t;
 TINYNV_SIZE(tinynv_timeslice_t, 8);
@@ -580,8 +508,7 @@ TINYNV_AT(tinynv_channel_group_alloc_t, engineType, 12);
 typedef struct { uint32_t hVASpace, flags, subctxId; } tinynv_ctxshare_alloc_t;
 TINYNV_SIZE(tinynv_ctxshare_alloc_t, 12);
 
-// An externally owned address space is one whose page tables the driver builds, so GSP-RM has to be told where the root
-// of the tree is. Without this the firmware walks nothing and every address in that space faults.
+
 #define TINYNV_MSG_FUNCTION_SET_PAGE_DIRECTORY 54
 typedef struct {
   uint64_t physAddress;
@@ -598,8 +525,7 @@ typedef struct {
 TINYNV_SIZE(tinynv_set_page_directory_t, 48);
 TINYNV_AT(tinynv_set_page_directory_t, params, 16);
 
-// What the chip is made of: how many partitions, how many cores in each, and which instruction set they speak. Asked
-// before any channel is created, because the answer decides how a kernel is launched.
+
 #define TINYNV_CTRL_CMD_STATIC_KGR_GET_INFO 0x20800a2au
 #define TINYNV_GR_INFO_COUNT 58
 #define TINYNV_GR_INFO_NUM_GPCS 20
@@ -615,7 +541,7 @@ TINYNV_SIZE(tinynv_gr_engine_info_t, 464);
 typedef struct { tinynv_gr_engine_info_t engineInfo[8]; } tinynv_gr_static_info_t;
 TINYNV_SIZE(tinynv_gr_static_info_t, 3712);
 
-// The two channels work is submitted through, and the objects that come with them.
+
 #define TINYNV_CLASS_DEBUGGER 0x83de
 #define TINYNV_CTRL_CMD_GET_WORK_SUBMIT_TOKEN 0xc36f0108u
 #define TINYNV_CTRL_CMD_GPFIFO_SCHEDULE 0xa06c0101u
@@ -627,16 +553,7 @@ TINYNV_SIZE(tinynv_work_submit_token_t, 4);
 typedef struct { uint8_t bEnable, bSkipSubmit; } tinynv_gpfifo_schedule_t;
 TINYNV_SIZE(tinynv_gpfifo_schedule_t, 2);
 
-// What the debugger object can be asked once something has gone wrong, and the only way this driver can learn an
-// address from a fault. An MMU fault arrives as a bare notification on the status queue: the event says a fault
-// happened and nothing whatever about where, which is the least useful true sentence a driver can print. The oracle
-// does not register a fault buffer to fix that - it asks these two questions after the fact, of the debugger object
-// that already exists on the compute channel. That is why reading fault addresses costs nothing at boot and cannot
-// perturb the recorded one.
-//
-// The first call is the one that answers "was it an MMU fault at all": it reports the per-SM error registers and a
-// valid bit for a fault on the target channel. Only if that bit is set is the second worth asking, and it returns up
-// to four addresses with the kind of access that caused each.
+
 #define TINYNV_CTRL_CMD_DEBUG_READ_ALL_SM_ERROR_STATES 0x83de030cu
 #define TINYNV_CTRL_CMD_DEBUG_READ_MMU_FAULT_INFO      0x83de0328u
 #define TINYNV_DEBUG_MAX_SMS_PER_CALL 100
@@ -652,9 +569,7 @@ TINYNV_AT(tinynv_sm_error_state_t, hwwEsrAddr, 24);
 TINYNV_AT(tinynv_sm_error_state_t, hwwWarpEsrPc64, 32);
 TINYNV_AT(tinynv_sm_error_state_t, hwwCgaEsr, 40);
 
-// A hundred SMs of registers in one call, which is the ceiling the interface names and more than this chip enables.
-// The deprecated mmuFaultInfo word before the structure is still part of the layout, so it is declared rather than
-// skipped: leaving it out would move everything after it by four bytes and the valid bit would be read from padding.
+
 typedef struct {
   uint32_t hTargetChannel, numSMsToRead;
   tinynv_sm_error_state_t smErrorStateArray[TINYNV_DEBUG_MAX_SMS_PER_CALL];
@@ -677,15 +592,7 @@ typedef struct {
 TINYNV_SIZE(tinynv_mmu_fault_info_t, 72);
 TINYNV_AT(tinynv_mmu_fault_info_t, count, 64);
 
-// The fault kinds worth naming, as this architecture numbers them. The words are what turn an address into a
-// diagnosis: a PTE fault on a plausible-looking address means a mapping this driver did not make, an unbound instance
-// block means a channel that was never set up, and a prefetch access means the fault is past the end of something
-// rather than at a pointer that was wrong.
-//
-// These are Blackwell's numbers and they are NOT the ones a general table would give. Writing them from the older
-// architectures - which is what a search across the vendored tree hands you first - puts COMPRESSION_FAILURE at 0xb,
-// where GB202 has a confidential-computing violation, and omits the write-only violation at 0x7 entirely. The static
-// assertions in test_headers are against gb202's own header for exactly that reason, and they caught both.
+
 #define TINYNV_PFAULT_TYPE_PDE                  0x0u
 #define TINYNV_PFAULT_TYPE_PDE_SIZE             0x1u
 #define TINYNV_PFAULT_TYPE_PTE                  0x2u
@@ -703,9 +610,7 @@ TINYNV_AT(tinynv_mmu_fault_info_t, count, 64);
 #define TINYNV_PFAULT_TYPE_POISONED             0xeu
 #define TINYNV_PFAULT_TYPE_ATOMIC_VIOLATION     0xfu
 
-// Access kinds. The low four are virtual addresses and the ones from eight up are the same accesses against physical
-// addresses - a distinction that matters here more than it looks, because a physical-address fault means the fault is
-// not in this driver's page tables at all.
+
 #define TINYNV_PFAULT_ACCESS_READ          0x0u
 #define TINYNV_PFAULT_ACCESS_WRITE         0x1u
 #define TINYNV_PFAULT_ACCESS_ATOMIC        0x2u
@@ -716,7 +621,7 @@ TINYNV_AT(tinynv_mmu_fault_info_t, count, 64);
 #define TINYNV_PFAULT_ACCESS_PHYS_ATOMIC   0xau
 #define TINYNV_PFAULT_ACCESS_PHYS_PREFETCH 0xbu
 
-// --- the container NVIDIA ships the riscv bootloader in ------------------------------------------------------------
+
 typedef struct { uint32_t bin_magic, bin_ver, bin_size, header_offset, data_offset, data_size; } tinynv_nvfw_bin_hdr_t;
 TINYNV_SIZE(tinynv_nvfw_bin_hdr_t, 24);
 
@@ -732,10 +637,8 @@ TINYNV_AT(tinynv_riscv_ucode_desc_t, manifestOffset, 32);
 TINYNV_AT(tinynv_riscv_ucode_desc_t, monitorDataOffset, 40);
 TINYNV_AT(tinynv_riscv_ucode_desc_t, monitorCodeOffset, 48);
 
-// Where GPPut sits inside a channel's control block, which is what the doorbell publishes. Checked against
-// AmpereAControlGPFifo in the vendored headers by test_headers, because a wrong value here is a submission that is
-// simply never noticed by the engine.
-#define TINYNV_GPFIFO_GPGET_OFF 0x88   // what the engine has consumed; read only, and the other half of the question
+
+#define TINYNV_GPFIFO_GPGET_OFF 0x88
 #define TINYNV_GPFIFO_GPPUT_OFF 0x8c
 
 #endif

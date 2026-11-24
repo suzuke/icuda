@@ -1,29 +1,6 @@
-// shim/cublas/cublas.c - the cuBLAS (and cuBLASLt) entry points ggml-cuda calls, over the GEMM kernels in gemm.cu
-// launched through the cudart shim (so a GEMM is captured, traced and stream-ordered exactly as a ggml kernel is).
-// Origin: macuda cuda-shim/libtinycublas/cublas.c @ 4dfe821. Audit E/F row "libtinycublas/cublas.c": fix (H2, H5, M6,
-// M10; M7, L8, L12, L13, L14).
-// Port:
-//   H2   cublasSetStream stores the caller's handle; every GEMM resolves it through the runtime (icudart_stream), so 0 and
-//        cudaStreamLegacy are the legacy stream and cudaStreamPerThread is the calling thread's own stream. An unknown
-//        handle is refused (CUBLAS_STATUS_INVALID_VALUE at SetStream), never handed to the driver as a stream.
-//   H5   every GEMM is checked against cuBLAS's contract before anything is launched: transa/transb in {N, T, C}; m, n,
-//        k, batch >= 0; lda >= max(1, transa==N ? m : k), ldb >= max(1, transb==N ? k : n), ldc >= max(1, m); alpha and
-//        beta not NULL. Then every operand's extent, (cols-1)*ld + rows elements (batched: plus (batch-1)*stride), must
-//        lie inside one device allocation the runtime made. Any failure is CUBLAS_STATUS_INVALID_VALUE with no driver
-//        call. A NULL handle is CUBLAS_STATUS_NOT_INITIALIZED. m == 0 or n == 0 (or batch 0) is a successful no-op.
-//   M6   f32 GEMMs run on TF32 tensor cores only when asked: compute type 32F_FAST_TF32 / FAST_16F / FAST_16BF, or
-//        compute type 32F (cublasSgemm*) with CUBLAS_TF32_TENSOR_OP_MATH. CUBLAS_DEFAULT_MATH, PEDANTIC and
-//        COMPUTE_32F_PEDANTIC take the scalar f32 kernel (full-precision products). cublasSetMathMode validates its mode.
-//   M7   the scalar kernel indexes in 64 bits (gemm.cu); the embedded cubins are rebuilt from that source
-//        (toolchain/cubins.manifest), so the host guard that refused operands past INT_MAX elements is removed.
-//   M10  the kernel cache is loaded once (pthread_once) and read under a lock; split-K counters are atomic; each handle
-//        has a mutex, so one handle used from several threads in turn is safe.
-//   L12  a split-K launch that fails leaves its counters in an unknown state: they are zeroed again, on the stream,
-//        before the handle's next split GEMM.
-//   L13  cublasCreate checks its allocation and frees the handle when it fails.
-//   cublasSetWorkspace records the workspace after checking it is device memory of the given size, 256-byte aligned.
-//   cuBLASLt: handle and descriptor create/set/destroy are real; the heuristic offers no algorithm and cublasLtMatmul
-//   refuses (both said once). ggml's FP8 path falls back on that answer.
+
+
+
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -46,7 +23,7 @@ static void blas_log(const char *fmt, ...) {
   va_end(ap);
   fprintf(stderr, "[icublas] %s\n", buf);
 }
-// an entry point (or a case of one) this library does not implement: said once per name
+
 static cublasStatus_t blas_unsupported(const char *what) {
   static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
   static const char *said[32]; static int nsaid;
@@ -59,10 +36,8 @@ static cublasStatus_t blas_unsupported(const char *what) {
   return CUBLAS_STATUS_NOT_SUPPORTED;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// the GEMM cubin (shim/shim.mk embeds it per architecture)
 
-extern unsigned char icublas_cubin_gemm[];   // xxd -i output
+extern unsigned char icublas_cubin_gemm[];
 extern unsigned int icublas_cubin_gemm_len;
 static pthread_once_t g_mod_once = PTHREAD_ONCE_INIT;
 static tinynv_module_t g_mod;
@@ -76,7 +51,7 @@ static void load_module(void) {
     g_mod = NULL;
   }
 }
-// any kernel in the embedded cubin, resolved once; NULL when it is not there
+
 static tinynv_kernel_t kernel(const char *name) {
   pthread_once(&g_mod_once, load_module);
   if (!g_mod) return NULL;
@@ -100,7 +75,7 @@ static const char *const tc2k_names[2][4] = {
   { "tinyblas_gemm_f16_tc2k_nn", "tinyblas_gemm_f16_tc2k_nt", "tinyblas_gemm_f16_tc2k_tn", "tinyblas_gemm_f16_tc2k_tt" },
   { "tinyblas_gemm_bf16_tc2k_nn", "tinyblas_gemm_bf16_tc2k_nt", "tinyblas_gemm_bf16_tc2k_tn", "tinyblas_gemm_bf16_tc2k_tt" } };
 
-// knobs, read once (macuda's names): TINYCUBLAS_SPLITK=0, TINYCUBLAS_GEMM=v1, TINYCUBLAS_TC=0
+
 static int knob(const char *name, const char *off) { const char *e = getenv(name); return !(e && !strcmp(e, off)); }
 static pthread_once_t g_knob_once = PTHREAD_ONCE_INIT;
 static int g_splitk_on, g_tc2_on, g_tc_on;
@@ -109,31 +84,24 @@ static int splitk_enabled(void) { pthread_once(&g_knob_once, read_knobs); return
 static int tc2_enabled(void) { pthread_once(&g_knob_once, read_knobs); return g_tc2_on; }
 static int tc_enabled(void) { pthread_once(&g_knob_once, read_knobs); return g_tc_on; }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// handles
 
-// SPLIT-K (macuda B, 2026-09-23). A decode GEMM with n <= 64 has one block row; the k-loop is cut into S slices and the
-// last block of each tile sums them. The workspace and counters are per handle and made at the handle's first splitting
-// GEMM. Several streams may use one handle in turn; the per-handle mutex orders the host side, and the driver runs every
-// stream on one queue, so slices of two GEMMs never interleave on the card (macuda's scope note: a driver that ran
-// streams concurrently would need the workspace keyed per (handle, stream)).
 #define SPLITK_WS_BYTES (8u << 20)
 #define SPLITK_CNT_N 16384u
 #define HANDLE_MAGIC 0x69436248u
 struct icublas_handle {
   uint32_t magic;
   pthread_mutex_t lock;
-  cudaStream_t stream;   // as the caller gave it; resolved at each GEMM (H2)
+  cudaStream_t stream;
   cublasMath_t math;
-  void *ws, *cnt;        // split-K, device allocations from the runtime's registry
+  void *ws, *cnt;
   int ws_refused, cnt_dirty;
-  void *user_ws; size_t user_ws_n;   // cublasSetWorkspace's buffer (recorded; the kernels here need none)
+  void *user_ws; size_t user_ws_n;
 };
 typedef struct icublas_handle handle_t;
 static _Atomic unsigned g_splitk_ws_allocs;
 ICUBLAS_HIDDEN unsigned icublas_splitk_ws_allocs(void) { return atomic_load(&g_splitk_ws_allocs); }
 
-// The plan is a pure function of the shape: the number of k-slices, 1 = do not split.
+
 ICUBLAS_HIDDEN int icublas_splitk_plan(int m, int n, int k, int batch) {
   if (m <= 0 || n <= 0 || k <= 0 || batch <= 0) return 1;
   long long gx = (m + 63LL) / 64, gy = (n + 63LL) / 64;
@@ -145,7 +113,7 @@ ICUBLAS_HIDDEN int icublas_splitk_plan(int m, int n, int k, int batch) {
   if ((long long)batch * S * gx * gy * 64 * 64 * 4 > SPLITK_WS_BYTES || batch * gx * gy > SPLITK_CNT_N || (long long)batch * S > 65535) return 1;
   return S;
 }
-// caller holds h->lock. 0, or -1 when this handle does not split.
+
 static int splitk_workspace(handle_t *h, icudart_stream_t *s) {
   if (h->ws_refused) return -1;
   if (!h->ws) {
@@ -158,8 +126,8 @@ static int splitk_workspace(handle_t *h, icudart_stream_t *s) {
     h->cnt_dirty = 1;
     atomic_fetch_add(&g_splitk_ws_allocs, 1);
   }
-  // the counters are zeroed on the handle's stream ahead of the GEMM (recorded with it under a capture); afterwards each
-  // split GEMM leaves them at zero, unless it failed (L12)
+
+
   if (h->cnt_dirty) {
     if (icudart_memset(s, h->cnt, 0, SPLITK_CNT_N * 4, 0)) return -1;
     h->cnt_dirty = 0;
@@ -221,18 +189,11 @@ cublasStatus_t cublasSetWorkspace_v2(cublasHandle_t p, void *ws, size_t n) {
   return CUBLAS_STATUS_SUCCESS;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// the contract (H5) and the type contract
 
 static int dtype_code(cudaDataType t) { return t == CUDA_R_32F ? 0 : t == CUDA_R_16F ? 1 : t == CUDA_R_16BF ? 2 : -1; }
 static int dsize(int code) { return code == 0 ? 4 : 2; }
-// The combinations cuBLAS documents for cublasGemmEx (cuBLAS Library docs, "cublasGemmEx", table of compute type x
-// Atype/Btype x Ctype; the same table applies to the batched forms), restricted to the real types this shim has kernels
-// for. shim/docs/gemm-types.md lists it. Every kernel accumulates in f32; alpha/beta are read in the scale type.
-//   COMPUTE_16F, 16F_PEDANTIC                     f16 x f16 -> f16                      (scalars half)
-//   COMPUTE_32F, 32F_PEDANTIC                     f16 x f16 -> f16 or f32; bf16 x bf16 -> bf16 or f32; f32 x f32 -> f32
-//   COMPUTE_32F_FAST_16F, _FAST_16BF, _FAST_TF32  f32 x f32 -> f32                      (scalars float)
-// Everything else (int8, complex, f64, mixed A/B, an f32 product into a 16-bit C, f16 <-> bf16) is NOT_SUPPORTED.
+
+
 static int type_contract(cudaDataType At, cudaDataType Bt, cudaDataType Ct, cublasComputeType_t ct, int *in, int *out) {
   *in = dtype_code(At); *out = dtype_code(Ct);
   if (*in < 0 || *out < 0 || dtype_code(Bt) != *in) return -1;
@@ -243,7 +204,7 @@ static int type_contract(cudaDataType At, cudaDataType Bt, cudaDataType Ct, cubl
   if (*in == 1) return (c32 && (*out == 0 || *out == 1)) || (c16 && *out == 1) ? 0 : -1;
   return c32 && (*out == 0 || *out == 2) ? 0 : -1;
 }
-// a refusal of the type table, logged once
+
 static cublasStatus_t types_refused(void) {
   return blas_unsupported("a GemmEx / GemmStridedBatchedEx / GemmBatchedEx type combination outside cuBLAS's table for the f32, "
                           "f16 and bf16 kernels here (shim/docs/gemm-types.md)");
@@ -265,20 +226,20 @@ static float scalar_of(const void *p, cublasComputeType_t ct) {
 typedef struct {
   cublasOperation_t ta, tb;
   int m, n, k, lda, ldb, ldc, batch;
-  long long sA, sB, sC;   // element strides (strided batches)
-  int in, out;            // dtype codes
+  long long sA, sB, sC;
+  int in, out;
 } gemm_t;
 static int op_ok(cublasOperation_t o) { return o == CUBLAS_OP_N || o == CUBLAS_OP_T || o == CUBLAS_OP_C; }
 static int max1(int v) { return v > 1 ? v : 1; }
-// The arguments alone (no memory looked at): 0, or CUBLAS_STATUS_INVALID_VALUE.
+
 static cublasStatus_t check_args(const gemm_t *g, const void *alpha, const void *beta) {
   if (!op_ok(g->ta) || !op_ok(g->tb) || g->m < 0 || g->n < 0 || g->k < 0 || g->batch < 0 || !alpha || !beta ||
       g->lda < max1(g->ta == CUBLAS_OP_N ? g->m : g->k) || g->ldb < max1(g->tb == CUBLAS_OP_N ? g->k : g->n) || g->ldc < max1(g->m))
     return CUBLAS_STATUS_INVALID_VALUE;
   return CUBLAS_STATUS_SUCCESS;
 }
-// elements spanned by a rows x cols column-major matrix with leading dimension ld, plus (batch-1)*stride; -1 on overflow
-// or a negative stride between batch elements. 0 when the matrix is empty.
+
+
 static long long extent(long long rows, long long cols, long long ld, int batch, long long stride) {
   long long e, t;
   if (!rows || !cols || !batch) return 0;
@@ -289,29 +250,27 @@ static long long extent(long long rows, long long cols, long long ld, int batch,
 static long long extent_A(const gemm_t *g, int batch, long long st) { return extent(g->ta == CUBLAS_OP_N ? g->m : g->k, g->ta == CUBLAS_OP_N ? g->k : g->m, g->lda, batch, st); }
 static long long extent_B(const gemm_t *g, int batch, long long st) { return extent(g->tb == CUBLAS_OP_N ? g->k : g->n, g->tb == CUBLAS_OP_N ? g->n : g->k, g->ldb, batch, st); }
 static long long extent_C(const gemm_t *g, int batch, long long st) { return extent(g->m, g->n, g->ldc, batch, st); }
-// [p, p + elems*esz) inside one device allocation
+
 static int in_device(const void *p, long long elems, int esz) {
   if (elems == 0) return 1;
   long long bytes;
   if (elems < 0 || !p || __builtin_mul_overflow(elems, (long long)esz, &bytes)) return 0;
   return icudart_ptr_kind(p, (size_t)bytes) == ICUDART_PTR_DEVICE;
 }
-// one matrix set (single or strided batch): the operands' extents
+
 static cublasStatus_t check_memory(const gemm_t *g, const void *A, const void *B, const void *C, int batch) {
   int esz = dsize(g->in), osz = dsize(g->out);
   if (g->k && (!in_device(A, extent_A(g, batch, g->sA), esz) || !in_device(B, extent_B(g, batch, g->sB), esz))) return CUBLAS_STATUS_INVALID_VALUE;
   if (!in_device(C, extent_C(g, batch, g->sC), osz)) return CUBLAS_STATUS_INVALID_VALUE;
   return CUBLAS_STATUS_SUCCESS;
 }
-// alpha and beta are read on the host (CUBLAS_POINTER_MODE_HOST, the only mode here); a device pointer is refused
+
 static cublasStatus_t check_scalars(const void *alpha, const void *beta) {
   if (icudart_ptr_kind(alpha, 2) != ICUDART_PTR_HOST || icudart_ptr_kind(beta, 2) != ICUDART_PTR_HOST)
     return blas_unsupported("alpha/beta in device memory (CUBLAS_POINTER_MODE_DEVICE)");
   return CUBLAS_STATUS_SUCCESS;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// launches. Caller holds h->lock and has resolved the stream.
 
 static cublasStatus_t launched(cudaError_t e) {
   if (e == cudaSuccess) return CUBLAS_STATUS_SUCCESS;
@@ -321,18 +280,18 @@ static cublasStatus_t blas_launch(icudart_stream_t *s, tinynv_kernel_t k, const 
                                   unsigned bx, unsigned by, const void *p, size_t plen, const char *detail) {
   return launched(icudart_launch(s, k, name, (icudart_dim3){ gx, gy, gz }, (icudart_dim3){ bx, by, 1 }, 0, p, plen, detail));
 }
-// the tensor-core kernels for a strided batch: grid (m/64, n/64, batch), gridDim.z capped at 65535 per launch
+
 static cublasStatus_t launch_gemm_tc(handle_t *h, icudart_stream_t *s, const gemm_t *g, float alpha, const void *A, const void *B,
                                      float beta, void *C) {
   int oa = g->ta == CUBLAS_OP_N ? 0 : 1, ob = g->tb == CUBLAS_OP_N ? 0 : 1, m = g->m, n = g->n, k = g->k, batch = g->batch;
   char detail[160];
-  // the vectorised kernels need the contiguous extent and its leading dimension in multiples of 8 elements and 16-byte
-  // aligned bases (per batch element too)
+
+
   int v2 = (g->in == 1 || g->in == 2) && tc2_enabled() && ((oa == 0 ? m : k) % 8 == 0) && (g->lda % 8 == 0) &&
            ((ob == 0 ? k : n) % 8 == 0) && (g->ldb % 8 == 0) && (((uintptr_t)A & 15) == 0) && (((uintptr_t)B & 15) == 0) &&
            (g->sA % 8 == 0) && (g->sB % 8 == 0);
   if (v2) {
-    // 128x128 tiles only when they fill the card (about two blocks per SM), else 64x64 tiles
+
     long long blocks128 = ((m + 127LL) / 128) * ((n + 127LL) / 128) * batch;
     int small = blocks128 < 2LL * 170;
     int S = small && splitk_enabled() ? icublas_splitk_plan(m, n, k, batch) : 1;
@@ -346,7 +305,7 @@ static cublasStatus_t launch_gemm_tc(handle_t *h, icudart_stream_t *s, const gem
       q2.A = (uint64_t)(uintptr_t)A; q2.B = (uint64_t)(uintptr_t)B; q2.C = (uint64_t)(uintptr_t)C; q2.sA = g->sA; q2.sB = g->sB; q2.sC = g->sC;
       q2.m = m; q2.n = n; q2.k = k; q2.lda = g->lda; q2.ldb = g->ldb; q2.ldc = g->ldc; q2.alpha = alpha; q2.beta = beta; q2.out = g->out;
       q2.ws = (uint64_t)(uintptr_t)h->ws; q2.cnt = (uint64_t)(uintptr_t)h->cnt; q2.S = S;
-      // offsets read from the sm_120 cubin's EIATTR_KPARAM_INFO for tinyblas_gemm_bf16_tc2k_tn (macuda)
+
       _Static_assert(offsetof(__typeof__(q2), out) == 0x50 && offsetof(__typeof__(q2), ws) == 0x58 && offsetof(__typeof__(q2), cnt) == 0x60 &&
                      offsetof(__typeof__(q2), S) == 0x68 && sizeof(q2) == 0x6c, "tc2k param blob must match the cubin's KPARAM_INFO");
       unsigned gx = (unsigned)((m + 63) / 64), gy = (unsigned)((n + 63) / 64), gz = (unsigned)(batch * S);
@@ -355,7 +314,7 @@ static cublasStatus_t launch_gemm_tc(handle_t *h, icudart_stream_t *s, const gem
         blas_log("split-K ON (the default; TINYCUBLAS_SPLITK=0 turns it off): first %s m=%d n=%d k=%d batch=%d S=%d grid=(%u,%u,%u)", kname, m, n, k, batch, S, gx, gy, gz);
       snprintf(detail, sizeof detail, "m=%d n=%d k=%d out=%d S=%d", m, n, k, g->out, S);
       cublasStatus_t st = blas_launch(s, kk, kname, gx, gy, gz, 128, 1, &q2, sizeof q2, detail);
-      if (st) h->cnt_dirty = 1;   // L12: a failed split leaves its counters unknown
+      if (st) h->cnt_dirty = 1;
       return st;
     }
     const char *kname = tc2_names[g->in == 2][(small ? 4 : 0) + oa * 2 + ob];
@@ -377,7 +336,7 @@ static cublasStatus_t launch_gemm_tc(handle_t *h, icudart_stream_t *s, const gem
     }
     return CUBLAS_STATUS_SUCCESS;
   }
-  if (g->in == 2) return CUBLAS_STATUS_NOT_SUPPORTED;   // bf16 has only the vectorised kernels: the caller takes the scalar one
+  if (g->in == 2) return CUBLAS_STATUS_NOT_SUPPORTED;
   const char *kname = g->in == 0 ? "tinyblas_gemm_f32_tc" : "tinyblas_gemm_f16_tc";
   tinynv_kernel_t kern = kernel(kname);
   if (!kern) return CUBLAS_STATUS_NOT_INITIALIZED;
@@ -397,7 +356,7 @@ static cublasStatus_t launch_gemm_tc(handle_t *h, icudart_stream_t *s, const gem
   }
   return CUBLAS_STATUS_SUCCESS;
 }
-// TF32 (M6): only when the compute type or the handle's math mode asks for it
+
 static int tf32_allowed(const handle_t *h, cublasComputeType_t ct) {
   if (ct == CUBLAS_COMPUTE_32F_FAST_TF32 || ct == CUBLAS_COMPUTE_32F_FAST_16F || ct == CUBLAS_COMPUTE_32F_FAST_16BF) return 1;
   unsigned base = (unsigned)h->math & ~(unsigned)CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION;
@@ -415,7 +374,7 @@ static cublasStatus_t launch_scalar(icudart_stream_t *s, const gemm_t *g, float 
   snprintf(detail, sizeof detail, "m=%d n=%d k=%d in=%d out=%d", g->m, g->n, g->k, g->in, g->out);
   return blas_launch(s, kern, "tinyblas_gemm_f32", gx, gy, 1, 16, 16, &p, sizeof p, detail);
 }
-// One GEMM or one strided batch whose arguments and memory are checked.
+
 static cublasStatus_t run_gemm(handle_t *h, icudart_stream_t *s, gemm_t *g, cublasComputeType_t ct, float alpha, const void *A,
                                const void *B, float beta, void *C) {
   int tc = g->k > 0 && tc_enabled() && (g->in == 1 || g->in == 2 || (g->in == 0 && tf32_allowed(h, ct)));
@@ -423,17 +382,17 @@ static cublasStatus_t run_gemm(handle_t *h, icudart_stream_t *s, gemm_t *g, cubl
     cublasStatus_t st = launch_gemm_tc(h, s, g, alpha, A, B, beta, C);
     if (st != CUBLAS_STATUS_NOT_SUPPORTED) return st;
   }
-  // the scalar kernel, one launch per batch element
+
   int esz = dsize(g->in), osz = dsize(g->out), batch = g->batch;
   for (int i = 0; i < batch; i++) {
-    // with k 0, A and B are not read and may be NULL (cuBLAS allows it): no element offset is formed from them
+
     const char *Ai = A ? (const char *)A + (long long)i * g->sA * esz : NULL, *Bi = B ? (const char *)B + (long long)i * g->sB * esz : NULL;
     cublasStatus_t st = launch_scalar(s, g, alpha, Ai, Bi, beta, (char *)C + (long long)i * g->sC * osz);
     if (st) return st;
   }
   return CUBLAS_STATUS_SUCCESS;
 }
-// Every single and strided GEMM: contract, types, memory, then launch, under the handle's lock.
+
 static cublasStatus_t gemm_entry(cublasHandle_t p, gemm_t *g, cudaDataType At, cudaDataType Bt, cudaDataType Ct, cublasComputeType_t ct,
                                  const void *alpha, const void *A, const void *B, const void *beta, void *C) {
   handle_t *h = H(p);
@@ -479,11 +438,6 @@ cublasStatus_t cublasSgemmStridedBatched(cublasHandle_t h, cublasOperation_t ta,
   return gemm_entry(h, &g, CUDA_R_32F, CUDA_R_32F, CUDA_R_32F, CUBLAS_COMPUTE_32F, alpha, A, B, beta, C);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// pointer-array batches. The arrays of matrix pointers live in device memory. Eagerly the host reads them back and checks
-// and launches each element. Under a capture the kernel that fills them has only been recorded, so the call becomes one
-// node per 65535 elements of a *_ptrs kernel that reads element blockIdx.z of the arrays on the device (macuda,
-// 2026-11-19); the arrays are checked, their contents cannot be.
 
 static cublasStatus_t batched_captured(icudart_stream_t *s, const gemm_t *g, float alpha, const void *const *Ad, const void *const *Bd,
                                        float beta, void *const *Cd, cublasComputeType_t ct, const handle_t *h) {
@@ -511,7 +465,7 @@ static cublasStatus_t batched_captured(icudart_stream_t *s, const gemm_t *g, flo
   }
   return CUBLAS_STATUS_SUCCESS;
 }
-// the batch's pointer arrays, read back to the host (NULL on failure, *st set)
+
 static void **read_ptrs(icudart_stream_t *s, const void *dev, int batch, cublasStatus_t *st) {
   void **v = malloc(sizeof(void *) * (size_t)batch);
   if (!v) { *st = CUBLAS_STATUS_ALLOC_FAILED; return NULL; }
@@ -567,7 +521,7 @@ cublasStatus_t cublasGemmBatchedEx(cublasHandle_t h, cublasOperation_t ta, cubla
   gemm_t g = { ta, tb, m, n, k, lda, ldb, ldc, batch, 0, 0, 0, 0, 0 };
   return batched(h, &g, At, Bt, Ct, ct, alpha, A, B, beta, C);
 }
-// X * A = alpha * B with A upper-triangular, in place in B: the one case ggml issues (solve_tri.cu); others NOT_SUPPORTED
+
 cublasStatus_t cublasStrsmBatched(cublasHandle_t ph, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans,
                                   cublasDiagType_t diag, int m, int n, const float *alpha, const float *const A[], int lda,
                                   float *const B[], int ldb, int batch) {
@@ -633,11 +587,7 @@ const char *cublasGetStatusString(cublasStatus_t s) {
   }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// cuBLASLt: ggml-cuda's FP8 path (fp8.cu) links these unconditionally and reaches them only for an F8_E4M3 weight on an
-// Ada or newer card. Create/set/destroy are wrapped in CUBLAS_CHECK there, so they are real (descriptors are allocations
-// of the header's opaque sizes); the heuristic offers no algorithm (NOT_SUPPORTED, returnAlgoCount 0), on which fp8.cu
-// falls back to the non-FP8 path; cublasLtMatmul is then unreachable from ggml and refuses.
+
 struct cublasLtContext { int unused; };
 cublasStatus_t cublasLtCreate(cublasLtHandle_t *h) {
   if (!h) return CUBLAS_STATUS_INVALID_VALUE;
@@ -651,9 +601,8 @@ cublasStatus_t cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *d, cublasComputeTy
   LT_CREATE(cublasLtMatmulDescOpaque_t, d);
 }
 cublasStatus_t cublasLtMatmulDescDestroy(cublasLtMatmulDesc_t d) { free(d); return CUBLAS_STATUS_SUCCESS; }
-// Attribute sets are validated - an attribute this header defines, with the size of its documented type (cuBLASLt docs,
-// cublasLtMatmulDescAttributes_t / cublasLtMatrixLayoutAttribute_t) - and not stored: no cuBLASLt kernel reads them.
-// Anything else is INVALID_VALUE, as cuBLASLt returns it.
+
+
 static size_t lt_desc_attr_size(int a) {
   switch (a) {
     case CUBLASLT_MATMUL_DESC_COMPUTE_TYPE: case CUBLASLT_MATMUL_DESC_SCALE_TYPE: case CUBLASLT_MATMUL_DESC_POINTER_MODE:

@@ -1,9 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_tlsf_used.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// The allocator's own count of what it has handed out - what tinynv_mem_info turns into "free".
-//
-// Checked against a second route rather than against itself: after every step, tinynv_tlsf_used must equal the sum of
-// tinynv_tlsf_block_size over every address still live, which the allocator computes from its block list and not from
-// the counter. A release it refuses (an address it never handed out, or one already freed) must leave the count alone.
+
+
 #include "tlsf.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -21,7 +18,7 @@ static uint64_t sum_live(const tinynv_tlsf_t *a) {
 }
 
 int main(void) {
-  tinynv_tlsf_t *a = tinynv_tlsf_new(1ull << 30, 0x4200000);   // a 1 GiB region at a base only 2 MiB-aligned, like VRAM's
+  tinynv_tlsf_t *a = tinynv_tlsf_new(1ull << 30, 0x4200000);
   CHECK(a && tinynv_tlsf_size(a) == 1ull << 30, "size");
   CHECK(tinynv_tlsf_used(a) == 0, "a new allocator has handed out nothing");
   static const uint64_t sizes[] = {4096, 65536, 2u << 20, 12345, 1u << 20, 16, 3u << 20, 4096};
@@ -34,7 +31,7 @@ int main(void) {
       CHECK(tinynv_tlsf_used(a) == sum_live(a), "after alloc %d: counter %llu, blocks sum %llu", nlive,
             (unsigned long long)tinynv_tlsf_used(a), (unsigned long long)sum_live(a));
     }
-    // release every other one, which leaves holes the next round's merges and aligned splits have to work around
+
     for (int i = nlive - 1; i >= 0; i -= 2) {
       uint64_t before = tinynv_tlsf_used(a), sz = tinynv_tlsf_block_size(a, live[i]);
       CHECK(tinynv_tlsf_release(a, live[i]) == 0, "release");
@@ -45,7 +42,7 @@ int main(void) {
             (unsigned long long)tinynv_tlsf_used(a), (unsigned long long)sum_live(a));
     }
   }
-  // refusals must not move the count
+
   uint64_t before = tinynv_tlsf_used(a);
   CHECK(tinynv_tlsf_release(a, 0x4200000 + 7) != 0, "an address never handed out must be refused");
   uint64_t p = tinynv_tlsf_alloc(a, 8192, 4096);

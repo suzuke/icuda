@@ -1,5 +1,5 @@
 #!/bin/bash
-# Supervisor exit/clear ordering tests. Every process and file belongs to this test; no socket is contacted.
+
 set -u
 B=$(cd "${1:?build directory}" && pwd)
 SELECT=${2:-all}
@@ -103,7 +103,7 @@ if [ "$SELECT" = all ] || [ "$SELECT" = bound ]; then
     p=$(cat "$D/helper.pid" 2>/dev/null); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null
     kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
   fi
-  # A mutant can exit while its own helper still sleeps; identify this test's helper before cleaning it up.
+
   p=$(cat "$D/helper.pid" 2>/dev/null)
   if [ -n "$p" ]; then case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"sleep 60"*) kill -KILL "$p" 2>/dev/null ;; esac; fi
 fi

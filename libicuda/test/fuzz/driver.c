@@ -1,6 +1,6 @@
-// The fallback when libFuzzer cannot be linked: run every file in the seed directory, then a deterministic mutation
-// loop (bit flips, byte sets, inserts, truncations, splices of two seeds) of N inputs. Same harnesses, same ASan/UBSan.
-//   usage: <harness> SEED_DIR N
+
+
+
 #include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>

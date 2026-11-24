@@ -1,12 +1,6 @@
-// Module C (docs/audit/C-bringup.md H2, M2, M7, L4, L18): bring-up's reads of the card's state, on a stub device whose
-// registers and config space the test sets, and whose reads it can refuse.
-//   - H2: an open that fails after bus mastering was turned on ends the session (LOST, naming it), keeps the cause as
-//     the driver's error, writes no command register to undo it, and a second open on the session touches nothing;
-//   - M2: the video memory size is bounded (all ones, too small, a refused read; a real size as the control);
-//   - M7: a refused read is not a value: tinynv_wait_reg on a register whose all ones would match, and the boot
-//     firmware's 0xff handshake in wait_gfw_ampere (through reset_cold);
-//   - L18: reset_cold takes an all-ones region register for "unknown", not "down"; L4: a 0xffff command register.
-// Each case runs in a child with a 5 s alarm.   usage: test_bringup_checks [CASE...]
+
+
+
 #include "gpu.h"
 #include "nv_regs.h"
 #include "tinynv_internal.h"
@@ -22,9 +16,9 @@ static int fails;
 
 #define BAR0 (16u << 20)
 #define BAR1 (32u << 20)
-static uint32_t *regs;               // BAR0
+static uint32_t *regs;
 static uint8_t cfg[256];
-static uint64_t refuse_off = ~0ull;  // a BAR0 read the "transport" refuses
+static uint64_t refuse_off = ~0ull;
 static int cfg_writes, cmd_clears_master, resets;
 
 static int reg_rd(const icd_bar_t *m, uint64_t off, void *dst, size_t n) {
@@ -56,8 +50,8 @@ static int s_cfg_wr(icd_dev_t *d, uint32_t off, uint32_t size, uint32_t v) {
   memcpy(cfg + off, &v, size);
   return ICD_OK;
 }
-// H2, the memory manager's start fails: a video memory window smaller than one page, so the page-table root cannot be
-// zeroed through it (mmu.c zero_vram refuses, without a transport latch: no write is made)
+
+
 static int tiny_bar1;
 static int s_bar_info(icd_dev_t *d, int bar, uint64_t *base, uint64_t *size) {
   (void)d;
@@ -82,8 +76,8 @@ static icd_dev_t pci = {.ops = &stub_ops, .name = "stub"};
 
 static void put_cfg(uint32_t off, uint32_t v, int n) { memcpy(cfg + off, &v, (size_t)n); }
 static void reg(uint32_t off, uint32_t v) { regs[off / 4] = v; }
-// an Ampere whose boot firmware has finished, 8 GB, nothing resident; config space of a 10de function with no
-// capability list
+
+
 static void card(void) {
   regs = calloc(1, BAR0);
   vram = calloc(1, BAR1);
@@ -103,14 +97,14 @@ static void card(void) {
 }
 static int lost(char *why, size_t n) { return icd_state(&pci, why, n) == ICD_ST_LOST; }
 
-// ---- H2 ----
+
 static void open_control(void) {
   tinynv_gpu_t g;
   CHECK(!tinynv_gpu_open(&g, &pci), "the stub card did not open: %s", tinynv_last_error());
   CHECK(!lost(NULL, 0), "a good open latched the session");
 }
 static void open_fails_after_master(void) {
-  reg(NV_PMC_BOOT_0, 0);   // "on the bus but not answering": refused after bus mastering went on
+  reg(NV_PMC_BOOT_0, 0);
   tinynv_gpu_t g;
   int rc = tinynv_gpu_open(&g, &pci);
   char why[512] = "";
@@ -126,9 +120,8 @@ static void open_fails_after_master(void) {
   CHECK(tinynv_gpu_open(&g, &pci), "a second open on the ended session succeeded");
   CHECK(cfg_writes == before, "a second open on the ended session wrote config space (%d writes)", cfg_writes - before);
 }
-// The third step of the open, the memory manager, fails after bus mastering went on (its first allocation, the page
-// table root, cannot be zeroed through a 2 KB window). Module D's gpu.c returned without ending the session
-// (audit C-H2, wired after the merge): the card was left mastering with nobody to put it down.
+
+
 static void open_fails_in_mm_init(void) {
   tiny_bar1 = 1;
   tinynv_gpu_t g;
@@ -150,13 +143,13 @@ static void open_fails_in_mm_init(void) {
   CHECK(cfg_writes == before, "a second open on the ended session wrote config space (%d writes)", cfg_writes - before);
 }
 static void open_fails_before_master(void) {
-  put_cfg(0x04, 0xffff, 2);   // L4: no command register
+  put_cfg(0x04, 0xffff, 2);
   tinynv_gpu_t g;
   CHECK(tinynv_gpu_open(&g, &pci), "an open with PCI_COMMAND reading 0xffff succeeded");
   CHECK(!cmd_clears_master && cfg_writes == 0, "%d config writes for a command register of 0xffff", cfg_writes);
   CHECK(!lost(NULL, 0), "a failure before bus mastering latched the session");
 }
-// ---- M2 ----
+
 static void vram_size(uint32_t mb, int refuse, int want_ok) {
   reg(NV_PGC6_AON_SECURE_SCRATCH_GROUP_42, mb);
   if (refuse) refuse_off = NV_PGC6_AON_SECURE_SCRATCH_GROUP_42;
@@ -170,7 +163,7 @@ static void vram_ok(void) { vram_size(32607, 0, 1); }
 static void vram_all_ones(void) { vram_size(0xffffffffu, 0, 0); }
 static void vram_small(void) { vram_size(128, 0, 0); }
 static void vram_refused(void) { vram_size(8192, 1, 0); }
-// ---- M7, L4, L18 ----
+
 static void wait_reg_refused(void) {
   tinynv_dev_t d;
   memset(&d, 0, sizeof d);
@@ -179,7 +172,7 @@ static void wait_reg_refused(void) {
   reg(0x1000, 0x12);
   CHECK(tinynv_wait_reg(&d, 0x1000, 0xff, 0x12, 100, "control") == 0, "the control wait failed: %s", tinynv_last_error());
   refuse_off = 0x1000;
-  // all ones under the mask is exactly what a refused read returns
+
   int rc = tinynv_wait_reg(&d, 0x1000, 0xff, 0xff, 2000, "the test's wait");
   CHECK(rc, "a wait on a register the transport refused reported success");
 }
@@ -201,7 +194,7 @@ static void reset_cold_control(void) {
 static void reset_cold_scratch_refused(void) {
   tinynv_dev_t d;
   CHECK(!reset_cold_setup(&d), "setup");
-  refuse_off = NV_PGC6_AON_SECURE_SCRATCH_GROUP_05(0);   // the 0xff handshake, read as all ones
+  refuse_off = NV_PGC6_AON_SECURE_SCRATCH_GROUP_05(0);
   CHECK(tinynv_dev_reset_cold(&d), "reset_cold succeeded with the boot firmware's handshake never read");
 }
 static void reset_cold_wpr2_all_ones(void) {

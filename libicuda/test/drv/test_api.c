@@ -1,6 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_api.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// Walks tinynv.h exactly the way libtinycudart does: init, take the device, load a cubin, look the kernel up, ask for its
-// parameter layout, then allocate, copy and launch. Checks the layout against the cubin the shim will really be handed.
+
+
 #include "tinynv.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
   }
   CHECK(info.regs > 0, "regs %d", info.regs);
 
-  // the rest of the flow: three buffers, a copy in, the launch the shim would issue for vecadd<<<4,64>>>
+
   tinynv_stream_t stream;
   CHECK(tinynv_stream_create(dev, &stream) == TINYNV_OK, "stream_create");
   tinynv_devptr_t a, b, c;
@@ -57,9 +57,7 @@ int main(int argc, char **argv) {
   CHECK(tinynv_malloc(dev, 256 * 4, &b) == TINYNV_OK, "malloc b");
   CHECK(tinynv_malloc(dev, 256 * 4, &c) == TINYNV_OK, "malloc c");
 
-  // Alignment is part of the contract, so it is checked rather than hoped for. Awkward sizes on purpose: a run of
-  // allocations that all happen to land aligned proves nothing, and this is exactly how the bug got through once -
-  // it passed on the luck of the heap and failed on the next run at a different call.
+
   {
     static const size_t awkward[] = {1, 17, 33, 129, 255, 257, 1000, 4095};
     int misaligned = 0;
@@ -85,7 +83,7 @@ int main(int argc, char **argv) {
   CHECK(tinynv_memcpy_dtoh(stream, host, a, sizeof(host)) == TINYNV_OK, "dtoh");
   CHECK(host[255] == 255.0f, "copy round trip gave %f", (double)host[255]);
 
-  // the blob the classic launch ABI accumulates: three pointers then the count, which is what the cubin declares
+
   struct { uint64_t a, b, c; int n; } args = {a, b, c, 256};
   CHECK(tinynv_launch(stream, k, 4, 1, 1, 64, 1, 1, 0, &args, 28) == TINYNV_OK, "launch");
   CHECK(tinynv_launch(stream, k, 4, 1, 1, 2048, 1, 1, 0, &args, 28) != TINYNV_OK, "a block of 2048 threads must be refused");

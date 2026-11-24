@@ -1,18 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_qmd_hw.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// Checks the descriptor writer and the command-buffer encoder against bytes a 5090 was actually handed.
-//
-// Every other comparison in this suite is libtinynv against the python oracle: two derivations agreeing, which catches a
-// great deal but cannot tell you that either one is what the hardware takes. These are the descriptors and command
-// buffers from a recorded session, captured inside the driver at the moment they existed as bytes, with each command
-// buffer's length independently confirmed by the ring entry the card was given in the wire trace of the same run.
-//
-// Addresses are excluded, by construction rather than by concession. In the driver they stay symbolic until link time,
-// so the recorded bytes hold zeros where they go, and libtinynv is handed them by its caller rather than deriving them.
-// The reference names those offsets and both sides are blanked there. Everything the driver computes is compared.
-//
-// The claimed-bit mask is the part that byte equality cannot do. A field written to the value the block already held -
-// a zero over a zero - leaves no trace in the bytes, so a transcription that sets the wrong field, or misses one whose
-// value happens to be zero, would pass a byte comparison. The mask says which bits each side's fields claimed.
+
+
 #include "qmd.h"
 #include "submit.h"
 #include "tinynv_internal.h"
@@ -59,8 +47,7 @@ static int unhex(const char *hex, uint8_t *out, size_t cap) {
   return (int)n;
 }
 
-// the two batches this driver builds, against the ones the card took. the semaphore address and its payload are patched
-// in at link time on the recorded side, so both sides are blanked at the offsets the reference names.
+
 static void blank(uint8_t *b, const char *patches, uint32_t len) {
   for (const char *p = patches; p && *p; ) {
     long off = strtol(p, (char **)&p, 0);
@@ -95,7 +82,7 @@ int main(int argc, char **argv) {
   tinynv_die_t die = {0};
   int descriptors = 0, buffers = 0, rebuilt = 0;
 
-  // carried between the "launch=" line and the blocks that follow it
+
   tinynv_qmd_t q;
   char pending[512] = {0};
   uint32_t cbuf0_dwords = 0, const0_bytes = 0, bytes_fixed = 0, sm_version = 0;
@@ -117,9 +104,8 @@ int main(int argc, char **argv) {
       die.num_tpc_per_gpc = (uint32_t)num_after(line, "num_tpc_per_gpc=");
       die.num_sm_per_tpc = (uint32_t)num_after(line, "num_sm_per_tpc=");
       die.max_warps_per_sm = (uint32_t)num_after(line, "max_warps_per_sm=");
-      // against the sm_version THIS reference recorded, not against one card's: the same derivation has to hold for
-      // whichever card produced the capture, and hardcoding 0xa04 made this a check about the 5090 rather than about
-      // the derivation.
+
+
       CHECK(sass == tinynv_sass_version(sm_version), "sass version %u derived from sm_version %#x, the card reported %u",
             tinynv_sass_version(sm_version), sm_version, sass);
       tinynv_local_memory_size(&die, slm, &bytes_per_tpc);
@@ -137,16 +123,16 @@ int main(int argc, char **argv) {
       prog.constbuf_used[0] = 1;
       prog.constbuf_size[0] = const0_bytes = (uint32_t)num_after(line, "const0_size=");
       memset(&q, 0, sizeof(q));
-      q.v3 = (uint8_t)qmd_v3;   // the layout these recorded bytes are in
+      q.v3 = (uint8_t)qmd_v3;
       CHECK(!tinynv_qmd_program(&q, &prog), "building the program's descriptor failed: %s", tinynv_last_error());
 
       tinynv_qmd_launch_t l = {0};
       CHECK(!triple(line, "grid=", l.grid), "no grid in %s", line);
       CHECK(!triple(line, "block=", l.block), "no block in %s", line);
-      l.constbuf_set[0] = 1; // the address is patched in later, so it is zero here on both sides
+      l.constbuf_set[0] = 1;
       CHECK(!tinynv_qmd_launch(&q, &l), "applying the launch failed: %s", tinynv_last_error());
 
-      // the release slots, in the order the card's driver took them
+
       const char *r = strstr(line, "releases=");
       if (r && strncmp(r + 9, "-", 1)) {
         for (const char *p = r + 9; *p && *p != ' '; ) {
@@ -163,15 +149,12 @@ int main(int argc, char **argv) {
     }
 
     if (!strncmp(line, "qmd=", 4)) {
-      // the size of the block THIS reference is in: 384 bytes of v5, or 256 of v3
+
       uint32_t qbytes = qmd_v3 ? TINYNV_QMD_V3_BYTES : TINYNV_QMD_BYTES;
       CHECK(unhex(line + 4, want, sizeof(want)) == (int)qbytes, "the recorded descriptor is not %u bytes", qbytes);
-      { // THE RECORDED BYTES CARRY THE OLD UNIT - IN BOTH RECORDINGS. Every reference to date (the 5090's and the
-        // 3060's alike) was recorded while the constant bank's size went into CONSTANT_BUFFER_SIZE_SHIFTED4_0 in
-        // BYTES (the oracle's encoding, 16x the bank); that field now holds 16-byte units at both generations'
-        // positions (qmd.c says why, citing the Ampere class header itself). So the recorded block is corrected at
-        // that one field, at THIS reference's generation's position - and only after checking it holds this launch's
-        // byte count, so a recording that already used units, or held anything else, fails here.
+      {
+
+
         uint32_t flo = qmd_v3 ? TINYNV_QMD_V3_CONSTANT_BUFFER_SIZE_SHIFTED4_0_LO : TINYNV_QMD_CONSTANT_BUFFER_SIZE_SHIFTED4_0_LO;
         uint32_t fhi = qmd_v3 ? TINYNV_QMD_V3_CONSTANT_BUFFER_SIZE_SHIFTED4_0_HI : TINYNV_QMD_CONSTANT_BUFFER_SIZE_SHIFTED4_0_HI;
         tinynv_qmd_t w;
@@ -220,7 +203,7 @@ int main(int argc, char **argv) {
       if (ops) {
         snprintf(what, sizeof(what), "%s", ops + 4);
         for (const char *o = ops + 4; *o && *o != ' ' && !bad; ) {
-          // this operation's argument, if it has one: the digits after a colon, before the comma that ends the op
+
           size_t len = strcspn(o, ", ");
           const char *colon = memchr(o, ':', len);
           long arg = colon ? strtol(colon + 1, NULL, 0) : 0;
@@ -237,15 +220,15 @@ int main(int argc, char **argv) {
           else if (!strncmp(o, "dma_timestamp", 13)) bad |= tinynv_cmd_dma_timestamp(&c, 0);
           else if (!strncmp(o, "dma_signal:", 11)) bad |= tinynv_cmd_dma_signal(&c, 0, (uint32_t)arg);
           else if (!strncmp(o, "local_memory:", 13)) {
-            // "local_memory:<address>:<bytes per cluster>:<throttle>". The size is not taken from the reference: it is
-            // derived here from the die's shape, and it having to come out the same is the point of comparing it.
+
+
             const char *second = colon ? memchr(colon + 1, ':', len - (size_t)(colon + 1 - o)) : NULL;
             uint64_t recorded = second ? strtoull(second + 1, NULL, 0) : 0;
             CHECK(bytes_per_tpc == recorded, "local memory works out at %#llx per cluster, the card was told %#llx",
                   (unsigned long long)bytes_per_tpc, (unsigned long long)recorded);
             bad |= tinynv_cmd_local_memory(&c, (uint64_t)arg, bytes_per_tpc);
           }
-          else { unbuilt = 1; break; }  // a method nothing here builds yet: say so rather than pass over the batch
+          else { unbuilt = 1; break; }
           while (*o && *o != ',' && *o != ' ') o++;
           if (*o == ',') o++; else break;
         }

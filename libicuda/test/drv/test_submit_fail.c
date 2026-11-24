@@ -1,16 +1,6 @@
-// Written for module D (D-H3, the submit half): a submission is three steps - the ring entry and the write pointer
-// written (staged), one read of the pointer back as the fence, then the doorbell - and every step can fail on iCuda's
-// transport while the session survives. A ring entry or pointer write that did not land must not be staged as though it
-// had; a fence read that does not say what was just written must not ring the doorbell anyway, because a doorbell on
-// top of an unordered pointer announces whatever bytes the slot held before.
-// Real submit.c, on libicuda's null device (RPC windows: every access is a message) with test-side wrappers that refuse
-// one write or answer one read wrongly, and count the doorbells.
-//
-// PRE-REGISTERED (before the fix): a refused ring-entry write and a refused pointer write are staged anyway (rc 0, one
-// staged), and a fence read that comes back one off rings the doorbell after a warning. Three arms fail; the control
-// passes on both builds.
-// PRE-REGISTERED (verifier, 2026-11-20): after the mismatched fence, a later stage and ring on the queue go ahead and
-// ring a doorbell (2 checks fail); with the submit path latching itself broken, nothing is staged or rung.
+
+
+
 #include "gpu.h"
 #include "gsp.h"
 #include "submit.h"
@@ -57,7 +47,7 @@ static void open_gpu(void) {
   wrapped = *null_win;
   wrapped.rd = w_rd;
   wrapped.wr = w_wr;
-  wrapped.rd_issue = NULL;   // answered at issue by rd, so the skew reaches the split read too
+  wrapped.rd_issue = NULL;
   g.dev.mmio.ops = g.dev.vram.ops = &wrapped;
   icd_lost_init(&g.lost, d, &g.dev.mmio);
   g.gsp.fifo_mem = (tinynv_vmap_t){.va = FIFO_VA, .size = 0x10000, .nranges = 1, .ranges = &range};
@@ -67,13 +57,13 @@ static void open_gpu(void) {
 }
 
 int main(void) {
-  { // the control: nothing refused, the pointer reads back as written, one doorbell
+  {
     open_gpu();
     CHECK(!tinynv_submit_stage(&g, &q, 0x1000, 8), "control: stage: %s", tinynv_last_error());
     CHECK(!tinynv_submit_ring(&g) && doorbells == 1, "control: ring rc, %d doorbells: %s", doorbells, tinynv_last_error());
     icd_close(g.dev.pci);
   }
-  { // the ring entry's write did not land
+  {
     open_gpu();
     refuse_wr_at = FIFO_PA + 0 * 8;
     int rc = tinynv_submit_stage(&g, &q, 0x1000, 8);
@@ -83,14 +73,14 @@ int main(void) {
     CHECK(rc == -1 && doorbells == 0, "ring entry: the ring rang %d doorbells after the refused write (rc %d)", doorbells, rc);
     icd_close(g.dev.pci);
   }
-  { // the write pointer's write did not land
+  {
     open_gpu();
     refuse_wr_at = FIFO_PA + GPPUT;
     int rc = tinynv_submit_stage(&g, &q, 0x1000, 8);
     CHECK(rc == -1 && g.nstaged == 0, "pointer: a refused pointer write was staged anyway (rc %d, %d staged)", rc, g.nstaged);
     icd_close(g.dev.pci);
   }
-  { // the fence read comes back, from a live session, one off what was just written: no doorbell
+  {
     open_gpu();
     CHECK(!tinynv_submit_stage(&g, &q, 0x1000, 8), "fence: stage: %s", tinynv_last_error());
     skew_rd_at = FIFO_PA + GPPUT;
@@ -99,8 +89,8 @@ int main(void) {
     CHECK(doorbells == 0, "fence: %d doorbells rang on top of a fence read that did not match", doorbells);
     CHECK(strstr(tinynv_last_error(), "write pointer") != NULL, "fence: the failure does not say what mismatched: %s", tinynv_last_error());
     CHECK(!g.ring_pending && !g.ring_n, "fence: the announcement is left pending (%d, %d)", g.ring_pending, g.ring_n);
-    // (verifier, 2026-11-20) the failed batch's entry and pointer are still written: a later doorbell on the queue would
-    // announce them. The submit path latches itself broken, so there is no later doorbell, whoever calls it.
+
+
     skew_rd_at = ~0ull;
     rc = tinynv_submit_stage(&g, &q, 0x2000, 8);
     int rc2 = tinynv_submit_ring(&g);
@@ -110,13 +100,13 @@ int main(void) {
           tinynv_last_error());
     icd_close(g.dev.pci);
   }
-  { // (2026-11-20) a stage that fails behind an announcement in flight: the path latches broken, nothing rings, and the
-    // fence read's reply is taken (dropped), not left owed on a session that is still alive
+  {
+
     open_gpu();
     CHECK(!tinynv_submit_stage(&g, &q, 0x1000, 8) && !tinynv_submit_ring_send(&g) && g.ring_pending,
           "owed: the first announcement did not go out: %s", tinynv_last_error());
     tinynv_queue_t none = q;
-    none.entries = 0;   // "this channel has no ring": a refusal that leaves the session alive
+    none.entries = 0;
     int rc = tinynv_submit_stage(&g, &none, 0x2000, 8);
     CHECK(rc == -1 && g.submit_broken && !g.ring_pending && doorbells == 0, "owed: rc %d, broken %d, pending %d, %d doorbells",
           rc, g.submit_broken, g.ring_pending, doorbells);

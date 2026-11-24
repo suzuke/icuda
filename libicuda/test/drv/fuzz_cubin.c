@@ -1,10 +1,6 @@
-// Written for module D (fuzzing F7): the cubin reader (src/exec/cubin.c, the one bounds-checked ELF reader module C's
-// image.c builds on; libicuda/docs/cubin.md). Whatever the bytes, tinynv_cubin_parse either refuses them or returns a
-// cubin every one of whose promises holds: each in-file section's bytes lie inside the input (tinynv_cubin_bytes), each
-// kernel's code and constant bank 0 lie inside their sections, its parameters inside its bank, and the lookups by name
-// find what was parsed. Then what module C's image.c builds on that contract (libicuda/docs/cubin.md): each kernel's
-// image with its bytes, relocated, and every defined object symbol looked up by name, whose answer must lie inside the
-// image. Built twice by `make fuzz-d`: with fuzz_driver.c (the deterministic gate) and with libFuzzer.
+
+
+
 #include "cubin.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -14,18 +10,11 @@
 const char fuzz_target_name[] = "fuzz_cubin";
 #define MUST(c) do { if (!(c)) { fprintf(stderr, "fuzz_cubin: broken promise: %s (%s:%d)\n", #c, __FILE__, __LINE__); abort(); } } while (0)
 
-// how far the inputs get, said at exit under FUZZ_STATS=1: a harness every input of which is refused at the header
-// would pass while testing nothing
+
 static unsigned long n_in, n_parsed, n_imaged, n_globals;
 static void stats(void) { fprintf(stderr, "fuzz_cubin: %lu inputs, %lu parsed, %lu images relocated, %lu globals checked\n", n_in, n_parsed, n_imaged, n_globals); }
 
-// The image stage used to skip inputs that reached image.c's leaking refusals or its NULL + 0 on an empty PROGBITS
-// section (image_would_leak()). Both are fixed in image.c (audit C-L13, test_image_bounds refused_load_leak and
-// empty_first_progbits), so every input that parses reaches it now, and a leak on a refusal is LeakSanitizer's to see.
 
-// Every defined object symbol looked up by name, as a guest's cudaGetSymbolAddress reaches them. tinynv_get_global asks
-// BEFORE it builds an image (have_len 0: the lookup runs for what it touches, nothing is asserted), and again with an
-// image's length, which every answer must lie inside (M7).
 static void walk_globals(const tinynv_cubin_t *c, int have_len, size_t ilen) {
   for (int sct = 0; sct < c->nsections; sct++) {
     const tinynv_section_t *st = &c->sections[sct];
@@ -42,7 +31,7 @@ static void walk_globals(const tinynv_cubin_t *c, int have_len, size_t ilen) {
       uint64_t off = 0, sz = 0;
       if (tinynv_cubin_global(c, nm, &off, &sz)) continue;
       if (!have_len) continue;
-      MUST(off <= ilen && sz <= ilen - off);   // M7: a global handed out lies inside the module
+      MUST(off <= ilen && sz <= ilen - off);
       n_globals++;
     }
   }
@@ -60,7 +49,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (b) {
       MUST(b >= data && n <= size && (size_t)(b - data) <= size - n);
       volatile uint8_t sink = 0;
-      for (uint64_t j = 0; j < n; j += 997) sink ^= b[j];   // touched, so a wrong span is ASan's to see
+      for (uint64_t j = 0; j < n; j += 997) sink ^= b[j];
       if (n) sink ^= b[n - 1];
       (void)sink;
     }
@@ -68,17 +57,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   for (int k = 0; k < c.nkernels; k++) {
     const tinynv_kernel_desc_t *d = &c.kernels[k];
     MUST(d->name != NULL);
-    MUST(tinynv_cubin_kernel(&c, d->name) == d);   // names are unique (L4) and the index finds each
+    MUST(tinynv_cubin_kernel(&c, d->name) == d);
     for (int p = 0; p < d->nparams && p < TINYNV_MAX_PARAMS; p++)
       MUST((uint64_t)d->params[p].offset + d->params[p].size <= d->param_size);
-    if (d->nparams) MUST((uint64_t)d->param_base + d->param_size <= d->const0_size);   // M4: the parameters fit bank 0
+    if (d->nparams) MUST((uint64_t)d->param_base + d->param_size <= d->const0_size);
     (void)tinynv_kernel_thread_limit(d);
   }
   MUST(tinynv_cubin_kernel(&c, "") == NULL || c.nkernels);
-  // The reader bounds a layout at TINYNV_CUBIN_IMAGE_MAX (256 MiB), and a 13 KB input can declare that much NOBITS
-  // memory, which is legitimate (__device__ arrays) and costs that much host memory under ASan per input. The image
-  // stage is run for layouts under 32 MiB, so libFuzzer stays inside its memory limit; parsing covers the rest.
-  uint64_t span = 0, top = 0;   // the reader's own layout bound: max(addr + size) plus every section placed after it
+
+
+  uint64_t span = 0, top = 0;
   for (int i = 0; i < c.nsections; i++) {
     const tinynv_section_t *x = &c.sections[i];
     uint64_t sz = x->size < (1ull << 40) ? x->size : (1ull << 40), ad = x->addr < (1ull << 40) ? x->addr : (1ull << 40);
@@ -91,10 +79,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     const tinynv_kernel_desc_t *d = &c.kernels[k];
     tinynv_image_t im;
     if (tinynv_cubin_image(&c, d->name, 1, &im)) continue;
-    // What image.c builds on the reader (module C): the descriptor and the image name the same code - the kernel's
-    // bytes in the laid-out image, before relocation, are the descriptor's .text in the input (image.c refuses a
-    // second .text.<k>, which cubin.c's descriptor would not have chosen) - and the same bank 0; everything the image
-    // hands out lies inside it; and the layout another kernel of the module is given (no bytes) is the same.
+
+
     MUST(im.text_off <= im.len && d->text_size <= im.len - im.text_off);
     MUST(d->text_off <= size && d->text_size <= size - d->text_off);
     MUST(!d->text_size || !memcmp(im.bytes + im.text_off, data + d->text_off, d->text_size));

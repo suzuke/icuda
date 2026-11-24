@@ -1,5 +1,5 @@
-// F3 (docs/audit/C-bringup.md, fuzz plan): the booter container parse on arbitrary bytes. Invariants: the payload, the
-// code and the data the falcon will be told to load are inside it (L2).
+
+
 #include "flcn.h"
 #include "tinynv_internal.h"
 #include "fuzz.h"

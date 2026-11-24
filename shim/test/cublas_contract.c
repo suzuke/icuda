@@ -1,9 +1,6 @@
-// Origin: macuda cuda-shim/test/cublas_contract.c @ 4dfe821. Audit E/F: ported test (unchanged).
-// The type contract of libtinycublas's Ex entry points (G's review of the bf16 fix, 2026-09-21), on the null device: A and
-// B of one type, a compute type cuBLAS defines for that input type, and C as that compute type allows. Anything else is
-// NOT_SUPPORTED. Before this, A=f16 with B=bf16 ran on the f16 kernel (and the reverse on the bf16 one), and every compute
-// type except exactly COMPUTE_16F had its alpha/beta read as float, 64F and 32I included.
-// Each row is checked through all three entry points: GemmEx, GemmStridedBatchedEx (batch 2) and GemmBatchedEx (2 pointers).
+
+
+
 #include <stdio.h>
 #include <stdint.h>
 #include <cuda_runtime_api.h>

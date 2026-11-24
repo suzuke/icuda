@@ -1,4 +1,4 @@
-// One fake DMA mapping and bus-master enable, then idle; no workload loop and no real socket.
+
 #include "../common/tgc.h"
 #include <poll.h>
 #include <signal.h>

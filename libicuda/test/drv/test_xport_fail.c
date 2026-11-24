@@ -1,14 +1,6 @@
-// Written for the port (phase 1b skeleton; libicuda/docs/port-status.md): not from macuda.
-//
-// The driver does not drop a transport failure. On libicuda's null device (RPC windows) with a test-side wrapper that
-// refuses chosen accesses, the way TinyGPU answers status 1, and on a counting mock device:
-//   1. TINYNV_TENSOR_UNLOCK set: tinynv_gpu_open fails before ANY device op (the mock counts them); "0" and empty are off
-//   2. a refused register write, and a refused read: the driver latches the session (nv_dead), names the access in
-//      tinynv_last_error, and a later failure does not overwrite that first cause
-//   3. a poll on the session after that ends at once
-//   4. a refused doorbell: tinynv_submit_ring_complete fails instead of returning 0
-//   5. a refused BAR restore: tinynv_dev_restore_decode returns -1, not 1 ("restored")
-//   6. a refused config read ends the reset poll at once (tinynv_dev_reset_cold), not at its 10 s deadline
+
+
+
 #include "dev.h"
 #include "gpu.h"
 #include "gsp.h"
@@ -23,7 +15,7 @@
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
-// ---- 1. the fp8 cut, on a mock whose every op is counted ----
+
 static int nops;
 static int m_cfg_rd(icd_dev_t *d, uint32_t o, uint32_t s, uint32_t *v) { (void)d; (void)o; (void)s; *v = 0; nops++; return ICD_REFUSED; }
 static int m_cfg_wr(icd_dev_t *d, uint32_t o, uint32_t s, uint32_t v) { (void)d; (void)o; (void)s; (void)v; nops++; return ICD_REFUSED; }
@@ -60,7 +52,7 @@ static void fp8_cut(void) {
           "TINYNV_TENSOR_UNLOCK=%s: refused by name: %s", on[i], tinynv_last_error());
 #endif
   }
-  // the control: off, the open goes on to the device (whose first op is refused), so the counter does count
+
   for (size_t i = 0; i < sizeof off / sizeof *off; i++) {
     mock = (icd_dev_t){.ops = &counting_ops, .name = "mock", .gen = atomic_load(&icd_proc_gen), .owner = getpid(),
                        .timeout_ms = ICD_TIMEOUT_DEFAULT_MS};
@@ -73,7 +65,7 @@ static void fp8_cut(void) {
   unsetenv("TINYNV_TENSOR_UNLOCK");
 }
 
-// ---- a window on the null device that refuses one offset, as TinyGPU's status 1 does ----
+
 static const struct icd_bar_ops *null_win;
 static uint64_t refuse_rd_at = ~0ull, refuse_wr_at = ~0ull;
 static int r_rd(const icd_bar_t *b, uint64_t off, void *dst, size_t n) {
@@ -94,7 +86,7 @@ static icd_dev_t *open_refusing(icd_bar_t *bar0) {
   refusing = *null_win;
   refusing.rd = r_rd;
   refusing.wr = r_wr;
-  refusing.rd_issue = NULL;   // answered at issue by rd, so the refusal reaches a split read too
+  refusing.rd_issue = NULL;
   bar0->ops = &refusing;
   refuse_rd_at = refuse_wr_at = ~0ull;
   return d;
@@ -119,11 +111,11 @@ static void refused_mmio(int write) {
         what, why);
   CHECK(strstr(tinynv_last_error(), what) && strstr(tinynv_last_error(), "refused") && strstr(tinynv_last_error(), "bar 0 + 0x0:"),
         "tinynv_last_error names the refused %s: %s", what, tinynv_last_error());
-  // a later failing access does not overwrite the first cause
+
   tinynv_fail("the caller's own message");
   (void)tinynv_rd32(&dev, 0x100);
-  // (module D, the error slot: the caller's message carries THIS session's first failure after it, exactly - not a
-  // prefix match, which would pass a message carrying a closed session's cause or appended twice)
+
+
   {
     char want[640];
     snprintf(want, sizeof want, "the caller's own message [the session's first failure: %s]", why);
@@ -145,8 +137,8 @@ static void refused_doorbell(void) {
   g.ring_pending = 1;
   g.ring_n = 1;
   g.ring_q[0] = &q;
-  g.ring_tok_rc = ICD_EINVAL;     // no split read was issued: nothing is taken
-  g.ring_want = 0xffffffffu;      // and nothing compared
+  g.ring_tok_rc = ICD_EINVAL;
+  g.ring_want = 0xffffffffu;
   g.submit_checked = 4;
   refuse_wr_at = TINYNV_DOORBELL;
   int rc = tinynv_submit_ring_complete(&g);
@@ -156,7 +148,7 @@ static void refused_doorbell(void) {
   icd_close(g.dev.pci);
 }
 
-// ---- the config side: a null device whose config ops refuse chosen offsets ----
+
 static const struct icd_dev_ops *null_ops;
 static struct icd_dev_ops cfg_refusing;
 static uint32_t refuse_cfg_wr_at = ~0u, refuse_cfg_rd_at = ~0u;
@@ -172,7 +164,7 @@ static unsigned long nresets;
 static int c_reset(icd_dev_t *d) {
   nresets++;
   int rc = null_ops->reset(d);
-  refuse_cfg_rd_at = refuse_rd_after_reset;   // from the reset on, as a function that never comes back
+  refuse_cfg_rd_at = refuse_rd_after_reset;
   return rc;
 }
 static icd_dev_t *open_cfg_refusing(void) {
@@ -193,14 +185,14 @@ static void refused_restore(void) {
   memset(&dev, 0, sizeof dev);
   dev.pci = open_cfg_refusing();
   CHECK(icd_bar_open(dev.pci, 0, 0, 0, &dev.mmio) == ICD_OK, "BAR0");
-  // the snapshot says BAR0 was 0xf0000000 and decode was on; the null device reads zeros, so the windows look cleared
+
   dev.cfg_saved = 1;
   dev.cfg_cmd = 0x6;
   dev.cfg_bars[0] = 0xf0000000u;
   refuse_cfg_wr_at = 0x10;
   int rc = tinynv_dev_restore_decode(&dev);
   CHECK(rc == -1, "a refused BAR restore is a failure (%d, want -1): %s", rc, tinynv_last_error());
-  // the control: nothing refused, the restore takes and says so
+
   refuse_cfg_wr_at = ~0u;
   rc = tinynv_dev_restore_decode(&dev);
   uint32_t b0 = 0;
@@ -216,7 +208,7 @@ static void refused_reset_poll(void) {
   CHECK(icd_bar_open(dev.pci, 0, 0, 0, &dev.mmio) == ICD_OK, "BAR0");
   dev.cfg_saved = 1;
   dev.cfg_cmd = 0x6;
-  // vendor/device reads are refused from the reset on: the poll for the card's return must end on the first one
+
   refuse_rd_after_reset = 0x00;
   nresets = 0;
   double t0 = tinynv_now_s();

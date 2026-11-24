@@ -1,37 +1,12 @@
-// shim/cudart/cudart_api.c - the runtime entry points ggml-cuda links against beyond the classic launch ABI: streams,
-// events, copies and fills, device queries, per-kernel attributes and explicit launches. Compiled against the real
-// cuda_runtime_api.h, so every signature and struct layout is the compiler's, not a transcription.
-// Origin: macuda cuda-shim/libtinycudart/cudart_api.c @ 4dfe821. Audit E/F row "libtinycudart/cudart_api.c": fix
-// (H3, M4, M12, L1-L7, with M3, M9, M10, L10, L11).
-// Port:
-//   H3   one copy implementation (icudart_memcpy) behind cudaMemcpy, cudaMemcpyAsync, cudaMemcpyPeerAsync, graph replay
-//        and cuBLAS. A pointer is device memory only when it lies inside an allocation this library made; anything
-//        else is host memory and never reaches the GPU as an address. cudaMemcpyDefault is resolved by that
-//        ownership; an explicit kind that contradicts it, an unknown kind, or a range that runs off an allocation is
-//        refused. Device-to-device copies and fills require device memory on both ends.
-//   H2   (cudart side) stream handles are this library's own objects: 0 and cudaStreamLegacy are the legacy stream,
-//        cudaStreamPerThread is the calling thread's own stream, and an unknown handle is refused, never dereferenced.
-//   M4   launch attributes are honoured or refused: scheduling hints (programmatic serialisation, priority, ...) are
-//        satisfied by this driver's in-order queue; a cluster bigger than one block, a cooperative launch, and the
-//        rest are cudaErrorNotSupported. Dynamic shared memory above what the kernel opted in to is refused.
-//   M9   NULL out-parameters and NULL launch configs are cudaErrorInvalidValue.
-//   M10  the lazily loaded copy2d kernel and the attribute table are once-initialised or locked.
-//   M12  one attribute table answers both cudaDeviceGetAttribute and cudaGetDeviceProperties, and it reports 0 for
-//        every capability this library does not provide (unified addressing, mapped and registered host memory,
-//        concurrent kernels, copy/compute overlap, stream priorities).
-//   L1   the limits come from the card's compute capability; the remaining per-SKU numbers (L2, bus, clocks) are
-//        nominal per architecture and say so. A driver error while describing the device is returned, not hidden.
-//   L3   cudaEventDestroy destroys.  L4 stream and event flags are validated.  L6 occupancy validates the block size
-//        and uses the architecture's threads per SM.  L7 cudaDeviceGetPCIBusId refuses len <= 0.  L11 2-D copies check
-//        their extents with overflow-safe arithmetic.
+
+
+
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "icudart.h"
 
-// ---------------------------------------------------------------------------------------------------------------------
-// streams
 
 static pthread_mutex_t g_slock = PTHREAD_MUTEX_INITIALIZER;
 static icudart_stream_t **g_streams; static size_t g_nstreams, g_scap;
@@ -48,7 +23,7 @@ static int stream_add(icudart_stream_t *s) {
   pthread_mutex_unlock(&g_slock);
   return 0;
 }
-// removes s; 0 when it was there
+
 static int stream_remove(icudart_stream_t *s) {
   int rc = -1;
   pthread_mutex_lock(&g_slock);
@@ -64,7 +39,7 @@ static int stream_known(const void *p) {
   return ok;
 }
 
-// cudaStreamPerThread: one stream per host thread, made on first use and destroyed when the thread exits
+
 static _Thread_local icudart_stream_t *t_pts;
 static pthread_once_t g_pts_once = PTHREAD_ONCE_INIT;
 static pthread_key_t g_pts_key;
@@ -97,7 +72,7 @@ cudaError_t icudart_stream(cudaStream_t h, icudart_stream_t **out) {
   if (!stream_known(h)) {
     icudart_log("stream handle %p was not made by cudaStreamCreate* (or was destroyed)", (void *)h);
     (void)icudart_err(cudaErrorInvalidResourceHandle);
-    return cudaErrorInvalidResourceHandle;   // spelled out: every caller reads *out only on success
+    return cudaErrorInvalidResourceHandle;
   }
   *out = (icudart_stream_t *)h;
   return cudaSuccess;
@@ -106,7 +81,7 @@ static cudaError_t sync_one(icudart_stream_t *s) {
   tinynv_status_t st = tinynv_stream_needs_wait(s->nv) ? tinynv_stream_sync(s->nv) : tinynv_stream_flush(s->nv);
   return icudart_status(st, 1, "stream synchronise");
 }
-// s NULL: every stream (cudaDeviceSynchronize)
+
 cudaError_t icudart_sync(icudart_stream_t *s) {
   if (s) return sync_one(s);
   cudaError_t e = sync_one(icudart_legacy_stream());
@@ -156,8 +131,6 @@ cudaError_t cudaStreamSynchronize(cudaStream_t h) {
   return icudart_sync(s);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// events
 
 #define ICUDART_EVENT_MAGIC 0x69436576u
 typedef struct { uint32_t magic; tinynv_event_t nv; unsigned flags; unsigned long cap; } event_t;
@@ -177,7 +150,7 @@ cudaError_t cudaEventCreateWithFlags(cudaEvent_t *out, unsigned flags) {
   if (e) return e;
   if (!out || (flags & ~(unsigned)(cudaEventBlockingSync | cudaEventDisableTiming | cudaEventInterprocess))) return icudart_err(cudaErrorInvalidValue);
   if (flags & cudaEventInterprocess) return icudart_unsupported("cudaEventCreateWithFlags(cudaEventInterprocess)", "no interprocess events");
-  // BlockingSync is a hint about how the host waits; DisableTiming only forgoes cudaEventElapsedTime, which is not provided
+
   event_t *ev = calloc(1, sizeof(*ev));
   if (!ev) return icudart_err(cudaErrorMemoryAllocation);
   ev->magic = ICUDART_EVENT_MAGIC; ev->flags = flags;
@@ -214,7 +187,7 @@ cudaError_t cudaEventRecord(cudaEvent_t h, cudaStream_t sh) {
   if (e || (e = icudart_stream(sh, &s))) return e;
   event_t *ev = event_get(h);
   if (!ev) return icudart_err(cudaErrorInvalidResourceHandle);
-  if (icudart_capturing(s)) { ev->cap = icudart_capture_id(s); return cudaSuccess; }   // an ordering mark inside the capture
+  if (icudart_capturing(s)) { ev->cap = icudart_capture_id(s); return cudaSuccess; }
   if (s->legacy && (e = icudart_capture_legacy_work())) return e;
   ev->cap = 0;
   return icudart_status(tinynv_event_record(ev->nv, s->nv), 1, "cudaEventRecord");
@@ -235,23 +208,20 @@ cudaError_t cudaEventSynchronize(cudaEvent_t h) {
   if (e) return e;
   event_t *ev = event_get(h);
   if (!ev) return icudart_err(cudaErrorInvalidResourceHandle);
-  if (icudart_capture_active(ev->cap)) return icudart_err(cudaErrorCapturedEvent);   // recorded inside a running capture
+  if (icudart_capture_active(ev->cap)) return icudart_err(cudaErrorCapturedEvent);
   icudart_count_sync();
   ICUDART_TRACE("eventSynchronize %p", (void *)h);
   return icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventSynchronize");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// copies and fills (H3)
 
-extern unsigned char icudart_cubin_copy2d[];   // xxd -i output (shim/shim.mk)
+extern unsigned char icudart_cubin_copy2d[];
 extern unsigned int icudart_cubin_copy2d_len;
 static pthread_once_t g_copy2d_once = PTHREAD_ONCE_INIT;
 static tinynv_kernel_t g_copy2d;
 static int g_d2d_kernel;
-// DEVICE-TO-DEVICE COPIES AS A KERNEL on a card, by default (macuda B, 2026-10-15: each copy-engine copy cuts the
-// launch chain; as a kernel it is ~1 us). TINYCUDART_D2D_KERNEL=0 keeps them on the copy engine. The null device runs
-// no kernels, so it keeps the driver's copy.
+
+
 static void copy2d_load(void) {
   const char *env = getenv("TINYCUDART_D2D_KERNEL");
   g_d2d_kernel = !(env && env[0] == '0');
@@ -263,7 +233,7 @@ static void copy2d_load(void) {
     icudart_log("strided copies go row by row: the copy2d kernel is not available on this device (%s)", tinynv_last_error());
   }
 }
-// One kernel launch for `height` rows of `width` bytes (shim/kernels/copy2d.cu). -1: no kernel here, use the driver.
+
 static int copy2d_kernel(icudart_stream_t *s, void *dst, size_t dpitch, const void *src, size_t spitch, size_t width,
                          size_t height, cudaError_t *err) {
   pthread_once(&g_copy2d_once, copy2d_load);
@@ -290,13 +260,13 @@ static const char *kind_name(int k) {
   static const char *n[] = { "host-to-host", "host-to-device", "device-to-host", "device-to-device", "default" };
   return k >= 0 && k <= 4 ? n[k] : "invalid";
 }
-// The kind a copy really is, from who owns each end. Refuses an unknown kind (cudaErrorInvalidMemcpyDirection), a range
-// that runs off an allocation, and an explicit kind the pointers contradict (cudaErrorInvalidValue).
+
+
 static cudaError_t resolve_kind(void *dst, size_t dn, const void *src, size_t sn, int kind, int *out) {
   if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault) {
     icudart_log("memcpy: kind %d is not a cudaMemcpyKind", kind);
     (void)icudart_err(cudaErrorInvalidMemcpyDirection);
-    return cudaErrorInvalidMemcpyDirection;   // spelled out: callers read *out only on success
+    return cudaErrorInvalidMemcpyDirection;
   }
   int dk = icudart_ptr_kind(dst, dn), sk = icudart_ptr_kind(src, sn);
   if (dk == ICUDART_PTR_BAD || sk == ICUDART_PTR_BAD) {
@@ -315,7 +285,7 @@ static cudaError_t resolve_kind(void *dst, size_t dn, const void *src, size_t sn
   *out = of[real];
   return cudaSuccess;
 }
-// Queue one contiguous copy whose kind is resolved.
+
 static cudaError_t dispatch(icudart_stream_t *s, void *dst, const void *src, size_t n, int kind) {
   tinynv_status_t st;
   switch (kind) {
@@ -324,13 +294,13 @@ static cudaError_t dispatch(icudart_stream_t *s, void *dst, const void *src, siz
     case cudaMemcpyDeviceToDevice: {
       pthread_once(&g_copy2d_once, copy2d_load);
       uintptr_t d = (uintptr_t)dst, sp = (uintptr_t)src;
-      int overlap = d != sp && d < sp + n && sp < d + n;   // overlapping ranges keep the copy engine's refusal
+      int overlap = d != sp && d < sp + n && sp < d + n;
       cudaError_t e;
       if (g_d2d_kernel && !overlap && copy2d_kernel(s, dst, n, src, n, n, 1, &e) == 0) return e;
       st = tinynv_memcpy_dtod(s->nv, (tinynv_devptr_t)d, (tinynv_devptr_t)sp, n);
       break;
     }
-    default:   // host to host, in stream order: the work before it may write the source
+    default:
       st = tinynv_stream_sync(s->nv);
       if (st == TINYNV_OK) memmove(dst, src, n);
       break;
@@ -364,7 +334,7 @@ cudaError_t icudart_memset(icudart_stream_t *s, void *p, int v, size_t n, int sy
   if ((e = icudart_status(tinynv_memset(s->nv, (tinynv_devptr_t)(uintptr_t)p, v, n), 1, "memset"))) return e;
   return sync ? icudart_sync(s) : cudaSuccess;
 }
-// extent of `height` rows `pitch` apart, each `width` wide; 0 on overflow
+
 static size_t extent2d(size_t pitch, size_t width, size_t height) {
   size_t a, b;
   if (__builtin_mul_overflow(pitch, height - 1, &a) || __builtin_add_overflow(a, width, &b)) return 0;
@@ -398,7 +368,7 @@ cudaError_t cudaMemcpyAsync(void *dst, const void *src, size_t n, enum cudaMemcp
   if (e || (e = icudart_stream(h, &s))) return e;
   return icudart_memcpy(s, dst, src, n, (int)kind, 0);
 }
-// One device: peer copies are device-to-device copies on the stream, captured like any other (M5)
+
 cudaError_t cudaMemcpyPeerAsync(void *dst, int ddev, const void *src, int sdev, size_t n, cudaStream_t h) {
   cudaError_t e = icudart_enter();
   icudart_stream_t *s;
@@ -431,20 +401,15 @@ cudaError_t cudaMallocManaged(void **p, size_t n, unsigned flags) {
   return e ? e : icudart_unsupported("cudaMallocManaged", "no managed memory (ggml uses it only under GGML_CUDA_ENABLE_UNIFIED_MEMORY)");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// device queries (M12, L1)
 
-// The dynamic shared memory one block may opt in to, as real CUDA reports it per architecture. Consumer Blackwell
-// (sm_120) has 100 KB configurable and 99 KB available to one block, like Ada; 227 KB is Hopper. Measured on the 5090 by
-// macuda: 131,200 bytes is accepted by the descriptor and never scheduled, which looks like a hang, not a limit.
 static int optin_smem_for(int cc_major, int cc_minor) {
   if (cc_major == 9) return 232448;
   if (cc_major == 8 && cc_minor == 0) return 166912;
   if (cc_major == 12 || cc_major == 8 || cc_major == 7) return 101376;
   return 48 * 1024;
 }
-// Per architecture: threads and blocks per SM are the architecture's; the L2 size, bus width and clocks are NOMINAL
-// (one SKU of the family: the RTX 3060, 4090 and 5090), used by callers only as heuristics.
+
+
 typedef struct { int cc, threads_per_sm, blocks_per_sm, l2, bus, clock_khz, mem_khz; } arch_t;
 static const arch_t g_arch[] = {
   { 86, 1536, 16, 3 << 20, 192, 1777000, 7501000 },
@@ -456,9 +421,7 @@ static const arch_t *arch_of(int major, int minor) {
   return &g_arch[0];
 }
 
-// The driver's description of the device, or the null device's RTX 5090 profile (TINYCUDART_NULL_PROFILE=0 turns that
-// off). A driver that cannot describe a real card is an error, never a made-up card: macuda once told a planner a
-// 12 GB 3060 had 32 GB this way.
+
 static cudaError_t props(tinynv_device_props_t *p) {
   memset(p, 0, sizeof *p);
   cudaError_t e = icudart_enter();
@@ -477,7 +440,7 @@ static cudaError_t props(tinynv_device_props_t *p) {
   }
   return cudaSuccess;
 }
-// One table for every attribute this library answers. -1: not modelled.
+
 static int attr_value(enum cudaDeviceAttr a, const tinynv_device_props_t *p, int *v) {
   const arch_t *ar = arch_of(p->cc_major, p->cc_minor);
   int lim = optin_smem_for(p->cc_major, p->cc_minor), drv = p->max_shared_per_sm ? p->max_shared_per_sm - 1024 : lim;
@@ -506,10 +469,10 @@ static int attr_value(enum cudaDeviceAttr a, const tinynv_device_props_t *p, int
     case cudaDevAttrGlobalMemoryBusWidth: *v = ar->bus; break;
     case cudaDevAttrL2CacheSize: *v = ar->l2; break;
     case cudaDevAttrGlobalL1CacheSupported: case cudaDevAttrLocalL1CacheSupported: case cudaDevAttrComputePreemptionSupported:
-      *v = 1; break;   // properties of the hardware, not of this library
+      *v = 1; break;
     case cudaDevAttrSingleToDoublePrecisionPerfRatio: *v = 64; break;
     case cudaDevAttrPciBusId: *v = 1; break;
-    // capabilities this library does not provide: 0 (M12), whatever the hardware could do
+
     case cudaDevAttrUnifiedAddressing: case cudaDevAttrCanMapHostMemory: case cudaDevAttrCanUseHostPointerForRegisteredMem:
     case cudaDevAttrConcurrentKernels: case cudaDevAttrGpuOverlap: case cudaDevAttrAsyncEngineCount:
     case cudaDevAttrStreamPrioritiesSupported: case cudaDevAttrCooperativeLaunch: case cudaDevAttrIntegrated:
@@ -558,7 +521,7 @@ cudaError_t cudaGetDeviceProperties(struct cudaDeviceProp *d, int dev) {
   d->localL1CacheSupported = attr_or(cudaDevAttrLocalL1CacheSupported, &p);
   d->computePreemptionSupported = attr_or(cudaDevAttrComputePreemptionSupported, &p);
   d->pciBusID = attr_or(cudaDevAttrPciBusId, &p);
-  // unifiedAddressing, canMapHostMemory, concurrentKernels, asyncEngineCount, cooperativeLaunch, ... stay 0 (M12)
+
   return cudaSuccess;
 }
 cudaError_t cudaGetDeviceProperties_v2(struct cudaDeviceProp *d, int dev) { return cudaGetDeviceProperties(d, dev); }
@@ -569,7 +532,7 @@ cudaError_t cudaDeviceGetAttribute(int *v, enum cudaDeviceAttr a, int dev) {
   if (e) return e;
   if (dev != 0) return icudart_err(cudaErrorInvalidDevice);
   if (attr_value(a, &p, v)) {
-    // refused, and said once per attribute: a library that swallows this error (CUB does) leaves no other trace
+
     static _Atomic unsigned char said[512];
     if ((int)a >= 0 && (int)a < 512 && !atomic_exchange(&said[(int)a], 1))
       icudart_log("cudaDeviceGetAttribute: attribute %d is not modelled; returning cudaErrorInvalidValue", (int)a);
@@ -591,7 +554,7 @@ cudaError_t cudaDeviceCanAccessPeer(int *can, int a, int b) {
   if (e) return e;
   if (!can) return icudart_err(cudaErrorInvalidValue);
   if (a != 0 || b != 0) return icudart_err(cudaErrorInvalidDevice);
-  *can = 0;   // one device: there is no peer
+  *can = 0;
   return cudaSuccess;
 }
 cudaError_t cudaDeviceEnablePeerAccess(int dev, unsigned flags) {
@@ -599,8 +562,8 @@ cudaError_t cudaDeviceEnablePeerAccess(int dev, unsigned flags) {
   cudaError_t e = icudart_enter();
   return e ? e : icudart_unsupported("cudaDeviceEnablePeerAccess", "one device, no peers");
 }
-// Scheduling flags say how the host waits; any wait strategy is a valid implementation of each. Mapped host memory
-// (cudaDeviceMapHost) is not provided.
+
+
 cudaError_t cudaSetDeviceFlags(unsigned flags) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -611,14 +574,14 @@ cudaError_t cudaSetDeviceFlags(unsigned flags) {
   if (flags & cudaDeviceMapHost) return icudart_unsupported("cudaSetDeviceFlags(cudaDeviceMapHost)", "no mapped host memory");
   return cudaSuccess;
 }
-// The runtime version is that of the headers this library and its callers are compiled against.
+
 cudaError_t cudaRuntimeGetVersion(int *v) {
   if (!v) return icudart_err(cudaErrorInvalidValue);
   *v = CUDART_VERSION;
   return cudaSuccess;
 }
-// total is the card's size; free is what the driver's allocator can still hand out. The null device has no allocator
-// and answers free = total, as it presents a card.
+
+
 cudaError_t cudaMemGetInfo(size_t *free_, size_t *total) {
   if (!free_ || !total) return icudart_err(cudaErrorInvalidValue);
   tinynv_device_props_t p;
@@ -634,8 +597,6 @@ cudaError_t cudaMemGetInfo(size_t *free_, size_t *total) {
   return cudaSuccess;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// per-kernel attributes, occupancy and explicit launches (M4, L6, L15)
 
 typedef struct { const void *fn; int max_dyn_smem; } fattr_t;
 static pthread_mutex_t g_falock = PTHREAD_MUTEX_INITIALIZER;
@@ -654,12 +615,12 @@ cudaError_t cudaFuncSetAttribute(const void *fn, enum cudaFuncAttribute a, int v
   if (!icudart_kernel_for(fn, &name)) return icudart_err(cudaErrorInvalidDeviceFunction);
   switch (a) {
     case cudaFuncAttributeMaxDynamicSharedMemorySize: break;
-    case cudaFuncAttributePreferredSharedMemoryCarveout:   // a hint: the driver sizes the carveout per launch
+    case cudaFuncAttributePreferredSharedMemoryCarveout:
       return value >= -1 && value <= 100 ? cudaSuccess : icudart_err(cudaErrorInvalidValue);
     case cudaFuncAttributeClusterDimMustBeSet: case cudaFuncAttributeRequiredClusterWidth: case cudaFuncAttributeRequiredClusterHeight:
     case cudaFuncAttributeRequiredClusterDepth: case cudaFuncAttributeNonPortableClusterSizeAllowed:
     case cudaFuncAttributeClusterSchedulingPolicyPreference:
-      if (value == 0) return cudaSuccess;   // the default: no cluster
+      if (value == 0) return cudaSuccess;
       return icudart_unsupported("cudaFuncSetAttribute(cluster attributes)", "no thread-block clusters");
     default: return icudart_err(cudaErrorInvalidValue);
   }
@@ -697,11 +658,11 @@ cudaError_t cudaFuncGetAttributes(struct cudaFuncAttributes *a, const void *fn) 
   tinynv_device_props_t p;
   if ((e = props(&p))) return e;
   memset(a, 0, sizeof *a);
-  // maxThreadsPerBlock is the FUNCTION's: its __launch_bounds__ capped by its registers (the driver's rule)
+
   a->numRegs = ki.regs; a->sharedSizeBytes = (size_t)ki.static_smem;
   a->maxThreadsPerBlock = ki.max_threads > 0 ? ki.max_threads : attr_or(cudaDevAttrMaxThreadsPerBlock, &p);
-  // L15: the image's own values where the driver reports them (tinynv.h attr_reported); unreported ones stay 0 and
-  // are said once
+
+
   if (ki.attr_reported & (1u << 2)) a->constSizeBytes = (size_t)ki.const_size_bytes;
   if (ki.attr_reported & (1u << 3)) a->localSizeBytes = (size_t)ki.local_size_bytes;
   a->ptxVersion = (ki.attr_reported & (1u << 5)) ? ki.ptx_version : p.cc_major * 10 + p.cc_minor;
@@ -713,7 +674,7 @@ cudaError_t cudaFuncGetAttributes(struct cudaFuncAttributes *a, const void *fn) 
   }
   return cudaSuccess;
 }
-// a conservative occupancy model: registers, shared memory and the thread ceiling, each rounded the way the SM does
+
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int *n, const void *fn, int block, size_t dyn, unsigned flags) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -741,7 +702,7 @@ cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int *n, const
   return cudaSuccess;
 }
 
-// the argument array marshalled into the constant-bank layout the cubin declares
+
 static cudaError_t launch_args(icudart_stream_t *s, const void *fn, dim3 g, dim3 b, size_t dyn, void **args) {
   const char *name;
   tinynv_kernel_t k = icudart_kernel_for(fn, &name);
@@ -760,7 +721,7 @@ static cudaError_t launch_args(icudart_stream_t *s, const void *fn, dim3 g, dim3
     if (end > len) len = end;
   }
   int lim = dyn_smem_limit(fn);
-  if (dyn > (size_t)lim) {   // M4: refused, never truncated
+  if (dyn > (size_t)lim) {
     icudart_log("%s: %zu bytes of dynamic shared memory exceeds the %d the kernel opted in to (cudaFuncSetAttribute)", name, dyn, lim);
     return icudart_err(cudaErrorInvalidValue);
   }
@@ -771,8 +732,8 @@ static cudaError_t launch_args(icudart_stream_t *s, const void *fn, dim3 g, dim3
   free(blob);
   return e;
 }
-// M4: an attribute is honoured or the launch is refused. The scheduling hints are satisfied by an in-order queue: a
-// kernel allowed to overlap its predecessor (programmatic serialisation) is still correct when it does not.
+
+
 static cudaError_t check_attrs(const cudaLaunchConfig_t *c) {
   if (c->numAttrs && !c->attrs) return icudart_err(cudaErrorInvalidValue);
   for (unsigned i = 0; i < c->numAttrs; i++) {

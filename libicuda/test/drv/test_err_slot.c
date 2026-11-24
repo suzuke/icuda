@@ -1,29 +1,6 @@
-// Written for module D (port-status: the per-thread first-cause slot, nv_io.h:22 / err.c:55): the reason a session was
-// lost has to survive what is said after it. On libicuda's null device (RPC windows) with a wrapper that refuses one
-// read, which latches the session LOST with that read named.
-//
-//   follow    the same thread then says something else ("reads all ones: fallen off the bus", as dev.c:336 does after a
-//             read it could not make): the refused read must still be in tinynv_last_error
-//   thread    another thread meets the session already lost (its read fails at the gate) and then says something else:
-//             its message must carry the first failure too, not only its own follow-on
-//   fork      a forked child of the opener: before it does anything its slot is empty (the opener's failure is not
-//             its own), and its own refused access says it is a forked child, not the opener's cause
-//
-//   race      (verifier, 2026-11-20) 8 threads' reads refused at once, 200 sessions: one latches, and each thread's
-//             follow-on must carry the session's cause - a thread that lost the latch's claim read the state as OK
-//             before the winner published it, and said nothing of the cause (470 of 1600)
-//   later     (verifier) the failed session is closed and a new one opened: an unrelated error on the healthy new
-//             session must not carry the closed session's cause
-//   reuse     (verifier) the new session then fails itself: its follow-on carries ITS cause, also when the device sits
-//             at the old one's address (the slot was keyed by address and kept the first)
-//   two       (second verifier, 2026-11-20: errslot2 case 1) two sessions open, A fails: a message on the same thread
-//             that names no session (about healthy B) must not carry A's cause - exactly the caller's words
-//   both      then B fails too: a plain message carries neither (it could be about either)
-//   sole      B closed: A is the one session open again, and a plain message carries A's cause, exactly
-//
-// PRE-REGISTERED (before the fix): follow, thread and both fork checks fail (4); the control passes on both builds.
-// PRE-REGISTERED (second verifier's item, before the sole-session key): two and both fail; sole passes on both.
-// PRE-REGISTERED (verifier's items, before the serial and the publication wait): race, later and reuse fail.
+
+
+
 #include "tinynv_internal.h"
 #include "nv_io.h"
 #include <pthread.h>
@@ -97,7 +74,7 @@ static void arm_race(void) {
 static char other_err[512];
 static void *other(void *arg) {
   (void)arg;
-  (void)nv_rd32(&bar, 0x200);   // the session is already lost: refused at the gate
+  (void)nv_rd32(&bar, 0x200);
   tinynv_fail("reads all ones: fallen off the bus");
   snprintf(other_err, sizeof other_err, "%s", tinynv_last_error());
   return NULL;
@@ -105,24 +82,24 @@ static void *other(void *arg) {
 
 int main(void) {
   open_dev();
-  { // control: an access that works leaves nothing behind
+  {
     (void)nv_rd32(&bar, 0x100);
     CHECK(!nv_dead(d), "control: the session is latched after a read that worked");
   }
   refuse_rd_at = 0x1234;
   (void)nv_rd32(&bar, 0x1234);
   CHECK(nv_dead(d) && strstr(tinynv_last_error(), "refused"), "the refused read is not the first error: %s", tinynv_last_error());
-  { // follow
+  {
     tinynv_fail("reads all ones: fallen off the bus");
     CHECK(strstr(tinynv_last_error(), "refused") != NULL, "follow: the follow-on replaced the cause: %s", tinynv_last_error());
   }
-  { // thread
+  {
     pthread_t t;
     pthread_create(&t, NULL, other, NULL);
     pthread_join(t, NULL);
     CHECK(strstr(other_err, "refused") != NULL, "thread: another thread's follow-on does not carry the first failure: %s", other_err);
   }
-  { // fork
+  {
     fflush(stdout);
     pid_t pid = fork();
     if (pid == 0) {
@@ -140,7 +117,7 @@ int main(void) {
     CHECK(!(bad & 2), "fork: (see above) child's cause");
     CHECK(!(bad & 4), "fork: the child did not exit cleanly (%#x)", st);
   }
-  { // later, then reuse: the failed session closed and a new one begun
+  {
     char old_why[256] = "";
     icd_state(d, old_why, sizeof old_why);
     icd_dev_t *old = d;
@@ -162,7 +139,7 @@ int main(void) {
           tinynv_last_error());
     icd_close(d);
   }
-  { // two, both, sole: two sessions open on this thread
+  {
     icd_dev_t *A, *B;
     icd_bar_t ba, bb;
     open_dev(); A = d; ba = bar;
@@ -182,7 +159,7 @@ int main(void) {
     CHECK(!strcmp(tinynv_last_error(), "reads all ones"), "both: with two sessions failed a plain message carries one "
           "of their causes: %s", tinynv_last_error());
     icd_close(B);
-    (void)nv_rd32(&ba, 0x1248);   // A again: refused at the gate, its cause noted
+    (void)nv_rd32(&ba, 0x1248);
     tinynv_fail("reads all ones");
     char want[512];
     snprintf(want, sizeof want, "reads all ones [the session's first failure: %s]", wa);

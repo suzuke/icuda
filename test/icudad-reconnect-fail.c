@@ -1,4 +1,4 @@
-// Linked only into the reconnect-failure test binary. The first connection works; all later attempts fail.
+
 #include "../common/tg.h"
 #include <errno.h>
 static int calls;

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fetch the pinned demo/card-test model. Test-only ICUDA_TEST_MODEL_{URL,SHA256,SIZE} permit file:// fixtures.
+
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
@@ -41,8 +41,7 @@ size_of() { wc -c < "$1" | tr -d ' '; }
 sha_of() { icb_sha256 "$1"; }
 matches() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(size_of "$1")" = "$size" ] && [ "$(sha_of "$1")" = "$sha" ]; }
 
-# Keep recent partials available to concurrent fetches. A full day gives
-# even slow or temporarily stalled transfers time to complete.
+
 if [ "$verify" = 0 ] && [ -d "$dest" ]; then
   find "$dest" -maxdepth 1 -type f \
     \( -name ".$ICUDA_MODEL_NAME.part.*" -o -name '.part.*' \) -mmin +1440 -print0 |

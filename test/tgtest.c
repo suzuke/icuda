@@ -1,20 +1,6 @@
-// icudad's correctness test, against two mocks from the same binary: one reached directly, one through icudad.
-//   A  every op gives byte-identical results both ways (replies, error messages, read data up to 1 MB, a pipelined
-//      split read, descriptors that map the same working memory), and the values are the ones expected;
-//   B  a second client connecting while the first is served waits, then is served;
-//   C  a client killed mid-burst (a cut write payload with replies still owed, a cut header, an unread 1 MB reply)
-//      leaves icudad serving the next client on a clean message boundary;
-//   D  the guard: neither icudad nor the mock will touch ${TMPDIR}tinygpu.sock, shown with a fake TMPDIR so that
-//      the real socket is never named to anything;
-//   E  the mock killed under icudad, with a client and without: icudad closes the client and exits non-zero;
-//   R  icudad --readonly forwards CFG_READ, MAP_BAR and MMIO_READ, and any other command drops the client with
-//      nothing of it (or after it) reaching the mock;
-//   S  the real-socket bypass, with a fake TMPDIR: refused unless --readonly AND ICUDAD_REAL_READONLY_OK=1, never for
-//      the listen path; robench gated the same way.
-//   K  the card bypass, with a fake TMPDIR: icudad --card takes the real socket as upstream only with
-//      ICUDAD_REAL_CARD_OK=1 (each condition alone, wrong values, either mode with the other mode's variable, the two
-//      modes together, and the listen path are all refused); with both it forwards the full protocol and clears.
-//   usage: tgtest BUILD_DIR
+
+
+
 #include "../common/tgc.h"
 #include <errno.h>
 #include <limits.h>
@@ -50,9 +36,9 @@ static int same(const res_t *x, const res_t *y) {
   return x->rc == y->rc && !memcmp(&x->r, &y->r, sizeof(x->r)) && x->tl == y->tl && !memcmp(x->tail, y->tail, x->tl) &&
          (x->fd >= 0) == (y->fd >= 0);
 }
-static res_t D, P;   // the direct and the proxied result of the same op
+static res_t D, P;
 static int g_fd_d, g_fd_p;
-// run one op both ways and check they agree; returns 1 when they do
+
 static int both(const char *what, uint8_t cmd, uint32_t bar, uint64_t a0, uint64_t a1, uint64_t a2, const void *pl, size_t plen, int want_fd) {
   call(g_fd_d, &D, cmd, bar, a0, a1, a2, pl, plen, want_fd);
   call(g_fd_p, &P, cmd, bar, a0, a1, a2, pl, plen, want_fd);
@@ -114,14 +100,14 @@ static void part_a(void) {
   both("MMIO_READ after a posted write", CMD_MMIO_READ, 0, 0x2000, 4, 0, NULL, 0, 0);
   CHECK(D.tl == 4 && !memcmp(D.tail, &v, 4), "the posted write landed");
 
-  // the doorbell pattern: a burst of posted writes, then one read
+
   uint32_t burst[32];
   for (int i = 0; i < 32; i++) { burst[i] = 0xd00b0000u + (uint32_t)i; post_both(CMD_MMIO_WRITE, 0, 0xbb0000 + 4 * i, &burst[i], 4); }
   both("read after 32 posted writes", CMD_MMIO_READ, 0, 0xbb0000 + 4 * 31, 4, 0, NULL, 0, 0);
   both("the burst read back as one block", CMD_MMIO_READ, 0, 0xbb0000, sizeof(burst), 0, NULL, 0, 0);
   CHECK(D.tl == sizeof(burst) && !memcmp(D.tail, burst, sizeof(burst)), "all 32 posted writes landed in order");
 
-  // the split read (tg_rd32_send / tg_rd32_recv): requests go out, posted writes between, replies taken later
+
   {
     uint32_t got[2][3];
     int fds[2] = {g_fd_d, g_fd_p}, ok = 1;
@@ -148,11 +134,11 @@ static void part_a(void) {
   both("MMIO_READ 1 MB", CMD_MMIO_READ, 1, 0x400000, sizeof(data), 0, NULL, 0, 0);
   CHECK(D.tl == sizeof(data) && !memcmp(D.tail, data, sizeof(data)), "1 MB written and read back");
   uint32_t bad = 1;
-  post_both(CMD_MMIO_WRITE, 0, (16u << 20) - 2, &bad, 4);   // outside the bar: dropped, and the stream stays framed
+  post_both(CMD_MMIO_WRITE, 0, (16u << 20) - 2, &bad, 4);
   both("MMIO_READ outside the bar", CMD_MMIO_READ, 0, (16u << 20) - 2, 4, 0, NULL, 0, 0);
   CHECK(D.rc == 1 && D.tl == 0,
         "an error reply's message comes through");
-  // commands server.c does not handle: the mock answers as server.c's default does, icudad answers the same itself
+
   static const uint8_t unknown[] = {0, 8, 9, 10, 12, 200};
   for (size_t i = 0; i < sizeof(unknown); i++) {
     char what[48];
@@ -161,9 +147,7 @@ static void part_a(void) {
     CHECK(D.rc == 1 && D.tl == 0 && D.r.resp0 == 0, "%s: status 1, resp0 0, nothing after", what);
   }
 
-  // a "SYSMEM_WRITE" whose would-be payload is a CFG_WRITE turning bus mastering on: server.c answers command 10
-  // with status 1 and reads those 33 bytes as the next request, so icudad must too - and must see, log and forward
-  // that CFG_WRITE as the request it is
+
   {
     tg_req_t cw = {.cmd = CMD_CFG_WRITE, .arg0 = TG_PCI_COMMAND, .arg1 = 2, .arg2 = 0x406};
     tg_req_t sw = {.cmd = CMD_SYSMEM_WRITE, .arg0 = 0, .arg1 = sizeof(cw)};
@@ -184,7 +168,7 @@ static void part_a(void) {
     both("CFG_WRITE PCI_COMMAND back off", CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, 0x402, NULL, 0, 0);
   }
 
-  // descriptors: MAP_SYSMEM_FD replies carry an fd; both must map working memory the server sees
+
   for (int round = 0; round < 2; round++) {
     size_t sz = round ? 1u << 20 : 64u << 10;
     int okm = both(round ? "MAP_SYSMEM_FD 1 MB" : "MAP_SYSMEM_FD 64 KB", CMD_MAP_SYSMEM_FD, 0, sz, 0, 0, NULL, 0, 1);
@@ -209,13 +193,13 @@ static void part_a(void) {
   CHECK(D.r.resp0 == 0x12345678, "config write persisted");
 }
 
-// a child connects to icudad, does `fn`, says so on the pipe, and waits to be killed
+
 static pid_t victim(void (*fn)(int)) {
   int pp[2];
   if (pipe(pp)) return -1;
   pid_t pid = fork();
   if (!pid) {
-    signal(SIGTERM, SIG_DFL);   // the harness ignores it; the victim must not
+    signal(SIGTERM, SIG_DFL);
     close(pp[0]);
     int fd = tgc_connect_wait(sock_p, 2000);
     if (fd < 0) _exit(3);
@@ -235,9 +219,9 @@ static void kill_victim(pid_t pid) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); 
 static uint8_t g_cut[300 << 10];
 static void burst_then_cut_payload(int fd) {
   for (uint32_t i = 0; i < 20; i++) { uint32_t v = 0xc0de0000u + i; tgc_post(fd, CMD_MMIO_WRITE, 0, 0x200000 + 4 * i, &v, 4); }
-  for (int i = 0; i < 3; i++) tgc_send_req(fd, CMD_MMIO_READ, 0, 0x110100, 4, 0);   // replies owed, never read
+  for (int i = 0; i < 3; i++) tgc_send_req(fd, CMD_MMIO_READ, 0, 0x110100, 4, 0);
   tgc_send_req(fd, CMD_CFG_READ, 0, 0, 4, 0);
-  tgc_send_req(fd, CMD_MMIO_WRITE, 1, 0x800000, 1 << 20, 0);   // a 1 MB write, cut after 300 KB
+  tgc_send_req(fd, CMD_MMIO_WRITE, 1, 0x800000, 1 << 20, 0);
   memset(g_cut, 0xab, sizeof(g_cut));
   tg_send_all(fd, g_cut, sizeof(g_cut));
 }
@@ -253,14 +237,14 @@ static void unread_big_reply(int fd) {
   uint32_t v = 0xbeefcafe;
   tgc_post(fd, CMD_MMIO_WRITE, 0, 0x220000, &v, 4);
   tgc_send_req(fd, CMD_MMIO_READ, 1, 0, 1 << 20, 0);
-  tgc_send_req(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 16, 0, 0);   // an fd owed to a dead client: icudad must close it
+  tgc_send_req(fd, CMD_MAP_SYSMEM_FD, 0, 1 << 16, 0, 0);
 }
 
 static void owes_64mb(int fd) {
-  for (int i = 0; i < 64; i++) tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 18, 1 << 20, 0);   // 64 MB owed, never read
+  for (int i = 0; i < 64; i++) tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 18, 1 << 20, 0);
 }
 
-// CPU time a child has used, in ms (-1 if unknown)
+
 static long cpu_ms(pid_t pid) {
   struct proc_taskinfo ti;
   if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) != (int)sizeof(ti)) return -1;
@@ -268,9 +252,7 @@ static long cpu_ms(pid_t pid) {
 }
 static long log_size(const char *log) { struct stat st; return stat(log, &st) ? 0 : (long)st.st_size; }
 
-// G: headers built to hurt: lengths that wrap, lengths over the limit, BAR indexes past server.c's array, offsets
-// that wrap. For each: icudad drops the client, the mock sees nothing of it, icudad serves the next client at
-// once and does not spin.
+
 static void part_g(tgc_proc_t *proxy) {
   printf("G: adversarial headers\n");
   struct { uint8_t cmd; uint32_t bar; uint64_t a0, a1; const char *what; } cases[] = {
@@ -295,7 +277,7 @@ static void part_g(tgc_proc_t *proxy) {
   for (int i = 0; i < ncase; i++) {
     int c = tgc_connect_wait(sock_p, 2000);
     tg_req_t q = {.cmd = cases[i].cmd, .bar = cases[i].bar, .arg0 = cases[i].a0, .arg1 = cases[i].a1};
-    tg_req_t follow = {.cmd = CMD_CFG_READ, .arg0 = 0, .arg1 = 4};   // ovf.py's shape: a CFG_READ right behind it
+    tg_req_t follow = {.cmd = CMD_CFG_READ, .arg0 = 0, .arg1 = 4};
     uint8_t m[2 * sizeof(tg_req_t) + 64];
     memcpy(m, &q, sizeof(q));
     memcpy(m + sizeof(q), &follow, sizeof(follow));
@@ -303,7 +285,7 @@ static void part_g(tgc_proc_t *proxy) {
     CHECK(c >= 0 && !tg_send_all(c, m, sizeof(m)), "%s: sent", cases[i].what);
     char x;
     ssize_t got = c >= 0 ? recv(c, &x, 1, 0) : -1;
-    if (cases[i].cmd == CMD_MMIO_WRITE && cases[i].a1 == 0)   // k=33 wraps to a zero-length write: valid, forwarded, and the CFG_READ behind it answered
+    if (cases[i].cmd == CMD_MMIO_WRITE && cases[i].a1 == 0)
       CHECK(got == 1, "%s: a valid zero-length write, and the request behind it answered", cases[i].what);
     else
       CHECK(got == 0, "%s: icudad dropped the client without a reply (recv %zd)", cases[i].what, got);
@@ -315,9 +297,9 @@ static void part_g(tgc_proc_t *proxy) {
           tgc_now_ns() - t0 < 2000000000ull, "%s: the next client is served at once", cases[i].what);
     if (c >= 0) close(c);
   }
-  // nothing of any case reached the mock: since `base`, its trace holds only the follow-up CFG_READs of the next clients
+
   FILE *f = fopen(log_b, "r");
-  // and icudad's clear after each client (CFG_READ, CFG_WRITE, CFG_READ of PCI_COMMAND, size 2), which no case sends
+
   int others = 0, cfgs = 0, danger = 0, zero = 0, clears = 0;
   if (f) {
     fseek(f, base, SEEK_SET);
@@ -331,7 +313,7 @@ static void part_g(tgc_proc_t *proxy) {
     }
     fclose(f);
   }
-  // the valid zero-length MMIO_WRITE is forwarded as it came (icudad never rewrites content)
+
   CHECK(others == 0 && danger == 0 && zero == 1 && cfgs == ncase + 1 && clears >= 3 * (2 * ncase - 1),
         "the mock saw nothing of the %d refused cases, only the valid zero-length write, the CFG_READs and icudad's clears (other requests %d, danger %d, zero-length %d, CFG_READs %d, clear requests %d)",
         ncase - 1, others, danger, zero, cfgs, clears);
@@ -342,10 +324,7 @@ static void part_g(tgc_proc_t *proxy) {
   CHECK(c0 >= 0 && c1 >= 0 && c1 - c0 < 50, "icudad is idle afterwards: %ld ms of CPU in 500 ms", c1 - c0);
 }
 
-// H: random cuts. A stream of mixed legitimate requests is cut at a random byte, sent in random chunk sizes; the
-// mock must see whole requests only, in order, as a prefix of those before the cut, then icudad's clear (three
-// requests), then the next client's CFG_READ, and nothing else. A prefix, not all of them: icudad stops forwarding at
-// the first sign the client is gone (a reply it cannot take), which may come before its last whole request.
+
 typedef struct { uint8_t cmd; uint32_t bar; uint64_t off, len; size_t at, size; } fz_msg_t;
 static void part_h(int iters) {
   printf("H: %d random cuts\n", iters);
@@ -393,10 +372,10 @@ static void part_h(int iters) {
     int ok = c >= 0 && tgc_rpc(c, CMD_CFG_READ, 0, 0, 4, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x250410de;
     if (c >= 0) close(c);
     served += ok;
-    // both clients torn down (each teardown ends with its clear), so the trace below is the whole of this trial
+
     for (int w = 0; w < 300 && count_lines(log_p, "accepting the next client") < torn + 2; w++) usleep(10000);
-    // the trace since base must be: a prefix of the whole messages before the cut, then the clear (3 requests), then
-    // the next client's CFG_READ, then its clear (3)
+
+
     int whole = 0;
     while (whole < NM && msgs[whole].at + msgs[whole].size <= cut) whole++;
     FILE *f = fopen(log_b, "r");
@@ -408,10 +387,10 @@ static void part_h(int iters) {
         if (strstr(line, "SHORT HEADER") || strstr(line, "DANGER")) { mism++; continue; }
         unsigned cmd, bar; unsigned long long off, len;
         if (sscanf(line, "mock: req cmd=%u bar=%u off=%llx len=%llu", &cmd, &bar, &off, &len) != 4) continue;
-        if ((cmd == CMD_CFG_READ || cmd == CMD_CFG_WRITE) && off == TG_PCI_COMMAND && len == 2) { clr++; continue; }   // the clear
-        if (clr == 0) {   // still the cut client's prefix: the n'th whole message
+        if ((cmd == CMD_CFG_READ || cmd == CMD_CFG_WRITE) && off == TG_PCI_COMMAND && len == 2) { clr++; continue; }
+        if (clr == 0) {
           if (n >= whole || cmd != msgs[n].cmd || bar != msgs[n].bar || off != msgs[n].off || len != msgs[n].len) mism++;
-        } else if (clr_at_last < 0) {   // the first request after the clear: the next client's CFG_READ
+        } else if (clr_at_last < 0) {
           mism += !(cmd == CMD_CFG_READ && bar == 0 && off == 0 && len == 4);
           clr_at_last = clr;
           prefix = n;
@@ -466,7 +445,7 @@ static void part_c(tgc_proc_t *proxy) {
   size_t tl = 0;
   CHECK(tgc_rpc(c, CMD_MMIO_READ, 1, 0x800000, 1 << 20, 0, NULL, 0, &r, buf, sizeof(buf), &tl, NULL) == 0 && tl == sizeof(buf), "1 MB read");
   {
-    // the direct mock never saw a write there: its bytes are the pattern both mocks started with
+
     static uint8_t ref[1 << 20];
     int d = tgc_connect_wait(sock_a, 2000);
     size_t rl = 0;
@@ -491,8 +470,7 @@ static void part_c(tgc_proc_t *proxy) {
   CHECK(tgc_log_has(log_p, "client cut a message after 20 of 33 bytes"), "icudad logged the cut header");
   CHECK(tgc_log_has(log_b, "off=0x210004") && !tgc_log_has(log_b, "cmd=7 bar=0 off=0x210008"), "the server saw the write before the cut header and nothing of it");
 
-  // a payload over server.c's 64 MB bulk buffer: refused whole, the client dropped, nothing of it forwarded
-  // twice: header and payload in one send (seen whole in one read), and the header alone first (seen in pieces)
+
   char x;
   for (int split = 0; split < 2; split++) {
     c = tgc_connect_wait(sock_p, 3000);
@@ -500,7 +478,7 @@ static void part_c(tgc_proc_t *proxy) {
     static uint8_t m[sizeof(big) + 4096];
     memcpy(m, &big, sizeof(big));
     int sent = c >= 0 && (split ? !tg_send_all(c, m, sizeof(big)) : !tg_send_all(c, m, sizeof(m)));
-    if (split && sent) { usleep(20000); tg_send_all(c, m + sizeof(big), 4096); }   // may fail: icudad has dropped us
+    if (split && sent) { usleep(20000); tg_send_all(c, m + sizeof(big), 4096); }
     CHECK(sent, "oversized write sent (%s)", split ? "header first" : "in one send");
     CHECK(c >= 0 && recv(c, &x, 1, 0) == 0, "icudad dropped the client that sent it (%s)", split ? "header first" : "in one send");
     if (c >= 0) close(c);
@@ -511,7 +489,7 @@ static void part_c(tgc_proc_t *proxy) {
   CHECK(!tgc_log_has(log_b, "cmd=7 bar=1 off=0x900000"), "the server never saw the oversized request");
   CHECK(count_lines(log_p, "0x4000004): a length over server.c's 64 MB bulk buffer") == 2, "icudad said why, both times");
 
-  // a half-close: requests sent, the sending side shut, replies still read; all of them must come
+
   c = tgc_connect_wait(sock_p, 3000);
   int okh = c >= 0;
   if (okh) {
@@ -535,8 +513,7 @@ static void part_c(tgc_proc_t *proxy) {
   if (sfd >= 0) close(sfd);
   close(c);
 
-  // the next client already waiting in the queue when a client owing 64 MB of replies dies: it is accepted at once,
-  // while those replies are still coming up, and must see none of them
+
   v = victim(owes_64mb);
   CHECK(v > 0, "victim 4 owes 64 MB of replies");
   c = tgc_connect_wait(sock_p, 3000);
@@ -549,8 +526,7 @@ static void part_c(tgc_proc_t *proxy) {
   CHECK(!tgc_wait_exit(proxy, 0, &st), "icudad is still running");
 }
 
-// icudad's reassembly: reply headers that straddle reads (a mock in MOCK_TG_SPLIT mode, fd on the first piece) and
-// a request header the client sends in two pieces (the strict mock ends the session on a short one)
+
 static void part_f(void) {
   printf("F: headers split across reads\n");
   char s[440], sp[440], l[440], lp[440];
@@ -605,7 +581,7 @@ static void part_d(void) {
   printf("D: the guard on ${TMPDIR}tinygpu.sock\n");
   char real_dir[PATH_MAX] = "", p1[PATH_MAX + 32], p2[PATH_MAX + 32];
   confstr(_CS_DARWIN_USER_TEMP_DIR, real_dir, sizeof(real_dir));
-  // pure string checks: nothing here connects, binds or signals
+
   snprintf(p1, sizeof(p1), "%stinygpu.sock", real_dir);
   CHECK(real_dir[0] && tg_is_real_socket(p1), "the Darwin temp dir's tinygpu.sock is recognised: %s", p1);
   if (!strncmp(real_dir, "/var/", 5)) { snprintf(p2, sizeof(p2), "/private%stinygpu.sock", real_dir); CHECK(tg_is_real_socket(p2), "and its /private spelling"); }
@@ -632,7 +608,7 @@ static void part_d(void) {
         "the mock refuses to listen on ${TMPDIR}tinygpu.sock");
   struct stat sst;
   CHECK(stat(fake_sock, &sst) != 0, "and created nothing there");
-  // a live socket at the protected spelling, started under the real TMPDIR, to see that icudad never connects to it
+
   setenv("TMPDIR", saved_copy, 1);
   snprintf(log, sizeof(log), "%s/guard-target.log", g_dir);
   tgc_spawn(&g, log, (char *[]){g_mock, "--listen", fake_sock, NULL});
@@ -646,7 +622,7 @@ static void part_d(void) {
   snprintf(glog, sizeof(glog), "%s/guard-icudad-listen.log", g_dir);
   CHECK(!tgc_spawn(&i2, glog, (char *[]){g_icudad, "--listen", fake_sock, "--upstream", none, NULL}) && tgc_wait_exit(&i2, 3000, &st) &&
         WIFEXITED(st) && WEXITSTATUS(st) == 2, "icudad refuses ${TMPDIR}tinygpu.sock as its listen path (exit 2)");
-  // a symlink and a hard link to the protected socket, and a path through a symlinked directory
+
   char sym[460], hard[460], symdir[460], viadir[480];
   snprintf(sym, sizeof(sym), "%s/sym.sock", g_dir);
   snprintf(hard, sizeof(hard), "%s/hard.sock", g_dir);
@@ -685,7 +661,7 @@ static void part_e(tgc_proc_t *proxy, tgc_proc_t *mock_b) {
   if (c >= 0) close(c);
   CHECK(tgc_log_has(log_p, "upstream lost"), "and said why");
 
-  // the same with no client connected: the loss must still be seen
+
   char s2[440], s2p[440], l2[440], l2p[440];
   snprintf(s2, sizeof(s2), "%s/mock-idle.sock", g_dir);
   snprintf(s2p, sizeof(s2p), "%s/icudad-idle.sock", g_dir);
@@ -703,29 +679,28 @@ static void part_e(tgc_proc_t *proxy, tgc_proc_t *mock_b) {
   tgc_stop(&p);
 }
 
-// ---- R: icudad --readonly, and its guard bypass ----
 
 static char g_robench[600];
-static int spawn_exit(const char *log, char *const argv[], int ms) {   // the exit code, or -1 if it did not exit
+static int spawn_exit(const char *log, char *const argv[], int ms) {
   tgc_proc_t p = {0};
   int st = 0;
   if (tgc_spawn(&p, log, argv)) return -1;
   if (!tgc_wait_exit(&p, ms, &st)) { tgc_stop(&p); return -1; }
   return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
-// the closed connection after a dropped request: end of file, and not one reply byte before it
+
 static int closed_without_reply(int fd) {
   char x[64];
   if (!readable(fd, 3000)) return 0;
   return recv(fd, x, sizeof(x), 0) == 0;
 }
-static uint32_t mock_boot0(void) {   // BAR0 word 0 of a fresh mock (mock_tg.c's fill pattern)
+static uint32_t mock_boot0(void) {
   uint32_t x = 0x9e3779b9u;
   x ^= x << 13; x ^= x >> 17; x ^= x << 5;
   return x;
 }
 
-// what icudad --readonly forwards and drops, against a fresh tracing mock
+
 static void part_r(void) {
   printf("R: icudad --readonly\n");
   int nro = 0;
@@ -745,7 +720,7 @@ static void part_r(void) {
   CHECK(up && tgc_log_has(pl, "(readonly: CFG_READ, MAP_BAR, MMIO_READ only)"), "mock and icudad --readonly up");
   if (!up) { tgc_stop(&p); tgc_stop(&m); return; }
 
-  // the three reads are forwarded and answered as the mock answers them
+
   int c = tgc_connect_wait(ps, 2000);
   tg_resp_t r;
   uint32_t v = 0;
@@ -754,7 +729,7 @@ static void part_r(void) {
   CHECK(tgc_rpc(c, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x2, "readonly: PCI_COMMAND reads 0x2");
   CHECK(tgc_rpc(c, CMD_MAP_BAR, 0, 0, 0, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp1 == 16u << 20, "readonly: MAP_BAR forwarded, BAR0 16 MB");
   CHECK(tgc_rpc(c, CMD_MMIO_READ, 0, 0, 4, 0, NULL, 0, &r, &v, 4, NULL, NULL) == 0 && v == mock_boot0(), "readonly: MMIO_READ forwarded, %#x", v);
-  {   // pipelined: three reads in one send, then three replies
+  {
     tg_req_t q = {.cmd = CMD_MMIO_READ, .bar = 0, .arg0 = 0, .arg1 = 4};
     uint8_t m3[3 * sizeof(q)];
     for (int i = 0; i < 3; i++) memcpy(m3 + i * sizeof(q), &q, sizeof(q));
@@ -767,7 +742,7 @@ static void part_r(void) {
   CHECK(count_lines(ml, "mock: req cmd=3 ") == 2 && count_lines(ml, "mock: req cmd=1 ") == 1 && count_lines(ml, "mock: req cmd=6 ") == 4,
         "the mock saw each forwarded read once");
 
-  // every other command drops the client; the mock sees nothing of it, nor of the read sent behind it
+
   static const struct { uint8_t cmd; uint64_t a0, a1, a2; uint32_t pay; } bad[] = {
     {CMD_CFG_WRITE, TG_PCI_COMMAND, 2, 0x6, 0}, {CMD_RESET, 0, 0, 0, 0}, {CMD_RESIZE_BAR, 0, 0, 0, 0},
     {CMD_MAP_SYSMEM_FD, 64 << 10, 0, 0, 0}, {CMD_MMIO_WRITE, 0x100, 4, 0, 4}, {CMD_MMIO_WRITE, 0x100, 0, 0, 0},
@@ -798,7 +773,7 @@ static void part_r(void) {
   snprintf(needle, sizeof(needle), "is not a read; dropping the client, nothing of it forwarded");
   CHECK(count_lines(pl, needle) == (int)(sizeof(bad) / sizeof(bad[0])), "icudad logged each drop");
 
-  // mixed sends: read then write (the read arrives, the write does not); write then read (neither)
+
   {
     tg_req_t rd = {.cmd = CMD_CFG_READ, .arg0 = TG_PCI_COMMAND, .arg1 = 2}, wr = {.cmd = CMD_CFG_WRITE, .arg0 = TG_PCI_COMMAND, .arg1 = 2, .arg2 = 0x6};
     uint8_t two[2 * sizeof(tg_req_t)];
@@ -818,7 +793,7 @@ static void part_r(void) {
     close(c);
     usleep(30000);
     CHECK(count_lines(ml, "mock: req ") == before, "write+read: neither arrived");
-    // the smuggle: a SYSMEM_WRITE whose would-be payload is a CFG_WRITE turning bus mastering on
+
     tg_req_t sw = {.cmd = CMD_SYSMEM_WRITE, .arg1 = sizeof(wr)};
     memcpy(two, &sw, sizeof(sw)); memcpy(two + sizeof(sw), &wr, sizeof(wr));
     c = tgc_connect_wait(ps, 2000);
@@ -827,11 +802,11 @@ static void part_r(void) {
     usleep(30000);
     CHECK(count_lines(ml, "mock: req ") == before, "the smuggle: nothing arrived");
   }
-  // a refused read is still refused in readonly mode
+
   c = tgc_connect_wait(ps, 2000);
   CHECK(c >= 0 && !tgc_send_req(c, CMD_MMIO_READ, 6, 0, 4, 0) && closed_without_reply(c), "readonly: MMIO_READ of BAR 6 still refused");
   if (c >= 0) close(c);
-  // and after all of it: the card is as it was, nothing but reads ever reached the mock
+
   c = tgc_connect_wait(ps, 2000);
   CHECK(c >= 0 && tgc_rpc(c, CMD_CFG_READ, 0, TG_PCI_COMMAND, 2, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0 && r.resp0 == 0x2, "PCI_COMMAND still 0x2");
   if (c >= 0) close(c);
@@ -850,8 +825,7 @@ static void part_r(void) {
   tgc_stop(&m);
 }
 
-// the guard and its one bypass: --readonly AND ICUDAD_REAL_READONLY_OK=1, upstream only. A fake TMPDIR makes a decoy
-// mock's socket "the real one"; the real server's socket is never named to anything.
+
 static void part_s(void) {
   printf("S: the real-socket bypass (fake TMPDIR)\n");
   char fake[400], fake_env[420], fake_sock[440], dlog[440], log[480], ps[440], ms[440], ml[440];
@@ -867,7 +841,7 @@ static void part_s(void) {
   char saved_copy[PATH_MAX];
   snprintf(saved_copy, sizeof(saved_copy), "%s", saved ? saved : "");
   unsetenv("ICUDAD_REAL_READONLY_OK");
-  // the decoy, and a plain mock for the listen-path case, started under the real TMPDIR
+
   tgc_proc_t d = {0}, pm = {0};
   setenv("MOCK_TG_TRACE", "1", 1);
   tgc_spawn(&d, dlog, (char *[]){g_mock, "--listen", fake_sock, NULL});
@@ -901,7 +875,7 @@ static void part_s(void) {
   struct stat sst;
   CHECK(!tgc_log_has(dlog, "client connected") && stat(fake_sock, &sst) == 0, "the decoy saw no connection, and its socket is still there");
 
-  // both conditions: icudad connects, forwards reads, still drops a write
+
   snprintf(log, sizeof(log), "%s/bypass-yes.log", g_dir);
   tgc_proc_t p = {0};
   int up = !tgc_spawn(&p, log, (char *[]){g_icudad, "--readonly", "--listen", ps, "--upstream", fake_sock, NULL}) && !tgc_wait_path(ps, 3000);
@@ -914,7 +888,7 @@ static void part_s(void) {
   CHECK(c >= 0 && !tgc_post(c, CMD_MMIO_WRITE, 0, 0x100, &data, 4) && closed_without_reply(c), "a posted write still drops the client");
   if (c >= 0) close(c);
   tgc_stop(&p);
-  // robench with the env var, directly on the decoy
+
   snprintf(log, sizeof(log), "%s/robench-yes.log", g_dir);
   rc = spawn_exit(log, (char *[]){g_robench, fake_sock, "50", "4", NULL}, 10000);
   CHECK(rc == 0 && tgc_log_has(log, "real=1") && tgc_log_has(log, "op=mmio_read_pipelined k=4 n=50") && tgc_log_has(log, "result=ok"),
@@ -928,8 +902,7 @@ static void part_s(void) {
   tgc_stop(&pm);
 }
 
-// the card bypass: --card AND ICUDAD_REAL_CARD_OK=1, upstream only, and neither mode's variable stands in for the
-// other's. A fake TMPDIR makes a decoy mock's socket "the real one"; the real server's socket is never named.
+
 static void part_k(void) {
   printf("K: the card bypass (fake TMPDIR)\n");
   char fake[400], fake_env[420], fake_sock[440], dlog[440], log[480], ps[440], ms[440], ml[440];
@@ -955,7 +928,7 @@ static void part_k(void) {
   setenv("TMPDIR", fake_env, 1);
   CHECK(tg_is_real_socket(fake_sock), "with TMPDIR=%s the decoy's socket is the protected path", fake_env);
 
-  // mode: 0 none, 1 --card, 2 --readonly, 3 --card --readonly
+
   struct { const char *card, *ro; int mode; const char *what; } no[] = {
     {NULL, NULL, 0, "no flag, no variable"},
     {NULL, NULL, 1, "--card alone"},
@@ -986,7 +959,7 @@ static void part_k(void) {
   snprintf(log, sizeof(log), "%s/card-listen.log", g_dir);
   int rc = spawn_exit(log, (char *[]){g_icudad, "--card", "--listen", fake_sock, "--upstream", ms, NULL}, 3000);
   CHECK(rc == 2 && tgc_log_has(log, "refusing"), "with --card and ICUDAD_REAL_CARD_OK=1, the fake real path as the LISTEN path is still refused (exit %d)", rc);
-  // robench is not opened by the card variable: it is read-only and keeps its own
+
   snprintf(log, sizeof(log), "%s/card-robench.log", g_dir);
   rc = spawn_exit(log, (char *[]){g_robench, fake_sock, "10", "2", NULL}, 3000);
   CHECK(rc == 2 && tgc_log_has(log, "needs ICUDAD_REAL_READONLY_OK=1"), "robench refuses the fake real socket with only ICUDAD_REAL_CARD_OK=1 (exit %d)", rc);
@@ -994,7 +967,7 @@ static void part_k(void) {
   struct stat sst;
   CHECK(!tgc_log_has(dlog, "client connected") && stat(fake_sock, &sst) == 0, "the decoy saw no connection, and its socket is still there");
 
-  // both conditions: icudad connects and forwards the full protocol; the client's end is cleared and read back
+
   snprintf(log, sizeof(log), "%s/card-yes.log", g_dir);
   tgc_proc_t p = {0};
   int up = !tgc_spawn(&p, log, (char *[]){g_icudad, "--card", "--listen", ps, "--upstream", fake_sock, NULL}) && !tgc_wait_path(ps, 3000);
@@ -1017,7 +990,7 @@ static void part_k(void) {
   usleep(50000);
   CHECK(!tgc_log_has(dlog, "BUS MASTER ON"), "no decoy session ended with bus mastering on");
   setenv("TMPDIR", saved_copy, 1);
-  // --card on a plain mock needs no variable: the flag only opens the real socket, it changes nothing else
+
   unsetenv("ICUDAD_REAL_CARD_OK");
   snprintf(log, sizeof(log), "%s/card-plain.log", g_dir);
   up = !tgc_spawn(&p, log, (char *[]){g_icudad, "--card", "--listen", ps, "--upstream", ms, NULL}) && !tgc_wait_path(ps, 3000);
@@ -1030,7 +1003,7 @@ static void part_k(void) {
   tgc_stop(&pm);
 }
 
-// a hang is a failure, not a stuck make: the whole run gets 300 s
+
 static void on_alarm(int sig) {
   (void)sig;
   static const char m[] = "tgtest: TIMEOUT after 300 s; counting it as a failure\n";
@@ -1043,11 +1016,11 @@ int main(int argc, char **argv) {
   if (argc < 2) { fprintf(stderr, "usage: tgtest BUILD_DIR\n"); return 2; }
   signal(SIGPIPE, SIG_IGN);
   setvbuf(stdout, NULL, _IOLBF, 0);
-  setpgid(0, 0);   // our own process group, so the timeout's kill(0) reaches only this run's mocks and icudads
+  setpgid(0, 0);
   signal(SIGTERM, SIG_IGN);
   signal(SIGALRM, on_alarm);
   alarm(300);
-  tgc_rcvtimeo_ms = 5000;   // a read that hangs fails its own check instead of the whole run
+  tgc_rcvtimeo_ms = 5000;
   if (tgc_mkdtemp(g_dir, sizeof(g_dir))) { perror("mkdtemp"); return 1; }
   snprintf(g_mock, sizeof(g_mock), "%s/mock_tg", argv[1]);
   snprintf(g_icudad, sizeof(g_icudad), "%s/icudad", argv[1]);
@@ -1063,7 +1036,7 @@ int main(int argc, char **argv) {
   P.tail = malloc(TAILCAP);
 
   tgc_proc_t ma = {0}, mb = {0}, px = {0};
-  setenv("MOCK_TG_TRACE", "1", 1);   // the mock behind icudad logs every request it reads
+  setenv("MOCK_TG_TRACE", "1", 1);
   int up = !tgc_spawn(&ma, log_a, (char *[]){g_mock, "--listen", sock_a, NULL}) && !tgc_spawn(&mb, log_b, (char *[]){g_mock, "--listen", sock_b, NULL}) &&
            !tgc_wait_path(sock_a, 3000) && !tgc_wait_path(sock_b, 3000) &&
            !tgc_spawn(&px, log_p, (char *[]){g_icudad, "--listen", sock_p, "--upstream", sock_b, NULL}) && !tgc_wait_path(sock_p, 3000);

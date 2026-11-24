@@ -1,20 +1,6 @@
 #!/bin/bash
-# The read-only measurement of icudad's cost against a TinyGPU server: robench run directly on the server's socket
-# and through icudad --readonly, in alternating blocks. Reads only (robench and icudad --readonly each refuse
-# anything else); the server takes one client at a time, so icudad is started before each proxied block and stopped
-# after it, and the direct client gets the server to itself.
-#
-#   usage: ICUDAD_REAL_READONLY_OK=1 bench/real-readonly.sh SERVER_SOCK ICUDAD_SOCK [R [N [K]]]
-#     SERVER_SOCK  the TinyGPU server's socket (the real one needs ICUDAD_REAL_READONLY_OK=1, or both tools refuse it)
-#     ICUDAD_SOCK  where icudad listens for the proxied blocks; never the server's socket
-#     R            rounds (default 3); each round is one direct and one proxied block, the order swapped every round
-#     N, K         robench's sync ops per kind (default 3000) and reads per pipelined batch (default 16)
-#   env: ICUDA_BUILD (default: build/ next to this script's directory), RO_SERVER_PGREP (default "TinyGPU server":
-#        the pgrep -f pattern of the server process, whose pid must not change)
-#
-# Stops at once, with icudad stopped, on: robench exit 3 (bus master on) or 4 (PCI_COMMAND changed), any other
-# robench failure, icudad not coming up, or the server's pid changing (or vanishing). Exit 0 only when every block
-# ran to the end.
+
+
 set -u
 
 die() { echo "real-readonly: $*" >&2; exit 1; }
@@ -42,7 +28,7 @@ stop_icudad() {
 server_pids() { pgrep -f "$PAT" | sort -n | tr '\n' ' '; }
 PIDS0=
 RECORDED=
-# the "after" record and the pid compare, on every way out: a normal end, an abort, an interrupt
+
 after_record() {
   local now
   RECORDED=1
@@ -73,7 +59,7 @@ check_pid() {
   [ "$now" = "$PIDS0" ] || die "SERVER PID CHANGED after $1: \"$PIDS0\" before, \"$now\" now; stopping"
 }
 
-# run robench on $2 into $OUT/$1.txt; stop the whole run on any failure
+
 bench() {
   local name=$1 sock=$2 rc
   "$B/robench" "$sock" "$N" "$K" >"$OUT/$name.txt" 2>"$OUT/$name.err"
@@ -109,7 +95,7 @@ done
 
 after_record || exit 1
 
-# the summary: per op, the median over the R blocks of each block's p50 and p99
+
 echo
 echo "summary: median over $R blocks of each block's p50 / p99, in us (N=$N per block, K=$K)"
 grep -h '^chip_id=\|^vendor_device=\|^pci_command_' "$OUT"/direct-*.txt "$OUT"/proxied-*.txt | sort | uniq -c | sed 's/^ */  /'

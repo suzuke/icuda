@@ -1,17 +1,6 @@
 #!/bin/bash
-# clang --analyze over the ported driver, against the findings it already had in macuda (phase 1b skeleton).
-#
-# Every finding listed in libicuda/test/drv/analyze-baseline-{C,D}.txt was reported by the same analyzer on macuda
-# 4dfe821's own files (same messages, lines offset by the port's header): no audit ran the analyzer, so none of them
-# is triaged yet, and they are left for module work (libicuda/docs/port-status.md, "Static analyzer"). A baseline line
-# is `ID|file|function|checker|message`: the enclosing function (the last definition that starts at column 0 above the
-# finding) instead of the line number, so edits above a finding do not move it, and fixing one finding while the same
-# message appears in another function is a change, not a match. The run fails on:
-#   - any compiler error, or clang exiting non-zero, for any file (a file that does not compile has no findings);
-#   - a finding that is not in a baseline (a new one: fix it, never add it here without an AUDIT id and a reason);
-#   - a baseline line whose finding is gone (fixed: delete the line in the same commit).
-# A finding that occurs twice in one function is listed twice.
-#   usage: analyze.sh CLANG_FLAGS... -- FILES...
+
+
 set -u
 flags=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do flags+=("$1"); shift; done
@@ -30,7 +19,7 @@ for f in "$@"; do
   w=$(printf '%s\n' "$out" | grep -E '^[^ ]+:[0-9]+:[0-9]+: warning:')
   [ -n "$w" ] && got="$got"$'\n'"$w"
 done
-# file|function|checker|message: the enclosing function looked up in the file, the line and column dropped
+
 norm=$(printf '%s\n' "$got" | sed '/^$/d' | python3 -I -c '
 import re, sys
 defn = re.compile(r"^[A-Za-z_][\w \*]*?\b(\w+)\s*\(")

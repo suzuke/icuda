@@ -1,5 +1,5 @@
 #!/bin/bash
-# Private fake-server ownership tests. Never names the user's TinyGPU socket or app.
+
 set -u
 B=$(cd "${1:?build directory}" && pwd)
 D=$(cd "$(mktemp -d /tmp/icuda-owner-server.XXXXXX)" && pwd -P)
@@ -10,8 +10,8 @@ checks=0 fails=0
 PIDS=()
 check() { checks=$((checks + 1)); if ! eval "$1"; then fails=$((fails + 1)); echo "FAIL: $2"; fi; }
 cleanup() {
-  # All candidates were started by this test. Check the unique directory again before signalling any PID.
-  # Freeze test-owned supervisors first so a mutant cannot spawn another child while the list is being cleaned.
+
+
   for p in "${PIDS[@]}"; do case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"--snapshot-dir $D/"*) kill -STOP "$p" 2>/dev/null ;; esac; done
   for f in "$D"/*.log; do [ -f "$f" ] || continue; while read -r p; do PIDS+=("$p"); done < <(sed -n -E 's/.*(owned server|icudad) started, pid ([0-9]+).*/\2/p' "$f"); done
   for p in "${PIDS[@]}"; do case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"$D"*) kill -KILL "$p" 2>/dev/null ;; esac; done
@@ -60,7 +60,7 @@ check '[ "$A" = 2 ] && [ "$BRC" = 2 ] && ! [ -e "$D/refusal/server.sock" ]' 'ser
 fi
 
 if want process; then
-# Existing server anywhere on the card: this one is on a different private socket and must survive.
+
 "$B/FakeTinyGPU" server "$D/foreign.sock" >"$D/foreign.out" 2>&1 & F=$!; PIDS+=("$F")
 for ((i=0;i<400;i++)); do [ -S "$D/foreign.sock" ] && break; sleep .01; done
 start_sup process
@@ -85,7 +85,7 @@ kill -TERM "$H" "$F" 2>/dev/null; wait "$H" 2>/dev/null || :; wait "$F" 2>/dev/n
 fi
 
 if want accept; then
-# A listener whose process does not match TinyGPU is protected by the independent socket check.
+
 mkdir -p "$D/accept"
 python3 -u -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(4); print("ready",flush=True); time.sleep(30)' "$D/accept/server.sock" >"$D/accept.foreign" 2>&1 & F=$!; PIDS+=("$F")
 wait_log "$D/accept.foreign" ready
@@ -177,7 +177,7 @@ wait_log "$D/normal.log" 'upstream session 1 confirmed in'
 A=$(server_pid "$D/normal.log")
 check '[ -n "$A" ] && kill -0 "$A" 2>/dev/null && grep -q "owned-server clear verified" "$D/normal.log" && grep -q "fake-owned-server: stdout is a tty: yes" "$D/normal.log"' 'server starts with a PTY and clear verifies before icudad'
 check 'grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3} icuda-supervise\\[[0-9]+\\]: owned-server clear verified" "$D/normal.log"' 'supervisor log lines carry millisecond timestamps'
-# The same card-wide lock blocks another cooperating starter even on a different socket.
+
 mkdir -p "$D/locked"
 env ICUDA_OWNER_TEST_LOCK="$D/normal.lock" ICUDA_OWNER_TEST_IOREG="$D/ioreg" "$SUP" --server "$B/FakeTinyGPU" \
  --snapshot-dir "$D/locked" --server-wait-ms 800 --bmclear "$B/icuda-bmclear" --sock "$D/locked/server.sock" -- \
@@ -191,8 +191,8 @@ check '[ "$ST" = 0 ] && [ -n "$C" ] && [ -n "$S" ] && [ "$C" -lt "$S" ] && ! kil
 fi
 
 if want keepsock; then
-# The real TinyGPU server leaves its socket file behind on SIGTERM (card, 2026-11-23). After a verified stop the
-# supervisor removes its own recorded socket, so the next start (launchd restart, login) is not refused.
+
+
 start_sup keepsock MOCK_TG_KEEP_SOCK_ON_TERM=1
 wait_log "$D/keepsock.log" 'upstream session 1 confirmed in'
 A=$(server_pid "$D/keepsock.log")

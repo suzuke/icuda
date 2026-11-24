@@ -1,10 +1,6 @@
-// shim/test/threads.c - the shim from many threads at once, on the recording driver; `make test-shim-tsan` runs it under
-// ThreadSanitizer (halt_on_error), `make test` and `make test-asan` plain and under ASan/UBSan. New file (no macuda
-// origin). Audit E/F H1, H2, H4, M10 and the "shared state without locks" cross-cut: per-thread errors and launch
-// configuration, the per-thread default stream, the allocation and stream registries, kernel lookup, cuBLAS handles and
-// lazy module load, and captures on several streams, all concurrently.
-// Each thread tags its launches (grid x = thread + 1, argument = thread << 32 | iteration), so a launch issued with
-// another thread's configuration or argument is counted, not just a crash.
+
+
+
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,17 +42,17 @@ static void *worker(void *arg) {
   float host[64];
   for (unsigned i = 0; i < ITERS; i++) {
     uint64_t tag = ((uint64_t)t << 32) | i;
-    // classic ABI: configure, argument, launch - the per-thread frame (H4)
+
     if ((e = cudaConfigureCall(D3(t + 1, 1, 1), D3(32, 1, 1), 0, (i & 1) ? s : 0)) || (e = cudaSetupArgument(&tag, 8, 0)) || (e = cudaLaunch(&k_tag)))
       fail("classic launch", t, i, e);
-    // launch with arguments by pointer
+
     uint64_t a0 = tag; uint32_t a1 = i;
     void *args[2] = { &a0, &a1 };
     cudaLaunchConfig_t c;
     memset(&c, 0, sizeof c);
     c.gridDim = D3(t + 1, 1, 1); c.blockDim = D3(64, 1, 1); c.stream = cudaStreamPerThread;
     if ((e = cudaLaunchKernelExC(&c, &k_tag, args))) fail("cudaLaunchKernelExC", t, i, e);
-    // copies on the thread's streams, and registry churn
+
     for (int j = 0; j < 64; j++) host[j] = (float)(t * 1000 + i + j);
     if ((e = cudaMemcpyAsync(A, host, sizeof host, cudaMemcpyHostToDevice, s))) fail("copy in", t, i, e);
     float back[64];
@@ -64,9 +60,9 @@ static void *worker(void *arg) {
     else if (memcmp(back, host, sizeof host)) fail("copy round trip", t, i, 0);
     void *p = NULL;
     if ((e = cudaMalloc(&p, 4096 + i)) || (e = cudaFree(p))) fail("malloc/free churn", t, i, e);
-    // a GEMM on a per-thread handle (on the per-thread stream for even threads: H2)
+
     if ((e = cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, 16, 16, 16, &one, A, 16, A, 16, &zero, C, 16))) fail("Sgemm", t, i, e);
-    // every 50 iterations a capture on the thread's own stream, instantiated and replayed
+
     if (i % 50 == 0) {
       cudaGraph_t g = NULL; cudaGraphExec_t x = NULL;
       if ((e = cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal)) || (e = cudaMemsetAsync(C, 0, 64, s)) ||
@@ -74,7 +70,7 @@ static void *worker(void *arg) {
           (e = cudaStreamSynchronize(s)) || (e = cudaGraphExecDestroy(x)) || (e = cudaGraphDestroy(g)))
         fail("capture", t, i, e);
     }
-    // a refusal on this thread is this thread's error only (H1)
+
     char tmp[8];
     if (cudaMemcpy(tmp, tmp, 8, (enum cudaMemcpyKind)9) != cudaErrorInvalidMemcpyDirection) fail("invalid kind", t, i, 0);
     if ((e = cudaGetLastError()) != cudaErrorInvalidMemcpyDirection) fail("own last error", t, i, e);

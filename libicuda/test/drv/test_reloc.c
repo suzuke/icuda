@@ -1,23 +1,6 @@
 // Ported from macuda 4dfe821 cuda-shim/libtinynv/test/test_reloc.c (phase 1b skeleton; libicuda/docs/port-status.md).
-// What a cubin references and does not contain.
-//
-// There is exactly one such symbol in practice - `vprintf`, CUDA's device-side printf, which nvcc emits a relocation
-// for whenever a kernel can print, including from an assert path that never runs. Across all 183 cubins of a full ggml
-// build it is the only one, 115 times. This driver has no device runtime to point it at, so it resolves to zero: a
-// kernel that actually prints then faults on a null call, which is honest, where refusing the cubin cost every
-// quantised model's decode path.
-//
-// The negative half is the point of the file. Resolving anything undefined to zero would be a blanket that hides the
-// next symbol that matters, so the same cubin is presented with the name changed and must be refused - and refused by
-// name, because "relocation against a symbol this driver cannot resolve (section 0)" cost session A a bisection.
-//
-// `__assertfail` is the second allowed name (torch's core ops; image.c says why). Pass a cubin that references it as
-// the argument and the same arms run against it: the rename arm renames whichever allowed name the cubin carries.
-//
-// ZERO IS CHECKED WHERE THE GPU SEES IT, AFTER tinynv_image_relocate. This file used to check the image bytes BEFORE
-// relocation, where an unresolved word is zero by construction, and passed while the relocation step wrote the
-// image's own base address there. The post-relocation arm below fails against that code (the printf cubin's word
-// read 0x100000000000, the VA passed in) and is the reason the arm exists.
+
+
 #include "cubin.h"
 #include "tinynv_internal.h"
 #include <stdio.h>
@@ -53,13 +36,13 @@ int main(int argc, char **argv) {
     for (int i = 0; i < im.nrelocs; i++) flagged += im.relocs[i].undefined != 0;
     CHECK(im.unresolved > 0, "no symbol resolved to zero, so this cubin exercised nothing here");
     CHECK(flagged == im.unresolved, "%d relocations marked undefined but %d counted", flagged, im.unresolved);
-    // the word it points at really is zero before relocation, rather than left holding whatever was there
+
     int at_zero = 1;
     for (int i = 0; i < im.nrelocs; i++)
       if (im.relocs[i].undefined && im.relocs[i].at + 8 <= im.len)
         for (int b = 0; b < 8; b++) if (im.bytes[im.relocs[i].at + b]) at_zero = 0;
     CHECK(at_zero, "an unresolved relocation's place does not hold zero before relocation");
-    // ...AND AFTER, which is what the GPU is given: an absolute zero plus the addend, never the image's address.
+
     const uint64_t VA = 0x100000000000ull;
     CHECK(!tinynv_image_relocate(&im, VA), "relocation failed: %s", tinynv_last_error());
     int after_ok = 1;
@@ -81,11 +64,9 @@ int main(int argc, char **argv) {
   }
   tinynv_cubin_free(&cb);
 
-  // The same cubin with an allowed symbol renamed. Nothing else about it changes, so a loader that accepts this one is
-  // accepting undefined symbols in general rather than the ones it has evidence about. Each allowed name the cubin
-  // carries gets its own arm; at least one must be present or the file proved nothing.
+
   static const struct { const char *from, *to; size_t n; } names[] = {
-    {"vprintf", "vprintq", 8}, {"__assertfail", "__assertfaiq", 13}};   // same length, NUL included
+    {"vprintf", "vprintq", 8}, {"__assertfail", "__assertfaiq", 13}};
   int tried = 0;
   for (size_t v = 0; v < sizeof names / sizeof names[0]; v++) {
     uint8_t *renamed = malloc((size_t)len);
@@ -95,7 +76,7 @@ int main(int argc, char **argv) {
       if (!memcmp(renamed + i, names[v].from, names[v].n)) { memcpy(renamed + i, names[v].to, names[v].n); hits++; }
     if (!hits) { free(renamed); continue; }
     tried++;
-    // The other allowed name, if present, stays allowed; the refusal must name the renamed one, which is checked.
+
     tinynv_cubin_t cb2;
     if (!tinynv_cubin_parse(renamed, (size_t)len, &cb2)) {
       tinynv_image_t im2;
