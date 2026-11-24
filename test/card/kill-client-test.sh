@@ -10,6 +10,8 @@
 set -u
 B=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
+CUBIN_KERNELS=${SHIM_CUBIN_DIR:-${ICUDA_OUT:-$HERE/build/cuda}/shim-cubins}/shim/kernels
+bash "$HERE/toolchain/verify-cubins.sh" --root "${CUBIN_KERNELS%/shim/kernels}" >/dev/null || exit 1
 SCRIPT="$HERE/test/card/kill-client.sh"
 D=$(mktemp -d /tmp/icuda-cardtest.XXXXXX)
 AUTODEST=$HERE/models/.kill-client-test.$$
@@ -530,8 +532,8 @@ run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_PREFLIGHT="$D/no-preflig
 check '[ $rf = 1 ] && has "$D/no-fw.out" "no GSP firmware at $D/no-firmware" && [ $rm = 1 ] && has "$D/no-model.out" "no model at $D/no-model" && [ $rp = 1 ] && has "$D/rmf.out" "no preflight at $D/no-preflight" && [ "$(conns rmf)" = 0 ]' "missing firmware, model and preflight: refused before anything connects"
 # the binary checks (KC_BIN, no stand-in): a file with another build's id, and one with this build's id and sm_120 code
 mkdir -p "$D/kb-old" "$D/kb-120" "$D/kb-ok"
-{ echo "icuda 0123456789ab"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/kb-old/llama-simple"
-{ echo "$EXPECT"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin" "$HERE/shim/kernels/copy1d.sm_120.cubin"; } > "$D/kb-120/llama-simple"
+{ echo "icuda 0123456789ab"; cat "$CUBIN_KERNELS/copy1d.sm_86.cubin"; } > "$D/kb-old/llama-simple"
+{ echo "$EXPECT"; cat "$CUBIN_KERNELS/copy1d.sm_86.cubin" "$CUBIN_KERNELS/copy1d.sm_120.cubin"; } > "$D/kb-120/llama-simple"
 chmod +x "$D/kb-old/llama-simple" "$D/kb-120/llama-simple"
 for k in old 120; do
   start_mock "kb$k"
@@ -619,7 +621,7 @@ run_script bnc KC_FAKE_CLIENT="$FB" KC_FAKE_MODE=gpu -- --owner-present --run-be
 check '[ $rc = 1 ] && has "$D/bnc.out" "not an sm_86 RTX 3060" && ! has "$(logdir bnc)/icudad.log" "client 2 connected"' "bench on another card (a 5090's id): refused after the probe, no client (rc $rc)"
 # a wrong build in the binary itself (KC_BIN, no stand-in): refused before anything connects
 mkdir -p "$D/kbb"
-{ echo "icuda 0123456789ab"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/kbb/llama-bench"; chmod +x "$D/kbb/llama-bench"
+{ echo "icuda 0123456789ab"; cat "$CUBIN_KERNELS/copy1d.sm_86.cubin"; } > "$D/kbb/llama-bench"; chmod +x "$D/kbb/llama-bench"
 start_mock kbb
 run_script kbb KC_FAKE_CLIENT= KC_BIN="$D/kbb" -- --owner-present --run-bench; rc=$?
 check '[ $rc = 1 ] && [ "$(conns kbb)" = 0 ] && has "$D/kbb.out" "llama-bench carries build .icuda 0123456789ab., not this tree" && has "$D/kbb.out" "docs/bench.zh-TW.md"' "bench KC_BIN with another build: refused before anything connects (rc $rc)"
@@ -649,9 +651,9 @@ echo "23: test/card/macuda-bench.sh (the macuda baseline, straight on the socket
 # by a macuda commit id and an sm_86 cubin, so bin-sm.py and the build-id lookup see what they see in macuda's binary
 MBS="$HERE/test/card/macuda-bench.sh"
 mkdir -p "$D/mbbin"
-{ cat "$FB"; printf '\n%s\n' "$MB_COMMIT"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin"; } > "$D/mbbin/llama-bench-null"; chmod +x "$D/mbbin/llama-bench-null"
+{ cat "$FB"; printf '\n%s\n' "$MB_COMMIT"; cat "$CUBIN_KERNELS/copy1d.sm_86.cubin"; } > "$D/mbbin/llama-bench-null"; chmod +x "$D/mbbin/llama-bench-null"
 mkdir -p "$D/mb120"
-{ cat "$FB"; cat "$HERE/shim/kernels/copy1d.sm_86.cubin" "$HERE/shim/kernels/copy1d.sm_120.cubin"; } > "$D/mb120/llama-bench-null"; chmod +x "$D/mb120/llama-bench-null"
+{ cat "$FB"; cat "$CUBIN_KERNELS/copy1d.sm_86.cubin" "$CUBIN_KERNELS/copy1d.sm_120.cubin"; } > "$D/mb120/llama-bench-null"; chmod +x "$D/mb120/llama-bench-null"
 # run_mb NAME [ENV=VAL ...] -- ARGS...: macuda-bench.sh with the case's fake TMPDIR and the test-only stubs
 run_mb() {
   local name=$1; shift

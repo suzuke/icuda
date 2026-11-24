@@ -1,4 +1,4 @@
-# toolchain/cubins.manifest - the shim's own GPU kernels, committed beside their sources (shim/kernels, shim/cublas), with
+# toolchain/cubins.manifest - the shim's locally built GPU kernels, with
 # source and build command. New file (no macuda origin). Audit E/F M15 (cubin provenance), H6 (image). Checked by
 # toolchain/verify-cubins.sh (and by shim/shim.mk before it embeds them); rebuilt and compared by toolchain/build-cubins.sh
 # in the digest-pinned image (toolchain/pins.env).
@@ -13,9 +13,7 @@
 # first_model=yes: needed by the first model (RTX 3060, sm_86). All four are embedded by shim/shim.mk (keepalive
 # unconditionally, though only TINYNV_KEEPALIVE=1 launches it).
 # nvcc_args: run as  nvcc <nvcc_args> -o <out.cubin> <source basename>  inside the pinned image (build-cubins.sh).
-# status: committed      = hash of the committed file; the build command is the recorded recipe, not re-run
-#         reproduced     = build-cubins.sh rebuilt it in the pinned image from the listed source and got this exact hash
-#         not-reproduced = the rebuild did not give this hash (the committed cubin's provenance stays open)
+# status: reproduced = build-cubins.sh rebuilt it in the pinned image from the listed source and got this exact hash
 #
 # columns (tab-separated): path arch sha256 bytes first_model source source_sha256 nvcc_args status
 shim/kernels/copy1d.sm_86.cubin	sm_86	c16f5785e70d53be92df58900e216fb60ea3f8bc2344d065570d104322594174	6312	yes	shim/kernels/copy1d.cu	156471ca2cbdafa1c56a7d4f331e593ba6aac5d530a4baf7b5fe7adc48caf28d	-cubin -O3 -arch=sm_86	reproduced

@@ -1,12 +1,12 @@
 #!/bin/bash
-# toolchain/verify-cubins.sh - check GPU binaries against the manifests: the shim's committed cubins (toolchain/cubins.manifest)
+# toolchain/verify-cubins.sh - check GPU binaries against the manifests: the shim cubins (toolchain/cubins.manifest)
 # and, with --fatbins, ggml-cuda's per-TU fatbins (toolchain/ggml-cuda-sm_86.fatbins).
 # New file (no macuda origin). Audit E/F M15: "commit a SHA256SUMS file" and "build checks: cubin SHA256SUMS match".
 # Fails on a hash or size mismatch, on a missing file, on a symlink at a listed path, and when no row was checked.
 #
 # Usage:
-#   verify-cubins.sh [--arch sm_86|sm_120|all] [--root <dir>]       files on disk, <dir>/<path> (default: this repository,
-#                                                                    where the cubins are committed beside their sources)
+#   verify-cubins.sh [--arch sm_86|sm_120|all] [--root <dir>]       files on disk, <dir>/<path> (default: SHIM_CUBIN_DIR
+#                                                                    or build/cuda/shim-cubins under this repository)
 #   verify-cubins.sh [--arch ...] --git <repo> [--commit <rev>]      blobs in git (default rev: HEAD)
 #   verify-cubins.sh --fatbins <dir> [--fatbin-manifest <file>]      <dir>/<base>.fatbin or <dir>/tinycc_<base>.fatbin
 #   --manifest <file>   another cubin manifest (same columns)
@@ -82,7 +82,7 @@ if [ -n "$fatdir" ]; then
   exit 0
 fi
 
-if [ -z "$repo" ] && [ -z "$root" ]; then root=$ICB_ROOT; fi
+if [ -z "$repo" ] && [ -z "$root" ]; then root=${SHIM_CUBIN_DIR:-${ICUDA_OUT:-$ICB_ROOT/build/cuda}/shim-cubins}; fi
 [ -z "$repo" ] || [ -z "$root" ] || icb_die "--root and --git are exclusive"
 rev=${rev:-HEAD}
 [ -f "$man" ] || icb_die "no manifest $man"

@@ -32,17 +32,24 @@ $(SB)/.inputs: | $(B)
 	@[ -f "$(SHIM_DEMANGLE)" ] && [ -f "$(SHIM_LLVM)/include/llvm/Demangle/Demangle.h" ] || { echo "shim: no LLVM demangler under ICUDA_LLVM_PREFIX='$(SHIM_LLVM)' (brew install llvm, or set ICUDA_LLVM_PREFIX)" >&2; exit 1; }
 	@touch $@
 
-# ---- the cubins: committed beside their sources (shim/kernels, shim/cublas), verified against
-# toolchain/cubins.manifest, then embedded. toolchain/build-cubins.sh rebuilds them in the digest-pinned image. ----
+# ---- locally built cubins, checked on every invocation before embedding or testing ----
+SHIM_CUBIN_DIR ?= $(if $(ICUDA_OUT),$(ICUDA_OUT),build/cuda)/shim-cubins
 SHIM_CUBIN_ARCHES := $(if $(filter multi,$(SHIM_ARCH)),sm_86 sm_120,$(SHIM_ARCH))
-SHIM_CUBINS := $(wildcard shim/kernels/*.cubin shim/cublas/*.cubin)
-$(SB)/cubins.verified: toolchain/cubins.manifest $(SHIM_CUBINS) | $(SB)/.inputs
-	bash toolchain/verify-cubins.sh --arch all --root $(CURDIR) > $@.log 2>&1 || { cat $@.log; echo "shim: the committed cubins do not match toolchain/cubins.manifest" >&2; exit 1; }
-	@touch $@
-# icudart_cubin_<name>: the images for SHIM_ARCH end to end (multi: both families; icudart_pick_image chooses by fit)
-$(SB)/cubin/%.cubin: $(SB)/cubins.verified
+SHIM_CUBINS := $(foreach a,sm_86 sm_120,$(addsuffix .$(a).cubin,shim/kernels/copy1d shim/kernels/copy2d shim/kernels/keepalive shim/cublas/gemm))
+.PHONY: verify-shim-cubins
+verify-shim-cubins:
+	@for path in $(SHIM_CUBINS); do \
+	  if [ ! -f "$(SHIM_CUBIN_DIR)/$$path" ] && [ ! -L "$(SHIM_CUBIN_DIR)/$$path" ]; then \
+	    echo "shim: missing $$path under $(SHIM_CUBIN_DIR); run toolchain/build-cubins.sh --install or set SHIM_CUBIN_DIR" >&2; exit 1; \
+	  fi; done
+	@bash toolchain/verify-cubins.sh --arch all --root "$(SHIM_CUBIN_DIR)"
+$(SB)/cubins.arch: FORCE | verify-shim-cubins
 	@mkdir -p $(@D)
-	cat $(foreach a,$(SHIM_CUBIN_ARCHES),shim/$(if $(filter gemm,$*),cublas,kernels)/$*.$(a).cubin) > $@.tmp && mv $@.tmp $@
+	@echo '$(SHIM_ARCH)' | cmp -s - $@ || echo '$(SHIM_ARCH)' > $@
+# icudart_cubin_<name>: the images for SHIM_ARCH end to end (multi: both families; icudart_pick_image chooses by fit)
+$(SB)/cubin/%.cubin: $(SB)/cubins.arch toolchain/cubins.manifest
+	@mkdir -p $(@D)
+	cat $(foreach a,$(SHIM_CUBIN_ARCHES),"$(SHIM_CUBIN_DIR)/shim/$(if $(filter gemm,$*),cublas,kernels)/$*.$(a).cubin") > $@.tmp && mv $@.tmp $@
 $(SB)/cubin/icudart_%.c: $(SB)/cubin/%.cubin
 	cd $(SB)/cubin && xxd -i -n icudart_cubin_$* $*.cubin > icudart_$*.c
 $(SB)/cubin/icublas_gemm.c: $(SB)/cubin/gemm.cubin
@@ -90,12 +97,12 @@ test-shim: shim
 	$(MAKE) --no-print-directory test-shim-run
 	$(MAKE) --no-print-directory test-shim-tsan
 # the runs alone, against whatever $(B) holds (test-asan calls this with B=build-asan after building it)
-test-shim-run: $(SB)/cubins.verified
+test-shim-run: verify-shim-cubins
 	$(SHIM_RUN) $(SB)/findings
 	$(SHIM_RUN) $(SB)/threads
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/link_smoke
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/cublas_contract
-	$(SHIM_RUN) $(SB)/test_pick_image shim/kernels
+	$(SHIM_RUN) $(SB)/test_pick_image "$(SHIM_CUBIN_DIR)/shim/kernels"
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 sh $(SHIM_T)/splitk_check.sh $(SB)/splitk_dispatch
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 sh $(SHIM_T)/batched_capture_check.sh $(SB)/batched_capture
 	bash shim/tools/coverage.sh --check $(B)

@@ -15,7 +15,7 @@ printf 'outside' > "$T/outside.cubin"; printf 'planted' > "$T/elsewhere/z.cubin"
 ln -s "$T/elsewhere" "$T/root/b"
 Z=0000000000000000000000000000000000000000000000000000000000000000
 row() { # row <manifest path> <file whose hash and size it records>
-  printf '%s\tsm_86\t%s\t%s\tyes\tsrc.cu\t%s\t-cubin\tcommitted\n' "$1" "$(shasum -a 256 < "$2" | cut -c1-64)" "$(wc -c < "$2" | tr -d ' ')" "$Z"
+  printf '%s\tsm_86\t%s\t%s\tyes\tsrc.cu\t%s\t-cubin\treproduced\n' "$1" "$(shasum -a 256 < "$2" | cut -c1-64)" "$(wc -c < "$2" | tr -d ' ')" "$Z"
 }
 n=0 f=0
 check() { # check <name> <expect: pass|fail> <keyword the output must contain> <manifest lines...>

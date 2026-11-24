@@ -9,6 +9,7 @@ CONN_H := common/tg_conn.h
 ICD := $(wildcard libicuda/src/*.c)
 ICD_H := $(wildcard libicuda/include/*.h libicuda/src/*.h)
 
+all: verify-shim-cubins
 all: $(B)/icudad $(B)/icuda-cold $(B)/cold-test $(B)/cold-reap-test $(B)/cold-fake $(B)/mock_tg $(B)/tgbench $(B)/decodebench $(B)/tgtest $(B)/robench $(B)/conntest $(B)/xporttest $(B)/replaytest $(B)/owntest $(B)/card_fakeclient $(B)/bootrec $(B)/icuda-supervise-watchfail $(B)/icuda-supervise-status-seed $(B)/icudad-reconnect-fail $(B)/supervise-wait-test $(B)/supervise-unreaped-test $(B)/icuda-supervise-unreaped-inject \
      libicuda drv-tests $(B)/libicudart.a $(B)/libicublas.a shim
 
@@ -363,7 +364,7 @@ test-own-isolation: $(B)/icudad $(B)/mock_tg $(B)/owntest
 
 test-card-mock: all
 	bash test/card/stage3-evidence-test.sh
-	bash test/card/kill-client-test.sh $(B)
+	SHIM_CUBIN_DIR="$(SHIM_CUBIN_DIR)" bash test/card/kill-client-test.sh $(B)
 
 # the recorder's round trip (docs/boot-trace.zh-TW.md): mock_tg through icudad, recorded, replayed (part of `make test`)
 test-record: all
@@ -382,7 +383,7 @@ test-asan:
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
 	bash test/owner-server-test.sh $(BA) && $(BA)/cold-test && $(BA)/cold-reap-test && python3 test/cold-integration.py $(BA) && $(BA)/supervise-wait-test && $(BA)/supervise-unreaped-test && bash test/supervise-unreaped-integration.sh $(BA) && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/bmclear-test.sh $(BA) && bash test/own-crash-test.sh $(BA) && \
-	bash test/card/kill-client-test.sh $(BA) && \
+	SHIM_CUBIN_DIR="$(SHIM_CUBIN_DIR)" bash test/card/kill-client-test.sh $(BA) && \
 	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \
 	$(MAKE) --no-print-directory B=$(BA) test-shim-run && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
