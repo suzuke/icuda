@@ -4,7 +4,7 @@ iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner 
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
 checked.
 
-Last updated 2026-11-23.
+Last updated 2026-11-24.
 
 ## Tested
 
@@ -16,11 +16,11 @@ Last updated 2026-11-23.
 | GPU | NVIDIA GeForce RTX 3060, GA106, PCI device `0x2544` (chip id `0xb76000a1`) | [phase0-results.md](phase0-results.md) |
 | GPU firmware | GSP-RM 570.144, every image pinned by SHA-256 (`toolchain/firmware.manifest`) | `libicuda/src/bringup/fw.h` |
 | Host driver | TinyGPU.app 1.0.0 (tinygpu_releases `c0d024f9`), dext `org.tinygrad.tinygpu.driver2` | upstream report tinygpu_releases#3 |
-| Programs | llama.cpp `llama-simple` and `llama-bench` (llama.cpp `401563f10`) through icudad: iCuda's own link against libicuda, libicudart and libicublas for sm_86, with no macuda library linked (2026-11-20; firmware, models and the llama.cpp tree still came from a macuda checkout); and macuda's builds of the same programs (the 2026-11-23 soak) | [first-model.zh-TW.md](first-model.zh-TW.md), [bench-results.md](bench-results.md), roadmap.md |
+| Programs | llama.cpp `llama-simple` and `llama-bench` (`401563f10`) through icudad, linked against iCuda's own libicuda, libicudart and libicublas for sm_86 (card-validated 2026-11-24) | [first-model.zh-TW.md](first-model.zh-TW.md), [bench-results.md](bench-results.md), roadmap.md |
 | Models | Qwen2.5-0.5B-Instruct q8_0; Qwen2.5-7B-Instruct Q4_K_M | output matched the CPU reference with iCuda's own build (0.5B 2026-11-20, 7B 2026-11-21); in the 90-minute soak (846 runs, macuda's builds) the output was identical run to run |
 | Service | LaunchAgent with an owned TinyGPU server and the cold helper ([launchd/README.md](../launchd/README.md)) | roadmap.md, 2026-11-23 notes |
 
-Measured on that setup: in the 2026-11-23 soak (macuda's `llama-simple` through icudad; machine load not recorded),
+Measured on that setup: in the 2026-11-23 soak (the development comparison client's `llama-simple` through icudad; machine load not recorded),
 0.5B q8 decoded at a median 254.8 t/s and 7B Q4_K_M at 61.9 t/s. With iCuda's own `llama-bench` on a quiet machine
 (load under 2), 0.5B q8 was within about 1% of macuda talking to the TinyGPU socket directly (tg128 -0.6%, pp256 -1.0%;
 [bench-results.md](bench-results.md)).
@@ -31,9 +31,9 @@ Measured on that setup: in the 2026-11-23 soak (macuda's `llama-simple` through 
   run. Removing it needs the dext or server fix reported upstream (tinygpu_releases#3).
 - One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
   icudad. Do not run macuda programs or a second TinyGPU server alongside it.
-- iCuda's own client build ran on the card from a llama.cpp tree prepared by macuda, reading the firmware from macuda's
-  tree; `toolchain/fetch-firmware.sh` now fetches it independently, but no card run has used that yet. The from-zero client build
-  (`toolchain/llama.sh`, `pipeline.sh`) has not been validated end to end.
+- The pinned Qwen2.5-0.5B-Instruct q8_0 model is fetched into `models/` by `toolchain/fetch-model.sh`; it is
+  apache-2.0 and is verified by size and SHA-256 before use. Firmware comes from `toolchain/fetch-firmware.sh`, and
+  llama.cpp from `toolchain/fetch-llama.sh`.
 
 ## Untested
 
@@ -50,5 +50,4 @@ Measured on that setup: in the 2026-11-23 soak (macuda's `llama-simple` through 
 | Several CUDA processes at the same time | not supported (phase 3) |
 
 To report a new tested setup, include the Mac model, the macOS build, the enclosure, the GPU's PCI device id,
-the card's state before and after (macuda's `tools/preflight.sh` is what the tested runs used; iCuda has no preflight
-of its own yet), and the program's log.
+the card's state before and after from `tools/preflight.sh`, and the program's log.

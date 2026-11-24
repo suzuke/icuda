@@ -20,7 +20,7 @@
 指令兩邊完全一樣，就是 macuda 自己的 runner（`tools/nv_shim_step.sh bench`）用的參數：
 
 ```
-llama-bench -m "$KC_MODEL" -ngl 99 -p 256 -n 128 -r 3
+llama-bench -m "$PWD/models/qwen2.5-0.5b-instruct-q8_0.gguf" -ngl 99 -p 256 -n 128 -r 3
 ```
 
 `pp256` 是處理 256 個 token 的 prompt（prefill），`tg128` 是生成 128 個 token（decode），單位都是 tokens/s。
@@ -49,8 +49,8 @@ binary 要對應這個 worktree 的 HEAD，所以先 commit，再建、再連結
 直接用 `../icuda-first` 已經建好的，只讀、不寫：
 
 ```sh
-export KC_MODEL=/absolute/path/to/model.gguf
-export MB_MODEL="$KC_MODEL"  # A、B、C 必須使用同一個模型；實測 Qwen2.5-0.5B-Instruct q8_0 和 Qwen2.5-7B-Instruct Q4_K_M
+bash toolchain/fetch-model.sh       # 釘住的 Qwen2.5-0.5B-Instruct q8_0，apache-2.0
+bash toolchain/fetch-model.sh --verify
 bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
 bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
 git log -1 --format=%h                                    # 記下 commit
@@ -63,6 +63,9 @@ otool -L build/first-model/sm_86/bin/llama-bench                       # 只能�
 test/card/macuda-bench.sh --dry-run                        # A 的完整計畫，什麼都不會執行
 test/card/kill-client.sh --dry-run --run-bench             # B 的完整計畫
 ```
+
+兩支腳本預設都用 `models/qwen2.5-0.5b-instruct-q8_0.gguf`。`kill-client.sh` 第一次真正執行會自動下載並驗證；
+`macuda-bench.sh` 不自動下載，缺少時會提示上面的 fetch 指令。`KC_MODEL`／`MB_MODEL` 只用來明確覆寫既有檔案。
 
 `link-llama.sh` 必須印出 `coverage: all 84 cuda*/cublas* symbols libggml-cuda.a needs are defined by the shim`。
 `kill-client.sh` 自己也會在連上任何東西之前查 build id 和 sm_86，不符就拒絕（`docs/first-model.zh-TW.md` 同一套）。

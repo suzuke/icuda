@@ -1,8 +1,8 @@
 # Build pipeline (module F)
 
-Status 2026-11-20: preparation and pinning only. Nothing here has linked a binary yet: the link step needs libicuda's
-driver port and the imported shim, neither of which exists in this tree. Module F of docs/import-plan.md; findings
-from docs/audit/E-F-shim-build.md (cited as H6, M17 and so on).
+Status 2026-11-24: the pipeline links iCuda's card-validated `llama-simple` and `llama-bench` against the in-tree
+libicuda and shim. Module F of docs/import-plan.md; findings from docs/audit/E-F-shim-build.md are cited as H6,
+M17, and so on.
 
 ## Offline gate
 
@@ -54,6 +54,7 @@ checked with logging stand-ins for each tool on PATH: the log stayed empty.
 |---|---|---|---|
 | CUDA image (nvcc and headers) | `nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266`; local Id `sha256:eeb4252fbb86de4ecf06e3a8624ea75d2060f5f476e9cd05656dc1de359ae953`; linux/arm64; CUDA 13.0.3 (nvcc V13.0.88) | `toolchain/pins.env` | `lib.sh`: `repo@digest` only, `--pull=never`, `--network=none`, `--user uid:gid`; the image must already be local and its Id must match; unpinned is refused |
 | llama.cpp | `401563f10ec60754e688cd3165c1343cf4be9642`, no local edits | `pins.env` | `icb_check_llama` (L19); `ICUDA_ALLOW_DIRTY=1` builds it, marked `-dirty` |
+| demo/card-test model | Qwen2.5-0.5B-Instruct q8_0, revision `9217f5db79a29953eb74d5343926648285ec7e67`, apache-2.0, size and SHA-256 pinned | `pins.env` | `toolchain/fetch-model.sh`; staged download, size/hash gate, atomic rename |
 | host LLVM | major 23 (23.1.5 measured) | `pins.env` | `icb_llvm` (M14) |
 | shim cubins | sha256 of each committed cubin (shim/kernels, shim/cublas), with source sha256 and nvcc arguments; all 8 reproduced | `toolchain/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
 | ggml-cuda sm_86 fatbins | 208 sha256s | `toolchain/ggml-cuda-sm_86.fatbins` | `verify-cubins.sh --fatbins`; 2 rows reproduced, 206 observed only |
@@ -146,11 +147,18 @@ compiled, archive written; `ICUDA_COMPAT_H=shim/include/icudart_compat.h`, llama
 ```
 toolchain/verify-cubins.sh                                   # files in this tree: 8 of 8
 toolchain/verify-cubins.sh --git .                           # blobs at HEAD: 8 of 8
-toolchain/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # 208 of 208, status observed-local + reproduced
 toolchain/verify-cubins.sh --fatbins build/cuda/sm_86/fatbin                   # a fresh build: 202 of 208 (nvcc, above)
 toolchain/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
 shellcheck -x -P SCRIPTDIR toolchain/lib.sh toolchain/tinycc toolchain/*.sh toolchain/test/*.sh test/make-clean-test.sh
 make test-toolchain                                      # the three tests below (also part of make test)
+```
+
+### Optional/dev-only comparison
+
+When a separate development baseline checkout exists, this comparison is optional and is not part of an iCuda build:
+
+```sh
+toolchain/verify-cubins.sh --fatbins ../macuda/cuda-shim/build/fatbin-sm_86   # reference bytes only
 ```
 
 `verify-cubins.sh` checks the whole manifest before it reads any file. It rejects:
@@ -205,7 +213,7 @@ $LLVM/lib/libLLVMDemangle.a      demangle.cpp's itaniumDemangle
 
 Then CMake's own `libggml.a libggml-cpu.a libggml-base.a -lm -framework Accelerate`.
 
-**What the link expects from the libraries that do not exist yet:**
+**What the link expects from the in-tree libraries:**
 
 - **The shim archives** define every `cuda*` / `cublas*` / `__cuda*` symbol that `libggml-cuda.a` leaves undefined.
   `link-llama.sh` checks this before linking (`llvm-nm`; the port of macuda's `make coverage`). macuda's shim defined

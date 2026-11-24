@@ -48,6 +48,8 @@ macuda 留下的錄製工具（`cuda-shim/libtinynv/tools/nv_trace.py`）是在 
 
 ```sh
 git log -1 --format=%h      # 必須是已 commit 的樹：bootrec 帶的 build id 不能是 -dirty
+bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware"
+bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware" --verify
 nice -n 19 make -j2         # 重建 build/bootrec 和 build/drv/test_dev
 strings -a build/bootrec | grep '^icuda '      # 必須等於上面的 commit
 bash test/card/kill-client.sh --dry-run --record-boot     # 看計畫，不執行任何東西

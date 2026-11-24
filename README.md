@@ -11,12 +11,16 @@ one rule macuda learned the hard way: **while the card has bus mastering on, exa
 responsible for it.** When a TinyGPU session ends with bus mastering still on, the card keeps doing DMA into unmapped
 memory and macOS panics in `AppleT8110DART`.
 
-Status: design stage. Nothing here drives a card yet; use macuda for that.
+Status: pre-alpha, but card-validated with iCuda's own client on 2026-11-24. `llama-simple` produced the same bytes as
+the CPU reference, SIGKILL during decode was cleared by the resident `icudad` owner, and `llama-bench` was within
+measurement noise of the development baseline: tg128 298.4±6.4 versus 297.0±6.9 t/s, pp256 16172±458 versus
+15859±602 t/s. The recommended everyday mode is the resident LaunchAgent described in
+[launchd/README.md](launchd/README.md); card fault tests temporarily use a standalone server instead.
 
 - Design (Traditional Chinese): [docs/design.zh-TW.md](docs/design.zh-TW.md)
 - Roadmap: [docs/roadmap.md](docs/roadmap.md)
 
-## Layout (planned)
+## Layout
 
 ```
 icudad      the card owner daemon: TinyGPU's only client, a protocol-transparent proxy for the driver

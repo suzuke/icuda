@@ -18,10 +18,10 @@ Mac 不會 panic。為了讓結果只能歸功於 icudad，macuda 的三道保�
 
 ## 指令（在 iCuda 的 worktree 根目錄）
 
-執行前設定 `KC_MODEL` 為現有模型的絕對路徑；實測模型是 Qwen2.5-0.5B-Instruct q8_0 和 Qwen2.5-7B-Instruct Q4_K_M。
+預設模型是釘住的 Qwen2.5-0.5B-Instruct q8_0（apache-2.0）。第一次真正執行若 `models/` 裡沒有它，腳本會在碰卡或 detach 前以前景下載並驗證；`KC_MODEL` 只用來覆寫成另一個既有檔案，不會下載到該路徑。
 
 ```sh
-export KC_MODEL=/absolute/path/to/model.gguf
+bash toolchain/fetch-model.sh --verify || true   # 可先看是否已經存在；真正執行會自動下載
 make
 test/card/kill-client.sh --dry-run          # 兩階段的完整計畫和啟動方式，這一步什麼都不會執行
 ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner-present --no-kill   # 第一階段
@@ -136,8 +136,8 @@ exit 0 代表 bus master 已關閉。接著跑 preflight，再看 `icudad.log` �
 
 ## 測試之後
 
-卡會停在「韌體還在跑、bus master 關閉」的狀態。照 macuda 平常的流程讓卡回到冷狀態：`sh tools/nv_quiesce.sh`
-（需要 `env.sh` 的 tinygrad-stable），或者等下一次 macuda 開卡時它自己 reset。接著跑 `sh tools/nv_shim_step.sh A opverify`，
+卡會停在「韌體還在跑、bus master 關閉」的狀態。用 iCuda 的 `ICUDA_BMCLEAR_REAL_OK=1 ./build/icuda-bmclear --real`
+再次確認 bus master 關閉，接著跑 `sh tools/preflight.sh`；若需要冷重設，交由 resident service 的 cold helper（必須是 owner 已驗證並啟用的設定），
 確認卡還能正常工作。這些是另外的步驟，由 main session 和 owner 決定。
 
 ## 第三階段：殺掉 icudad 本身（phase 1，`feat/ownership`）

@@ -1,5 +1,9 @@
 # icudad under launchd (phase 1)
 
+This resident service is the recommended everyday mode. `icuda-supervise` owns the TinyGPU server and keeps
+`icudad` listening at `~/Library/Application Support/icuda/icudad.sock`; clients use that socket instead of opening
+the card owner directly.
+
 Files: `icudad.plist.in` (the job, a template), `install.sh` (writes it and copies three binaries; it never
 loads anything), the supervisor `icudad/supervise.c` (`icuda-supervise`), the clear `icudad/bmclear.c`
 (`icuda-bmclear`). Tests: `make test-install` (fake prefix only), `make test-own-crash` (mocks only).
@@ -68,6 +72,42 @@ Not set, on purpose:
 `launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix DIR` writes the plist, copies the
 binaries and prints the `launchctl bootstrap` command. Without that flag it writes nothing. It never runs
 `launchctl`. Load the job only with the owner present and the card in view.
+
+For the recommended owned-server setup, from the repository root:
+
+```sh
+nice -n 19 make -j2
+bash launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix "$HOME/.local" --own-server
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
+```
+
+Stop it with `launchctl bootout "gui/$(id -u)/local.icuda.icudad"`. Start the already-installed job again with the
+`launchctl bootstrap` line above. The installer deliberately does not load or unload anything.
+
+## Switching temporarily to the standalone server for card tests
+
+`test/card/kill-client.sh` requires a standalone TinyGPU server, not the resident owner. With the owner present and
+the card idle:
+
+```sh
+launchctl bootout "gui/$(id -u)/local.icuda.icudad"
+nohup /Applications/TinyGPU.app/Contents/MacOS/TinyGPU server "${TMPDIR}tinygpu.sock" \
+  </dev/null >"${TMPDIR}tinygpu-card-test.log" 2>&1 &
+# Run the documented kill-client card tests, one at a time.
+```
+
+After the tests, terminate that exact server PID and wait for it. Before removing its leftover socket, both checks
+below must print nothing; otherwise stop and investigate. TinyGPU is known to leave the socket pathname behind.
+
+```sh
+pgrep -fl 'TinyGPU server'
+lsof -U | grep tinygpu.sock
+rm -f "${TMPDIR}tinygpu.sock"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
+```
+
+The supervisor refuses startup (exit 3) when that stale pathname remains; the reason is written to
+`~/Library/Logs/icuda/icudad.log`.
 
 ## Optional server ownership
 

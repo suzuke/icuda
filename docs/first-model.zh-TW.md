@@ -7,7 +7,8 @@
 
 用 iCuda 自己的函式庫連結出來的 `llama-simple`，在 3060 上跑 Qwen2.5-0.5B q8_0，生成 32 個 token。
 用戶端完全不用 macuda 的函式庫：`libicuda.a`、`libicudart.a`、`libicublas.a` 和 sm_86 的 kernel 都是這個 repo 建出來的，
-llama.cpp 原始碼由 iCuda 的 pinned `third_party/llama.cpp` 提供；模型由使用者指定，韌體和 preflight 使用 iCuda 的路徑。
+llama.cpp 原始碼由 iCuda 的 pinned `third_party/llama.cpp` 提供；模型預設是 repo 釘住的
+Qwen2.5-0.5B-Instruct q8_0（apache-2.0），第一次真正執行時若不存在會下載到 `models/`，韌體和 preflight 使用 iCuda 的路徑。
 
 流程借用故障測試第一階段的那一套，同一支腳本加 `--run-model`：preflight、`icudad --card`、robench 探測、用戶端透過 icudad 跑完、
 icudad 清 bus master 並讀回、SIGTERM 再清一次、直接讀卡、preflight、kernel 的 DART 行、TinyGPU pid 前後比對。
@@ -30,7 +31,7 @@ iCuda 的 libicuda 刻意沒有這些（design.zh-TW.md 已定案的決定 1）�
 ## 開跑前（在這個 worktree 根目錄）
 
 ```sh
-export KC_MODEL=/absolute/path/to/model.gguf   # tested: Qwen2.5-0.5B-Instruct q8_0 / Qwen2.5-7B-Instruct Q4_K_M
+bash toolchain/fetch-model.sh --verify || bash toolchain/fetch-model.sh
 bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
 git log -1 --format=%h                         # 記下 commit
 bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
@@ -60,8 +61,10 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 env -u <呼叫端環境裡每一個 TINYNV_*、ICUDA_*、ICUDAD_* 變數> \
   TINYNV_FW_DIR="${ICUDA_FW_DIR:-$PWD/build/firmware}" \
   TINYNV_SOCKET=/tmp/icuda-card.XXXXXX/icudad.sock TINYGPU_APP=/nonexistent/icuda-card-test/TinyGPU \
-  <setsid> build/first-model/sm_86/bin/llama-simple -m "$KC_MODEL" -ngl 99 -n 32 "The capital of France is"
+  <setsid> build/first-model/sm_86/bin/llama-simple -m "$PWD/models/qwen2.5-0.5b-instruct-q8_0.gguf" -ngl 99 -n 32 "The capital of France is"
 ```
+
+`KC_MODEL` 只是在需要別的既有模型時才用的 override；腳本不會下載到 override 路徑。預設模型不存在時，第一次真正執行會在碰卡或 detach 前以前景執行 `toolchain/fetch-model.sh`；檔案存在時則先驗證 size 與 SHA-256，錯誤即拒絕。
 
 用戶端的環境是洗過的：呼叫端的 `TINYNV_*`、`ICUDA_*`、`ICUDAD_*` 全部拿掉（例如 `TINYNV_ARCH_CHECK=0`、
 `TINYNV_REASSERT_BME=0`、`ICUDA_NULL_DEVICE` 都進不去），只給 `TINYNV_FW_DIR`、`TINYNV_SOCKET`、`TINYGPU_APP` 三個。
