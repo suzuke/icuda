@@ -38,7 +38,14 @@ struct tinynv_gpu {
   // them. From here nothing is staged and no doorbell is rung; the exec refuses everything (exi_refuse, timeline.c).
   int submit_broken;
   char submit_why[200];
-  // CUT (the fp8 path): macuda's `tensor` state (gpu.h:26-31) is not ported; see drv/tensor_cut.h
+#ifdef ICUDA_TENSOR_UNLOCK
+  // Keep the V67 buffers and staged booter until a cold reset or confirmed bus-master quiesce.
+  struct {
+    tinynv_bootmem_t payload, meta;
+    int pending, retry, verify_after_reset;
+    uint32_t expected_ss0, expected_ss1;
+  } tensor;
+#endif
   tinynv_flcn_t flcn;
   tinynv_gsp_t gsp;
   // THE GPU IS LOST, latched and never cleared (2026-11-18 DART panic, M2): one of TINYNV_LOST_*. From here nothing is

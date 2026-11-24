@@ -162,6 +162,7 @@ else skip test_dev "no recorded boot trace (set ICUDA_TRACE to the <prefix> of <
 run test_events pass
 run test_witness pass
 run test_xport_fail pass
+if [ -x "$b/drv/test_tensor_unlock_state" ]; then run test_tensor_unlock_state pass; fi
 
 echo "drv: $((npass + nxfail + nfail)) runs: $npass passed, $nxfail expected-fail${xids:+ [$xids ]}, $nfail failed; $nskip skipped${skips:+ [$skips ]}"
 [ $nfail -eq 0 ] && [ $npass -gt 0 ]

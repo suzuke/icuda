@@ -478,6 +478,23 @@ static int reset_cold(tinynv_dev_t *d, int no_master) {
 int tinynv_dev_reset_cold(tinynv_dev_t *d) { return reset_cold(d, 0); }
 int tinynv_dev_reset_cold_no_master(tinynv_dev_t *d) { return reset_cold(d, 1); }
 
+int tinynv_dev_resume_master(tinynv_dev_t *d) {
+  uint32_t cmd;
+  int rc = cfg_rd(d->pci, PCI_COMMAND, 2, &cmd);
+  if (rc != ICD_OK) return cfg_fail(d->pci, rc, "reading PCI_COMMAND before resuming bus mastering");
+  if (cmd == 0xffff || !(cmd & PCI_COMMAND_MEMORY) || (cmd & PCI_COMMAND_MASTER))
+    return tinynv_fail("the cold card is not ready to resume bus mastering (PCI_COMMAND %#x)", cmd);
+  // Mark the open as potentially mastering before the write: a lost read-back
+  // cannot establish whether the write reached the card.
+  d->master_on = 1;
+  if (cfg_write_flush(d, PCI_COMMAND, cmd | PCI_COMMAND_MASTER, 2)) return -1;
+  if ((rc = cfg_rd(d->pci, PCI_COMMAND, 2, &cmd)) != ICD_OK)
+    return cfg_fail(d->pci, rc, "verifying bus mastering after the cold reset");
+  if (cmd == 0xffff || !(cmd & PCI_COMMAND_MASTER))
+    return tinynv_fail("bus mastering did not resume after the cold reset (PCI_COMMAND %#x)", cmd);
+  return 0;
+}
+
 static int mmu_init(tinynv_dev_t *d) {
   // how much video memory there is, asked before the window onto it is mapped, in that order, because the oracle does.
   // audit M2: one register says it, and everything below the top of memory is computed from it, so it is bounded: a

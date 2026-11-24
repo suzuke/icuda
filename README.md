@@ -42,4 +42,16 @@ shim        libcudart / libcublas compatible layer, statically linked into the a
 icuda       one CLI: doctor, run, serve, quiesce, smi, install
 ```
 
-Licence: MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licence: MIT for the default build. The optional tensor unlock module is GPL-2.0-only; see [NOTICE](NOTICE).
+
+## GA10x tensor unlock (optional)
+
+Build in a separate output directory with `make B=build/tensor TENSOR_UNLOCK=1 libicuda`. This reuses the existing,
+hash-pinned GA102 `booter_load-570.144.bin`; its signed image and signatures are byte-identical to the 610.43.03
+bundle previously used for the unlock (see [comparison](docs/research/booter-570-vs-610.md)). Set `TINYNV_FW_DIR` to
+the regular firmware directory at runtime, then set
+`TINYNV_TENSOR_UNLOCK=1` to enable the GA10x selector override, or `=0` to clear its enable bits. An unset or empty
+variable leaves the selectors alone. A selector change requires a cold reset and a fresh firmware boot; the driver
+keeps SEC2 DMA buffers until reset or confirmed bus-master quiesce. This path has offline checks but has not been
+verified on an icuda hardware session. The default build still refuses `TINYNV_TENSOR_UNLOCK=1` before touching the
+card.

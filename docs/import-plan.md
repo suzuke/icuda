@@ -50,6 +50,9 @@ Deeper reviews of C-E continue after the first model, before anything is publish
 
 ## Audit status (2026-11-20)
 
+Update 2026-11-23: `tensor_unlock.c` is now available in an optional `TENSOR_UNLOCK=1` build, with the GPL-2.0-only
+origin documented in `NOTICE`. This does not close the independent review item below or establish live-card validation.
+
 | Module | Report | Critical / high / medium / low |
 |---|---|---|
 | A, B | docs/audit/A-B-transport-teardown.md | 1 / 5 / 8 / 17 |

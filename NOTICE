@@ -1,4 +1,12 @@
-iCuda is MIT-licensed (see LICENSE). It builds on the following:
+iCuda's default build is MIT-licensed (see LICENSE). It builds on the following:
+
+Optional tensor unlock module (TENSOR_UNLOCK=1) — GPL-2.0-only
+  libicuda/src/bringup/tensor_unlock.c, its two headers and the state test are adapted from macuda's
+  tensor unlock path, a behavioural port of
+  physicsdolphin/nv-uefi-unlocker (https://github.com/physicsdolphin/nv-uefi-unlocker), whose Cargo.toml declares
+  GPL-2.0-only. See LICENSES/GPL-2.0-only.txt. A binary linked with this module must be distributed under the
+  applicable GPL-2.0 terms; the default build leaves this module out. The booter image is NVIDIA firmware, loaded
+  from the regular 570.144 set and verified by hash; it is not committed here.
 
 macuda — https://github.com/Davinchy/macuda (fork: https://github.com/suzuke/macuda) — MIT License
   Copyright (c) 2026 Antonio Torres

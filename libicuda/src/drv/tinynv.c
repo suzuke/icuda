@@ -20,7 +20,11 @@
 #include "exec.h"
 #include "qmd.h"
 #include "tinynv_internal.h"
+#ifndef ICUDA_TENSOR_UNLOCK
 #include "tensor_cut.h"
+#else
+#include "tensor_unlock.h"
+#endif
 #include "mmu.h"
 #include "nv_regs.h"
 #include "fw_layout.h"
@@ -319,8 +323,11 @@ static int device_boot(tinynv_device_t d) {
   if (d->booted) return 0;
   if (d->torn_down) return tinynv_fail("the gpu has been put down for good; this process cannot use it again");
   if (!d->has_pci) return tinynv_fail("no gpu: this is the null device");
-  // port: refused before anything touches the card (drv/tensor_cut.h)
+#ifdef ICUDA_TENSOR_UNLOCK
+  if (tinynv_tensor_option_check()) return -1;
+#else
   if (tinynv_tensor_unlock_cut()) return -1;
+#endif
   // port: the teardown runs from icd_atexit_teardown (opener only, never after a crash), and a signal ends the process
   // through icd_crash_install's handler, which touches no session (design.zh-TW.md, decided 1 and 3). Both before the
   // open, and the open refused without them: a card brought up with nothing to put it down is the failure they exist

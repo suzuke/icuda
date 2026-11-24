@@ -13,7 +13,11 @@
 // It cannot say anything about a card: the null device has no firmware, so nothing past the open runs.
 #include "gpu.h"
 #include "nv_regs.h"
+#ifdef ICUDA_TENSOR_UNLOCK
+#include "tensor_unlock.h"
+#else
 #include "tensor_cut.h"
+#endif
 #include "tinynv_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,10 +103,20 @@ static void poll_on_latched(void) {
 
 static void tensor_cut(void) {
   unsetenv("TINYNV_TENSOR_UNLOCK");
+#ifdef ICUDA_TENSOR_UNLOCK
+  CHECK(tinynv_tensor_option_check() == 0, "unset: valid");
+  setenv("TINYNV_TENSOR_UNLOCK", "1", 1);
+  CHECK(tinynv_tensor_option_check() == 0, "unlock: valid");
+  setenv("TINYNV_TENSOR_UNLOCK", "0", 1);
+  CHECK(tinynv_tensor_option_check() == 0, "lock: valid");
+  setenv("TINYNV_TENSOR_UNLOCK", "yes", 1);
+  CHECK(tinynv_tensor_option_check() == -1, "invalid value refused");
+#else
   CHECK(tinynv_tensor_unlock_cut() == 0, "unset: nothing");
   setenv("TINYNV_TENSOR_UNLOCK", "1", 1);
   CHECK(tinynv_tensor_unlock_cut() == -1 && strstr(tinynv_last_error(), "not in libicuda"), "set: refused by name: %s",
         tinynv_last_error());
+#endif
   unsetenv("TINYNV_TENSOR_UNLOCK");
 }
 

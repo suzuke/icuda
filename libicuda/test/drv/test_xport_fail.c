@@ -40,7 +40,11 @@ static const struct icd_dev_ops counting_ops = {m_cfg_rd, m_cfg_wr, m_bar_info, 
 static void fp8_cut(void) {
   static icd_dev_t mock;
   static tinynv_gpu_t g;
+#ifdef ICUDA_TENSOR_UNLOCK
+  const char *on[] = {"yes", "00"}, *off[] = {"0", "1", ""};
+#else
   const char *on[] = {"1", "yes", "00"}, *off[] = {"0", ""};
+#endif
   for (size_t i = 0; i < sizeof on / sizeof *on; i++) {
     mock = (icd_dev_t){.ops = &counting_ops, .name = "mock", .gen = atomic_load(&icd_proc_gen), .owner = getpid(),
                        .timeout_ms = ICD_TIMEOUT_DEFAULT_MS};
@@ -48,8 +52,13 @@ static void fp8_cut(void) {
     setenv("TINYNV_TENSOR_UNLOCK", on[i], 1);
     int rc = tinynv_gpu_open(&g, &mock);
     CHECK(rc == -1 && nops == 0, "TINYNV_TENSOR_UNLOCK=%s: open returned %d after %d device ops (want -1 after none)", on[i], rc, nops);
+#ifdef ICUDA_TENSOR_UNLOCK
+    CHECK(strstr(tinynv_last_error(), "TINYNV_TENSOR_UNLOCK") && strstr(tinynv_last_error(), "must be 0 or 1"),
+          "TINYNV_TENSOR_UNLOCK=%s: invalid value refused: %s", on[i], tinynv_last_error());
+#else
     CHECK(strstr(tinynv_last_error(), "TINYNV_TENSOR_UNLOCK") && strstr(tinynv_last_error(), "not in libicuda"),
           "TINYNV_TENSOR_UNLOCK=%s: refused by name: %s", on[i], tinynv_last_error());
+#endif
   }
   // the control: off, the open goes on to the device (whose first op is refused), so the counter does count
   for (size_t i = 0; i < sizeof off / sizeof *off; i++) {

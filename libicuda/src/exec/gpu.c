@@ -14,10 +14,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef ICUDA_TENSOR_UNLOCK
+#include "tensor_unlock.h"
+#include "tensor_unlock_state.h"
+#else
 #include "tensor_cut.h"
+#endif
 
 int tinynv_gpu_open(tinynv_gpu_t *g, icd_dev_t *pci) {
-  if (tinynv_tensor_unlock_cut()) return -1;   // port: the fp8 cut, before any device op (drv/tensor_cut.h)
+#ifdef ICUDA_TENSOR_UNLOCK
+  if (tinynv_tensor_option_check()) return -1;
+#else
+  if (tinynv_tensor_unlock_cut()) return -1;
+#endif
   memset(g, 0, sizeof(*g));
   icd_lost_init(&g->lost, pci, &g->dev.mmio);   // port: the latch is libicuda's; BAR0 is the window it asks
   if (tinynv_dev_early_init(&g->dev, pci)) return -1;
@@ -51,21 +60,19 @@ static int unmake_boot(tinynv_gpu_t *g) {
   // booter_unload (it sat "stopped", 2026-09-21), and a firmware that never answered cannot be asked to leave. The
   // reset through the backend is what the quiesce does after every failed boot, and every boot after one of those came
   // up cold today, so it is what a retry is made of.
-  if (tinynv_dev_reset_cold(&g->dev)) return -1;
-  // CUT (the fp8 path): tinynv_tensor_cleanup(g) (gpu.c:46); see drv/tensor_cut.h
-  // AUDIT D-H4 (gpu.c:49-52): DEFERRED (module D, 2026-11-20). The host memory the firmware was handed is freed right
-  // after reset_cold has turned bus mastering back on, with no quiesce between. The card is cold here (a function level
-  // reset, then the boot firmware), so nothing that half-started is left to master the bus, but nothing confirms it.
-  // The fix wants bus mastering off across these frees and back on for the retry - config-space writes that belong to
-  // dev.c (module C: reset_cold, cfg_write_flush) - and only a card's failed boot reaches this path, so no offline test
-  // can exercise it. Recommended to C: free between reset_cold's mastering clear and its restore.
+  // Keep bus mastering off from the reset through every DMA unmap. SEC2 may
+  // still hold the tensor payload and booter image when the boot failed.
+  if (tinynv_dev_reset_cold_no_master(&g->dev)) return -1;
+#ifdef ICUDA_TENSOR_UNLOCK
+  tinynv_tensor_cleanup(g);
+#endif
   tinynv_gsp_fini(g);
   tinynv_flcn_fini(g);
   memset(&g->gsp, 0, sizeof(g->gsp));
   memset(&g->flcn, 0, sizeof(g->flcn));
   g->flcn.gpu = g;
   g->gsp.gpu = g;
-  return 0;
+  return tinynv_dev_resume_master(&g->dev);
 }
 
 int tinynv_gpu_boot_firmware(tinynv_gpu_t *g) {
@@ -84,7 +91,21 @@ int tinynv_gpu_boot_firmware(tinynv_gpu_t *g) {
       if (attempt > 1) fprintf(stderr, "tinynv: the firmware came up on boot attempt %d\n", attempt);
       return 0;
     }
-    // CUT (the fp8 path): the cold-reset retry for a pending tensor transaction (gpu.c:74-87); see drv/tensor_cut.h
+#ifdef ICUDA_TENSOR_UNLOCK
+    // SEC2 may still DMA into the booter buffers, even when the transaction failed.
+    if (g->tensor.pending) {
+      char why[512];
+      snprintf(why, sizeof why, "%s", tinynv_last_error());
+      int retry = tinynv_tensor_retry_after_reset(1, g->tensor.retry, attempt, attempts);
+      fprintf(stderr, "tinynv: tensor transaction requires a cold reset (%s)\n", why);
+      if (unmake_boot(g))
+        return g->tensor.pending
+          ? tinynv_fail("%s; device reset failed; retaining DMA buffers until device quiesce", why)
+          : tinynv_fail("%s; bus mastering did not resume after cold-reset cleanup", why);
+      if (!retry) return tinynv_fail("%s", why);
+      continue;
+    }
+#endif
     if (attempt >= attempts || !g->gsp.init_timed_out) return -1;
     char why[512];
     snprintf(why, sizeof why, "%s", tinynv_last_error());
@@ -177,7 +198,9 @@ int tinynv_gpu_close(tinynv_gpu_t *g) {
                     "session's end, not freed\n");
     return bm;
   }
-  // CUT (the fp8 path): tinynv_tensor_cleanup(g) (gpu.c:163); see drv/tensor_cut.h
+#ifdef ICUDA_TENSOR_UNLOCK
+  tinynv_tensor_cleanup(g);
+#endif
   tinynv_gsp_fini(g);
   tinynv_flcn_fini(g);
   if (unloaded)

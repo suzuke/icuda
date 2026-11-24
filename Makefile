@@ -23,11 +23,27 @@ DRV_H := $(wildcard libicuda/include/*.h libicuda/src/*.h libicuda/src/drv/*.h l
 DRV_G := $(wildcard libicuda/src/drv/*.c)
 # module C: dev, vbios, flcn, gsp, fw, mmu, pt, image, sha256
 DRV_C := $(wildcard libicuda/src/bringup/*.c)
+TENSOR_UNLOCK ?= 0
+ifneq ($(filter $(TENSOR_UNLOCK),0 1),$(TENSOR_UNLOCK))
+$(error TENSOR_UNLOCK must be 0 or 1)
+endif
+ifeq ($(TENSOR_UNLOCK),1)
+override CFLAGS += -DICUDA_TENSOR_UNLOCK
+TENSOR_ANALYZE_FLAG := -DICUDA_TENSOR_UNLOCK
+TENSOR_TEST := test_tensor_unlock_state
+else
+DRV_C := $(filter-out libicuda/src/bringup/tensor_unlock.c,$(DRV_C))
+endif
 # module D: exec (one file until module D splits it), submit, qmd, arena, tlsf, cubin, gpu
 DRV_D := $(wildcard libicuda/src/exec/*.c)
 # libicuda.a: the transport, its common/ engine and the driver
 LIB_SRC := $(ICD) $(CONN) $(COMMON) $(DRV_G) $(DRV_C) $(DRV_D)
 LIB_OBJ := $(patsubst %.c,$(B)/obj/%.o,$(LIB_SRC))
+# The same B may be rebuilt with the other tensor mode; change the stamp only
+# when the mode changes so every object and the archive are rebuilt once.
+$(B)/tensor-mode.stamp: FORCE
+	@mkdir -p $(@D); echo '$(TENSOR_UNLOCK)' | cmp -s - $@ || echo '$(TENSOR_UNLOCK)' > $@
+$(LIB_OBJ): $(B)/tensor-mode.stamp
 $(B)/obj/%.o: %.c $(DRV_H) $(CONN_H) $(COMMON_H)
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(DRV_INC) $(OBJ_DEFS) -c $< -o $@
@@ -61,6 +77,7 @@ DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost tes
              test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
              test_global test_thread_limit test_mm test_open_null test_xport_fail test_cubin_malformed \
              test_exec_poison test_submit_fail test_exec_life test_tlsf_bounds test_launch_geometry test_exec_threads test_null_threads test_gpu_close test_err_slot test_qmd_field test_shim_api test_crash_gate test_record
+DRV_TESTS += $(TENSOR_TEST)
 # ---- module C: bring-up (docs/audit/C-bringup.md) ----
 DRV_TESTS += test_gspq test_image_bounds test_parsers test_mm_bounds test_bringup_checks
 # Module C's fuzz targets (libicuda/test/fuzz/run.sh): libFuzzer from FUZZ_CC when it links, else a seeded mutation
@@ -433,7 +450,7 @@ test-tsan: verify-driver-fixtures
 analyze:
 	@out=$$(for f in common/*.c icudad/*.c libicuda/src/*.c; do clang --analyze -std=c11 -D_DARWIN_C_SOURCE $(DRV_INC) -Xanalyzer -analyzer-output=text -o /dev/null $$f 2>&1; done); \
 	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; echo "analyze: clang --analyze reports nothing for:" common/*.c icudad/*.c libicuda/src/*.c
-	@bash $(DRV_T)/analyze.sh -std=c11 -D_DARWIN_C_SOURCE $(DRV_INC) -- $(DRV_G) $(DRV_C) $(DRV_D)
+	@bash $(DRV_T)/analyze.sh -std=c11 -D_DARWIN_C_SOURCE $(TENSOR_ANALYZE_FLAG) $(DRV_INC) -- $(DRV_G) $(DRV_C) $(DRV_D)
 	@$(MAKE) --no-print-directory analyze-shim
 
 # Removes the output directory, which is pure output (the CUDA toolchain's sources are in toolchain/, its outputs go

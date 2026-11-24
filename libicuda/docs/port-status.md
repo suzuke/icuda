@@ -1,5 +1,12 @@
 # libicuda driver port: status (phase 1b skeleton)
 
+Update 2026-11-23: The GA10x tensor unlock path is available as an optional `TENSOR_UNLOCK=1` build. The fp8 cut
+described below remains the default build. The optional module is GPL-2.0-only (see `NOTICE`), and its SEC2 buffers
+are freed only after cold reset or confirmed bus-master quiesce. Its offline state and transport checks pass; a live
+icuda card run and an independent source review remain outstanding.
+The failed-boot retry now keeps bus mastering verified off through tensor, GSP and falcon DMA cleanup, then
+re-enables it with PCI_COMMAND readback before the next attempt (the `unmake_boot` part of D-H4).
+
 The driver is macuda 4dfe821 `cuda-shim/libtinynv`, moved onto libicuda's transport (`libicuda/include/icuda_pci.h`,
 `libicuda/docs/transport.md`). This step is the skeleton: every file named below compiles under
 `-Wall -Wextra -Werror` into `build/libicuda.a`, its call sites use the transport's contract, and **no audit finding is
