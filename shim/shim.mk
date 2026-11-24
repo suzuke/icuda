@@ -28,7 +28,7 @@ SHIM_H := $(wildcard shim/cudart/*.h) libicuda/include/tinynv.h
 # a named stop for each missing input, checked once per build
 $(SB)/.inputs: | $(B)
 	@mkdir -p $(SB)
-	@[ -n "$(CUDA_INC)" ] && [ -f "$(CUDA_INC)/cuda_runtime_api.h" ] || { echo "shim: no CUDA 13 headers (CUDA_INC='$(CUDA_INC)'): run toolchain/fetch-cuda-headers.sh, or set CUDA_INC" >&2; exit 1; }
+	@[ -n "$(CUDA_INC)" ] && [ -f "$(CUDA_INC)/cuda_runtime_api.h" ] || { echo "shim: no CUDA 13 headers (CUDA_INC='$(CUDA_INC)'): run bash toolchain/setup.sh, or set CUDA_INC" >&2; exit 1; }
 	@[ -f "$(SHIM_DEMANGLE)" ] && [ -f "$(SHIM_LLVM)/include/llvm/Demangle/Demangle.h" ] || { echo "shim: no LLVM demangler under ICUDA_LLVM_PREFIX='$(SHIM_LLVM)' (brew install llvm, or set ICUDA_LLVM_PREFIX)" >&2; exit 1; }
 	@touch $@
 
@@ -40,7 +40,7 @@ SHIM_CUBINS := $(foreach a,sm_86 sm_120,$(addsuffix .$(a).cubin,shim/kernels/cop
 verify-shim-cubins:
 	@for path in $(SHIM_CUBINS); do \
 	  if [ ! -f "$(SHIM_CUBIN_DIR)/$$path" ] && [ ! -L "$(SHIM_CUBIN_DIR)/$$path" ]; then \
-	    echo "shim: missing $$path under $(SHIM_CUBIN_DIR); run toolchain/build-cubins.sh --install or set SHIM_CUBIN_DIR" >&2; exit 1; \
+	    echo "shim: missing $$path under $(SHIM_CUBIN_DIR); run bash toolchain/setup.sh or set SHIM_CUBIN_DIR" >&2; exit 1; \
 	  fi; done
 	@bash toolchain/verify-cubins.sh --arch all --root "$(SHIM_CUBIN_DIR)"
 $(SB)/cubins.arch: FORCE | verify-shim-cubins

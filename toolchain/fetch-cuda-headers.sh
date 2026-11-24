@@ -14,17 +14,21 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-case "${1:-}" in
-  -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
-  --dry-run) ICB_DRY=1;;
-  '') ;;
-  *) icb_die "unknown argument: $1 (see --help)";;
-esac
+force=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    --dry-run) ICB_DRY=1;;
+    --force) force=1;;
+    *) icb_die "unknown argument: $1 (see --help)";;
+  esac
+  shift
+done
 icb_not_root
 icb_image; icb_runtime; icb_check_image
 icb_out
 DEST=$ICB_OUT/cuda-13
-if [ "$ICB_DRY" != 1 ] && [ -f "$DEST/.image" ] && [ "$(cat "$DEST/.image")" = "$ICB_IMAGE" ] && \
+if [ "$force" = 0 ] && [ "$ICB_DRY" != 1 ] && [ -f "$DEST/.image" ] && [ "$(cat "$DEST/.image")" = "$ICB_IMAGE" ] && \
    [ -d "$DEST/bin" ] && [ -d "$DEST/include/crt" ] && [ -f "$DEST/include/cublas_v2.h" ] && [ -d "$DEST/include/cccl" ]; then
   icb_log "have $DEST/include (from $ICB_IMAGE)"; exit 0
 fi

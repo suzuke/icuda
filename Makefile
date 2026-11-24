@@ -343,6 +343,7 @@ test: verify-driver-fixtures all
 # path checks, pins.env's key allowlist, fetch-firmware.sh against a private file:// mirror and its manifest against the driver's pins. No container runtime, no network, nothing outside a mktemp -d.
 test-toolchain:
 	bash toolchain/test/gate-test.sh
+	SHIM_CUBIN_DIR="$(SHIM_CUBIN_DIR)" DRIVER_FIXTURE_DIR="$(DRIVER_FIXTURE_DIR)" bash toolchain/test/setup-test.sh
 	bash test/make-clean-test.sh
 	SHIM_CUBIN_DIR="$(SHIM_CUBIN_DIR)" DRIVER_FIXTURE_DIR="$(DRIVER_FIXTURE_DIR)" bash toolchain/test/output-roots-test.sh
 	bash toolchain/test/verify-cubins-test.sh

@@ -34,7 +34,7 @@ while IFS="$tab" read -r path toolkit source source_sum command expected; do
   if [ "$toolkit" = 13.0 ]; then
     file=$required/$path
     [ -f "$file" ] ||
-      icb_die "missing $file; run bash toolchain/build-driver-fixtures.sh or set DRIVER_FIXTURE_DIR"
+      icb_die "missing $file; run bash toolchain/setup.sh --with-tests or set DRIVER_FIXTURE_DIR"
     verify "$file" "$expected"
     if [ "$1" = seeds ] && [[ "$path" = *.cubin ]]; then printf '%s\n' "$file"; fi
   elif [ "$1" = seeds ]; then
