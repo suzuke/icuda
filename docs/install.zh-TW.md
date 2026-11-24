@@ -1,0 +1,253 @@
+# 從零安裝指南
+
+本指南從一台裸機 Mac 開始，走完到「在 eGPU 上跑出第一個模型」的全部步驟。每一步都有驗證方式；任何一步失敗就停下來，不要跳過。
+
+最後更新：2026-11-24。在 Mac15,9（M3 Max）+ macOS 15.5 + RTX 3060（GA106）上驗證。
+
+## 0. 硬體
+
+| 項目 | 需求 |
+|---|---|
+| Mac | Apple Silicon（M1/M2/M3/M4），Thunderbolt/USB4 埠 |
+| eGPU 外接盒 | Thunderbolt 外接盒（已測：Razer Core X V2） |
+| NVIDIA 顯示卡 | GA10x Ampere（已測：RTX 3060 GA106）。Ada 和 Blackwell 的韌體已釘選但尚未卡測 |
+
+插上外接盒，在「系統資訊 → Thunderbolt」確認看到裝置。
+
+## 1. 安裝 TinyGPU
+
+iCuda 目前透過 [TinyGPU](https://github.com/tinygrad/tinygpu_releases) 的 DriverKit 擴展跟顯示卡溝通。
+
+1. 從 tinygpu_releases 下載 `TinyGPU.app`，放到 `/Applications/`。
+2. 開啟一次讓系統載入 dext，然後在「系統設定 → 一般 → 登入項目與擴充功能 → 驅動程式擴充功能」允許 `org.tinygrad.tinygpu.driver2`。
+3. 驗證：
+
+```sh
+ioreg -c IOPCIDevice -r -d 1 | grep -A2 '"vendor-id"' | head -6
+# 應該看到 vendor-id 0x10de（NVIDIA）
+```
+
+## 2. 安裝軟體依賴
+
+```sh
+# Homebrew（如果還沒有）
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# LLVM 23（iCuda 的 host CUDA 編譯器）
+brew install llvm
+
+# Docker Desktop（nvcc 在容器裡跑；不需要 NVIDIA 驅動）
+# 從 https://www.docker.com/products/docker-desktop/ 下載安裝
+
+# 驗證版本
+/opt/homebrew/opt/llvm/bin/clang --version   # 需要 major 23
+docker --version                              # 需要 Docker Engine
+```
+
+LLVM 只用 Homebrew 的；**不要**裝 CUDA Toolkit 或 NVIDIA 驅動——全部由 Docker 裡的釘選映像提供。
+
+## 3. 拉取 CUDA Docker 映像
+
+這是整個 build 唯一的大型下載（約 7 GB）。拉完之後 build 全程離線。
+
+```sh
+docker pull --platform linux/arm64 \
+  nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266
+```
+
+驗證：
+
+```sh
+docker image inspect \
+  nvidia/cuda@sha256:b7ae301dea2c162444795462ce17a05f6a516e5a75944b57af5b88540a1a2266 \
+  --format '{{.Os}}/{{.Architecture}} {{.Id}}'
+# 應該印出 linux/arm64 sha256:eeb4252f...（或 sha256:b7ae301d... 取決於儲存後端）
+```
+
+## 4. Clone 並設定
+
+```sh
+git clone https://github.com/suzuke/icuda.git
+cd icuda
+```
+
+初始化 CUDA 標頭和 shim cubin（從本機的 Docker 映像抽取，不連網）：
+
+```sh
+bash toolchain/setup.sh --with-tests
+```
+
+這會在 `build/cuda/` 下產生：
+- `cuda-13/include/` — CUDA 13.0 標頭
+- `shim-cubins/` — 4 個（sm_86）或 8 個（all）shim cubin
+- `driver-fixtures/` — 驅動測試用的 fixture 檔案
+
+驗證：
+
+```sh
+bash toolchain/verify-cubins.sh
+# 應該印出 "N of N cubins match"
+```
+
+## 5. Build 驅動和代理
+
+```sh
+nice -n 19 make -j2
+```
+
+這會編譯 `libicuda`（驅動）、`icudad`（代理守護程式）、`icuda-supervise`（監督者）、`icuda-bmclear`（緊急清除工具），以及全部測試。
+
+驗證（韌體還沒取時可以先跳過，到步驟 6 之後再回來）：
+
+```sh
+ICUDA_FW_DIR="$PWD/build/firmware" nice -n 19 make -j2 gate
+```
+
+`make gate` 跑離線測試、mock 卡測、sanitizer 和靜態分析。在第一個失敗停下。正常通過約需 5–10 分鐘。沒有韌體時 gate 會立刻失敗；取得韌體（步驟 6）之後再跑即可。
+
+## 6. 取得韌體
+
+韌體是 NVIDIA 的 GSP-RM 映像，不進 git。
+
+```sh
+# 從網路下載（約 64 MB）
+bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware"
+
+# 或者，從本機已有的韌體目錄複製（不連網）：
+bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware" \
+  --from /path/to/existing/firmware
+```
+
+只需要你的卡的 chip family：
+
+```sh
+# 只下載 GA10x（RTX 3060 等）
+bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware" --chip ga102
+```
+
+驗證：
+
+```sh
+bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware" --verify
+```
+
+## 7. 取得模型
+
+```sh
+# 從 Hugging Face 下載 Qwen2.5-0.5B（約 644 MB，apache-2.0）
+bash toolchain/fetch-model.sh
+
+# 或者，從本機已有的模型檔複製：
+bash toolchain/fetch-model.sh --from /path/to/qwen2.5-0.5b-instruct-q8_0.gguf
+```
+
+腳本會驗 SHA-256，不符就拒絕。
+
+## 8. Build CUDA 程式（pipeline）
+
+這一步用 Docker 裡的 nvcc 編譯 208 個 ggml-cuda translation unit，然後連結 llama.cpp。第一次約 15–20 分鐘。
+
+```sh
+# 取得 llama.cpp（釘選版本 401563f10）
+bash toolchain/fetch-llama.sh          # 從 GitHub clone（需要網路），或
+bash toolchain/fetch-llama.sh --from /path/to/existing/llama.cpp  # 從本機 git repo 複製
+
+# 跑完整 pipeline（驅動庫位置在 build/）
+export ICUDA_LIB_DIR="$PWD/build"
+nice -n 19 bash toolchain/pipeline.sh \
+  --arch sm_86 \
+  --llama "$PWD/third_party/llama.cpp" \
+  cubins headers llama ggml reg link
+```
+
+`--arch` 依照你的卡：
+
+| 卡 | arch |
+|---|---|
+| RTX 3060/3070/3080/3090（GA10x） | `sm_86` |
+| RTX 4060/4070/4080/4090（AD10x） | `sm_89` |
+
+注意：`llama-server` 需要在 cmake 階段下載 UI 資源（需要網路）。`llama-simple`、`llama-bench` 和 `test-backend-ops` 不需要額外下載。
+
+驗證：
+
+```sh
+ls build/cuda/sm_86/bin/
+# 應該看到 llama-simple, llama-bench, test-backend-ops（有網路的話也有 llama-server）
+```
+
+## 9. 安裝 LaunchAgent（推薦）
+
+這會安裝一個使用者層級的常駐服務：`icuda-supervise` 監督 `icudad`，`icudad` 擁有 TinyGPU 連線並管理匯流排主控。
+
+```sh
+# 寫入 plist 和複製執行檔到 ~/.local/
+bash launchd/install.sh \
+  --i-understand-this-writes-a-launch-agent \
+  --prefix "$HOME/.local" \
+  --own-server
+
+# 載入（需要卡在手邊）
+launchctl bootstrap "gui/$(id -u)" \
+  "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
+```
+
+驗證：
+
+```sh
+launchctl print "gui/$(id -u)/local.icuda.icudad"
+# 應該看到 state = running
+
+tail -20 ~/Library/Logs/icuda/icudad.log
+# 應該看到 "listening" 和 clear verified
+```
+
+停止服務：
+
+```sh
+launchctl bootout "gui/$(id -u)/local.icuda.icudad"
+```
+
+## 10. 跑第一個模型
+
+確認服務在跑，然後：
+
+```sh
+TINYNV_SOCKET="$HOME/Library/Application Support/icuda/icudad.sock" \
+TINYNV_FW_DIR="$PWD/build/firmware" \
+  build/cuda/sm_86/bin/llama-simple \
+  -m models/qwen2.5-0.5b-instruct-q8_0.gguf \
+  -p "The capital of France is" \
+  -n 32
+```
+
+預期：模型載入、25 層 offload 到 "GA106 (sm_86)"，然後輸出 32 個 token。如果結果開頭是「Paris」，就對了。
+
+效能參考（RTX 3060, 0.5B q8_0）：約 250–300 t/s eval。
+
+## 故障排除
+
+| 問題 | 原因 | 解法 |
+|---|---|---|
+| `setup.sh` 說找不到映像 | Docker 映像沒拉，或 ID 不符 | 回到步驟 3 |
+| `make gate` 韌體相關測試失敗 | 沒有韌體或 `ICUDA_FW_DIR` 沒設 | 設 `ICUDA_FW_DIR="$PWD/build/firmware"` 或不管（gate 會報 reduced pass） |
+| pipeline link 失敗 "ICUDA_LIB_DIR" | 沒設環境變數 | `export ICUDA_LIB_DIR="$PWD/build"` |
+| `llama-simple` 說 "no GPU: null device" | socket 路徑錯或服務沒跑 | 檢查 `TINYNV_SOCKET` 和 `launchctl print` |
+| "this binary carries sm_120 code" | cubin arch 和卡不符 | pipeline 的 `--arch` 要和你的卡相符（RTX 3060 用 `sm_86`） |
+| DART fault / panic | 匯流排主控沒被清除 | 不要繞過 icudad 直接跟 TinyGPU 溝通 |
+
+## Tensor unlock（選用，GPL-2.0-only）
+
+GA10x 消費級卡的 tensor core 被韌體限速。tensor unlock 用 SEC2 exploit 解除限制，FP16 加速約 1.46 倍。
+
+```sh
+# 只 build libicuda（含 tensor unlock）
+nice -n 19 make -j2 B=build/tensor TENSOR_UNLOCK=1 libicuda
+
+# shim 不受 tensor unlock 影響，複製過來即可
+cp build/libicudart.a build/libicublas.a build/tensor/
+```
+
+pipeline link 時用 `ICUDA_LIB_DIR="$PWD/build/tensor"` 即可。執行時設 `TINYNV_TENSOR_UNLOCK=1`。
+
+注意：這是 GPL-2.0-only 授權，預設 build 不包含。

@@ -18,6 +18,7 @@ measurement noise of the optional macuda comparison: tg128 298.4±6.4 versus 297
 15859±602 t/s. The recommended everyday mode is the resident LaunchAgent described in
 [launchd/README.md](launchd/README.md); card fault tests temporarily use a standalone server instead.
 
+- Install guide (Traditional Chinese): [docs/install.zh-TW.md](docs/install.zh-TW.md)
 - Design (Traditional Chinese): [docs/design.zh-TW.md](docs/design.zh-TW.md)
 - Roadmap: [docs/roadmap.md](docs/roadmap.md)
 

@@ -37,7 +37,8 @@ Measured on that setup: in the 2026-11-23 soak (the optional macuda comparison u
 - The 2026-11-24 card client was built in the main checkout using `fetch-cuda-headers.sh` with the local pinned
   Docker image, `fetch-llama.sh --from` with a local clone, `fetch-firmware.sh --from` with macuda's local firmware
   copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
-  untested. The from-zero guide has yet to be walked on a fresh machine.
+  untested. The from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) has been validated in a clean clone on the
+  test machine (setup, make, gate, pipeline build steps); it has not been walked on a fresh macOS account or machine.
 
 For current builds, run `bash toolchain/build-cubins.sh --install` after fetching the CUDA headers and before
 running Make or the pipeline. Run `bash toolchain/build-driver-fixtures.sh` before running the offline driver tests.
