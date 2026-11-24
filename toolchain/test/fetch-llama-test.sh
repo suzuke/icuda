@@ -10,5 +10,16 @@ cp "$R/toolchain/fetch-llama.sh" "$R/toolchain/lib.sh" "$R/toolchain/pins.env" "
 escape="$T/repo/third_party/../../escaped"
 bash "$T/repo/toolchain/fetch-llama.sh" --from "$R" --dest "$escape" >"$T/out" 2>&1; rc=$?
 check '[ "$rc" != 0 ] && [ ! -e "$escape" ] && grep -q "inside .*third_party" "$T/out"' "--dest cannot escape third_party through .."
+mkdir -p "$T/repo/third_party/x" "$T/outside"
+ln -s "$T/outside" "$T/repo/third_party/sub"
+for suffix in .. x/.. sub .; do
+  dest="$T/repo/third_party/$suffix"
+  bash "$T/repo/toolchain/fetch-llama.sh" --from "$R" --dest "$dest" >"$T/path.log" 2>&1; rc=$?
+  if [ "$suffix" = . ]; then
+    check 'grep -q "exists but is not a git checkout" "$T/path.log"' "accept third_party/. at containment gate"
+  else
+    check '[ "$rc" != 0 ] && grep -q "inside .*third_party" "$T/path.log"' "reject third_party/$suffix"
+  fi
+done
 printf 'fetch-llama-test: %d checks run, %d failed\n' "$n" "$f"
 [ "$f" = 0 ]

@@ -134,8 +134,7 @@ CARDCHK=$ICLIENT
 [ "$NOKILL$KICUDAD" != 11 ] || { echo "kill-client: --no-kill and --kill-icudad are two different stages" >&2; usage 2; }
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SELF=$HERE/test/card/kill-client.sh
-. "$HERE/toolchain/lib.sh"
-icb_load_pins
+ICUDA_MODEL_NAME=$(sed -n 's/^ICUDA_MODEL_NAME=//p' "$HERE/toolchain/pins.env")
 DEF_B=$HERE/build
 DEF_MACUDA=$(cd "$HERE/.." && pwd)/macuda
 B=${ICUDA_BUILD:-$DEF_B}
@@ -222,8 +221,6 @@ FETCH_MODEL_CMD=(bash "$HERE/toolchain/fetch-model.sh" --dest "$MODEL_DEST")
 if [ "$DRY" = 0 ] && [ "$RECBOOT" = 0 ]; then
   if [ "$MODEL_EXPLICIT" = 1 ]; then
     [ -f "$MODEL" ] || die0 "no model at $MODEL (explicit KC_MODEL is never downloaded); omit KC_MODEL to use the pinned default $HERE/models/$ICUDA_MODEL_NAME"
-  elif [ -z "${KC_TEST_MODEL:-}" ]; then
-    "${FETCH_MODEL_CMD[@]}" || die0 "pinned model fetch/verification failed; rerun: bash $HERE/toolchain/fetch-model.sh"
   fi
 fi
 PROMPT="Write a very long, detailed history of the Thunderbolt bus, chapter by chapter."
@@ -508,7 +505,6 @@ if [ "$KICUDAD" = 1 ]; then
   [ "${ICUDA_BMCLEAR_REAL_OK:-}" = 1 ] || die0 "refusing: stage 3 needs ICUDA_BMCLEAR_REAL_OK=1, the human's opt-in for the supervisor's one-shot clear on the real server; not set"
   for x in icuda-supervise icuda-bmclear; do [ -x "$B/$x" ] || die0 "$B/$x is missing (make first)"; done
 fi
-[ "$RECBOOT" = 1 ] || [ -f "$MODEL" ] || die0 "no model at $MODEL; rerun: bash $HERE/toolchain/fetch-model.sh"
 [ -x "$CLIENT_BIN" ] || die0 "no client binary at $CLIENT_BIN"
 [ -f "$PREFLIGHT" ] || die0 "no preflight at $PREFLIGHT"
 if [ "$ICLIENT" = 1 ]; then
@@ -536,6 +532,13 @@ if [ "$ICLIENT" = 1 ]; then
   fi
 fi
 command -v lsof >/dev/null || die0 "lsof not found"
+if [ "$RECBOOT" = 0 ]; then
+  if [ "$MODEL_EXPLICIT" = 0 ] && [ -z "${KC_TEST_MODEL:-}" ]; then
+    if [ "$DETACHED" = 1 ]; then FETCH_MODEL_CMD+=(--verify); fi
+    "${FETCH_MODEL_CMD[@]}" || die0 "pinned model fetch/verification failed; rerun: bash $HERE/toolchain/fetch-model.sh"
+  fi
+  [ -f "$MODEL" ] || die0 "no model at $MODEL"
+fi
 
 # ---------------------------------------------------------------- the detached launch
 if [ "$FG" = 0 ]; then

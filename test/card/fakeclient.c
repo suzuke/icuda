@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
     return 2;
   }
   for (char **e = environ; *e; e++)
-    if (!strncmp(*e, "TINYNV_", 7) || !strncmp(*e, "TINYGPU_APP=", 12)) fprintf(stderr, "card_fakeclient: env %s\n", *e);
+    if (!strncmp(*e, "TINYNV_", 7) || !strncmp(*e, "TINYGPU_APP=", 12) || !strncmp(*e, "LC_ALL=", 7)) fprintf(stderr, "card_fakeclient: env %s\n", *e);
   setvbuf(stdout, NULL, _IOLBF, 0);
   signal(SIGPIPE, SIG_IGN);
   alarm(120);

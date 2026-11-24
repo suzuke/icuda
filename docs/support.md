@@ -34,6 +34,10 @@ Measured on that setup: in the 2026-11-23 soak (the development comparison clien
 - The pinned Qwen2.5-0.5B-Instruct q8_0 model is fetched into `models/` by `toolchain/fetch-model.sh`; it is
   apache-2.0 and is verified by size and SHA-256 before use. Firmware comes from `toolchain/fetch-firmware.sh`, and
   llama.cpp from `toolchain/fetch-llama.sh`.
+- The 2026-11-24 card client was built in the main checkout using `fetch-cuda-headers.sh` with the local pinned
+  Docker image, `fetch-llama.sh --from` with a local clone, `fetch-firmware.sh --from` with macuda's local firmware
+  copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
+  untested. The from-zero guide has yet to be walked on a fresh machine.
 
 ## Untested
 

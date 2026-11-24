@@ -51,8 +51,7 @@ done
 
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 SELF=$HERE/test/card/macuda-bench.sh
-. "$HERE/toolchain/lib.sh"
-icb_load_pins
+ICUDA_MODEL_NAME=$(sed -n 's/^ICUDA_MODEL_NAME=//p' "$HERE/toolchain/pins.env")
 DEF_MACUDA=$(cd "$HERE/.." && pwd)/macuda
 MACUDA=${MACUDA:-$DEF_MACUDA}
 DETACHED=${MB_DETACHED:-0}

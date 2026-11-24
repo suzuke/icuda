@@ -278,11 +278,13 @@ printf 'offline model fixture\n' > "$D/model-source"
 MSHA=$(shasum -a 256 "$D/model-source" | cut -d' ' -f1); MSIZE=$(wc -c < "$D/model-source" | tr -d ' ')
 mkdir -p "$AUTODEST/auto-model"
 start_mock autodl
-run_script autodl KC_TEST_MODEL_DEST="$AUTODEST/auto-model" ICUDA_TEST_MODEL_URL="file://$D/model-source" ICUDA_TEST_MODEL_SHA256="$MSHA" ICUDA_TEST_MODEL_SIZE="$MSIZE" KC_FAKE_MODE=finish -- --owner-present --no-kill; rc=$?
+run_script autodl LC_ALL=en_US.UTF-8 KC_TEST_MODEL_DEST="$AUTODEST/auto-model" ICUDA_TEST_MODEL_URL="file://$D/model-source" ICUDA_TEST_MODEL_SHA256="$MSHA" ICUDA_TEST_MODEL_SIZE="$MSIZE" KC_FAKE_MODE=finish -- --owner-present --no-kill; rc=$?
 check '[ $rc = 0 ] && has "$D/autodl.out" "VERDICT: PASS" && cmp "$D/model-source" "$AUTODEST/auto-model/qwen2.5-0.5b-instruct-q8_0.gguf"' \
   "a real mock run auto-fetches the pinned default from the offline test URL (rc $rc)"
+check 'has "$(logdir autodl)/client.err" "env LC_ALL=en_US.UTF-8"' "the client inherits the caller locale"
 mkdir -p "$AUTODEST/bad-model"; printf bad > "$AUTODEST/bad-model/qwen2.5-0.5b-instruct-q8_0.gguf"
-env TMPDIR="$D/dry/" ICUDA_BUILD="$B" KC_TEST_MODEL_DEST="$AUTODEST/bad-model" ICUDA_TEST_MODEL_URL="file://$D/model-source" ICUDA_TEST_MODEL_SHA256="$MSHA" ICUDA_TEST_MODEL_SIZE="$MSIZE" bash "$SCRIPT" --owner-present --foreground >"$D/bad-model.out" 2>&1; rc=$?
+run_script dry KC_TEST_MODEL_DEST="$AUTODEST/bad-model" ICUDA_TEST_MODEL_URL="file://$D/model-source" ICUDA_TEST_MODEL_SHA256="$MSHA" ICUDA_TEST_MODEL_SIZE="$MSIZE" -- --owner-present; rc=$?
+cp "$D/dry.out" "$D/bad-model.out"
 check '[ $rc = 1 ] && has "$D/bad-model.out" "exists but does not match.*move it away"' "a bad pinned default fails closed before the card path (rc $rc)"
 
 mkdir -p "$D/no-getconf"
@@ -531,7 +533,10 @@ check 'has "$D/rmd.out" "client          $HERE/build/first-model/sm_86/bin/llama
 mkdir -p "$AUTODEST/rmd-unset"
 env -u KC_TEST_MODEL -u KC_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_TEST_MODEL_DEST="$AUTODEST/rmd-unset" bash "$SCRIPT" --dry-run --run-model > "$D/model-unset.out" 2>&1; rc=$?
 check '[ "$rc" = 0 ] && has "$D/model-unset.out" "missing: the real run downloads it with: bash .*fetch-model.sh" && has "$D/model-unset.out" "$HERE/tools/preflight.sh"' "run-model dry-run plans the unset pinned model download"
-env -u KC_TEST_MODEL -u KC_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_TEST_MODEL_DEST="$AUTODEST/rmd-unset" ICUDA_TEST_MODEL_URL="file://$D/no-such-model" ICUDA_TEST_MODEL_SHA256=0000000000000000000000000000000000000000000000000000000000000000 ICUDA_TEST_MODEL_SIZE=1 bash "$SCRIPT" --owner-present --no-kill > "$D/model-unset-live.out" 2>&1; rc=$?
+run_script dry KC_TEST_MODEL_DEST="$AUTODEST/rmd-unset" ICUDA_TEST_MODEL_URL="file://$D/no-such-model" -- --owner-present --no-kill; rc=$?
+cp "$D/dry.out" "$D/model-unset-live.out"
+run_script dry KC_FAKE_CLIENT= KC_BIN="$D/no-own" KC_TEST_MODEL_DEST="$AUTODEST/rmd-unset" ICUDA_TEST_MODEL_URL="file://$D/no-such-model" -- --owner-present --no-kill; missing_rc=$?
+check '[ "$missing_rc" = 1 ] && has "$D/dry.out" "own client is missing" && ! has "$D/dry.out" "fetch-model.sh:"' "missing client stops before model fetch"
 check '[ "$rc" = 1 ] && has "$D/model-unset-live.out" "pinned model fetch/verification failed" && ! has "$D/model-unset-live.out" "pick-bin"' "failed offline pinned fetch stops before client selection"
 # An explicit missing KC_MODEL is never downloaded.
 env -u KC_TEST_MODEL TMPDIR="$D/rmd/" MACUDA=/nonexistent KC_MODEL="$D/absent-model" bash "$SCRIPT" --dry-run --run-model > "$D/model-missing.out" 2>&1; rc=$?

@@ -16,6 +16,12 @@ while [ $# -gt 0 ]; do
 done
 icb_not_root
 icb_load_pins
+if [ "${ICUDA_TEST_MODEL_URL+x}${ICUDA_TEST_MODEL_SHA256+x}${ICUDA_TEST_MODEL_SIZE+x}" ]; then
+  icb_log "TEST OVERRIDE: not the pinned model"
+fi
+if [ "${ICUDA_TEST_MODEL_URL+x}" ]; then
+  case "$ICUDA_TEST_MODEL_URL" in file://*) ;; *) icb_die "test model URL must be file://" ;; esac
+fi
 url=${ICUDA_TEST_MODEL_URL:-$ICUDA_MODEL_URL}
 sha=${ICUDA_TEST_MODEL_SHA256:-$ICUDA_MODEL_SHA256}
 size=${ICUDA_TEST_MODEL_SIZE:-$ICUDA_MODEL_SIZE}
@@ -23,31 +29,36 @@ case "$sha" in *[!0-9a-f]*|'') icb_die "invalid model sha256";; esac
 [ ${#sha} -eq 64 ] || icb_die "invalid model sha256"
 case "$size" in ''|*[!0-9]*) icb_die "invalid model size";; esac
 
-mkdir -p "$ICB_ROOT/models"
-parent=$(cd "$(dirname "$dest")" 2>/dev/null && pwd -P) || icb_die "destination parent does not exist: $(dirname "$dest")"
-dest=$parent/$(basename "$dest")
-case "$dest" in "$ICB_ROOT"/models|"$ICB_ROOT"/models/*) ;; *) icb_die "destination must be inside $ICB_ROOT/models";; esac
+dest=$(icb_contained_dest models "$dest") || icb_die "destination must be inside $ICB_ROOT/models"
 out=$dest/$ICUDA_MODEL_NAME
-part=$dest/.$ICUDA_MODEL_NAME.part.$$
-cleanup() { rm -f -- "$part"; }
-trap cleanup EXIT INT TERM HUP
+part=
+cleanup() { if [ -n "$part" ]; then rm -f -- "$part"; fi; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 size_of() { wc -c < "$1" | tr -d ' '; }
 sha_of() { icb_sha256 "$1"; }
 matches() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(size_of "$1")" = "$size" ] && [ "$(sha_of "$1")" = "$sha" ]; }
 
 icb_log "model licence: apache-2.0"
-if [ -e "$out" ]; then
+if [ -e "$out" ] || [ -L "$out" ]; then
   matches "$out" && { icb_log "already there and verified: $out"; exit 0; }
   icb_die "$out exists but does not match the pinned size/sha256; move it away, then rerun"
 fi
 [ "$verify" = 0 ] || icb_die "model missing: $out"
 mkdir -p "$dest"
+part=$(mktemp "$dest/.$ICUDA_MODEL_NAME.part.XXXXXX")
 if [ -n "$from" ]; then
   [ -f "$from" ] || icb_die "--from file does not exist: $from"
   cp -- "$from" "$part"
 else
-  case "$url" in file://*) [ -n "${ICUDA_TEST_MODEL_URL:-}" ] || icb_die "file:// is test-only";; https://*) ;; *) icb_die "model URL must be https";; esac
-  curl -fL --retry 2 -o "$part" -- "$url"
+  case "$url" in
+    file://*) protocol='=file' ;;
+    https://*) protocol='=https' ;;
+    *) icb_die "model URL must be https" ;;
+  esac
+  curl -q -fL --retry 2 --proto "$protocol" --proto-redir "$protocol" -o "$part" -- "$url"
 fi
 got_size=$(size_of "$part"); got_sha=$(sha_of "$part")
 if [ "$got_size" != "$size" ] || [ "$got_sha" != "$sha" ]; then

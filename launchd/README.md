@@ -90,20 +90,35 @@ Stop it with `launchctl bootout "gui/$(id -u)/local.icuda.icudad"`. Start the al
 the card idle:
 
 ```sh
-launchctl bootout "gui/$(id -u)/local.icuda.icudad"
-nohup /Applications/TinyGPU.app/Contents/MacOS/TinyGPU server "${TMPDIR}tinygpu.sock" \
-  </dev/null >"${TMPDIR}tinygpu-card-test.log" 2>&1 &
+launchctl bootout "gui/$(id -u)/local.icuda.icudad" && {
+  nohup /Applications/TinyGPU.app/Contents/MacOS/TinyGPU server "${TMPDIR}tinygpu.sock" \
+    </dev/null >"${TMPDIR}tinygpu-card-test.log" 2>&1 &
+  printf '%s\n' "$!" >"${TMPDIR}tinygpu-card-test.pid"
+}
 # Run the documented kill-client card tests, one at a time.
 ```
 
-After the tests, terminate that exact server PID and wait for it. Before removing its leftover socket, both checks
-below must print nothing; otherwise stop and investigate. TinyGPU is known to leave the socket pathname behind.
+After the tests finish and the bus-master clear is verified, confirm that the recorded PID still belongs to the
+standalone TinyGPU server you started. Run the following in the same shell so it can wait for that child.
 
 ```sh
-pgrep -fl 'TinyGPU server'
-lsof -U | grep tinygpu.sock
-rm -f "${TMPDIR}tinygpu.sock"
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
+test_server_pid=$(cat "${TMPDIR}tinygpu-card-test.pid")
+ps -p "$test_server_pid" -o command=
+# After confirming the command above:
+kill -TERM "$test_server_pid" && wait "$test_server_pid"
+```
+
+TinyGPU can leave the socket pathname behind. The check below searches all UNIX sockets by filename, covering
+both the /var and /private/var spellings. If removal or restart is skipped, investigate before proceeding.
+
+```sh
+if pgrep -fl 'TinyGPU server'; then
+  echo "A TinyGPU server is still running."
+elif [ "$?" -eq 1 ] && unix_sockets=$(lsof -U) &&
+     [ -z "$(printf '%s\n' "$unix_sockets" | grep -F tinygpu.sock)" ]; then
+  rm -f "${TMPDIR}tinygpu.sock" &&
+    launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
+fi
 ```
 
 The supervisor refuses startup (exit 3) when that stale pathname remains; the reason is written to

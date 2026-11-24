@@ -17,12 +17,7 @@ done
 icb_not_root
 icb_load_pins
 
-# Canonicalize before the containment check. The destination's parent must already exist except for the standard
-# third_party directory itself; this avoids creating anything until containment is proven.
-mkdir -p "$ICB_ROOT/third_party"
-parent=$(cd "$(dirname "$dest")" 2>/dev/null && pwd -P) || icb_die "destination parent does not exist: $(dirname "$dest")"
-dest=$parent/$(basename "$dest")
-case "$dest" in "$ICB_ROOT"/third_party/*) ;; *) icb_die "destination must be inside $ICB_ROOT/third_party" ;; esac
+dest=$(icb_contained_dest third_party "$dest") || icb_die "destination must be inside $ICB_ROOT/third_party"
 
 if [ -e "$dest" ]; then
   [ -d "$dest/.git" ] || icb_die "$dest exists but is not a git checkout"

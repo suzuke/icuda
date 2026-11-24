@@ -28,5 +28,30 @@ check '[ $rc != 0 ] && grep -q "model missing" "$T/missing"' "--verify refuses a
 escape="$T/repo/models/../escape"
 env $E bash "$T/repo/toolchain/fetch-model.sh" --dest "$escape" --verify >"$T/escape" 2>&1; rc=$?
 check '[ $rc != 0 ] && [ ! -e "$escape" ] && grep -q "inside .*models" "$T/escape"' "--dest cannot escape models"
+mkdir -p "$T/repo/models/x" "$T/outside"
+ln -s "$T/outside" "$T/repo/models/sub"
+for suffix in .. x/.. sub .; do
+  dest="$T/repo/models/$suffix"
+  env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" --dest "$dest" >"$T/path.log" 2>&1; rc=$?
+  if [ "$suffix" = . ]; then
+    check '[ "$rc" = 0 ] && cmp "$T/src/model" "$dest/qwen2.5-0.5b-instruct-q8_0.gguf"' "accept models/."
+  else
+    check '[ "$rc" != 0 ] && grep -q "inside .*models" "$T/path.log"' "reject models/$suffix"
+  fi
+done
+for gate in url-sha url-size copy-sha; do
+  dest="$T/repo/models/$gate"
+  want_sha=$sha want_size=$size
+  args=()
+  url="file://$T/src/model"
+  case "$gate" in
+    url-size) want_size=$((size+1));;
+    *) want_sha=$(printf '%064d' 0);;
+  esac
+  [ "$gate" != copy-sha ] || args=(--from "$T/src/model")
+  ICUDA_TEST_MODEL_URL="$url" ICUDA_TEST_MODEL_SHA256="$want_sha" ICUDA_TEST_MODEL_SIZE="$want_size" \
+    bash "$T/repo/toolchain/fetch-model.sh" --dest "$dest" ${args[@]+"${args[@]}"} >"$T/gate.log" 2>&1; rc=$?
+  check '[ "$rc" != 0 ] && [ -d "$dest" ] && [ -z "$(ls -A "$dest")" ]' "$gate rejects bytes and cleans staging"
+done
 printf 'fetch-model-test: %d checks run, %d failed\n' "$n" "$f"
 [ "$f" = 0 ]

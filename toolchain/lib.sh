@@ -40,6 +40,36 @@ icb_run() {
 
 icb_not_root() { [ "$(id -u)" -ne 0 ] || icb_die "refusing to run as root: nothing in this pipeline needs it"; }
 
+# Resolve a destination without creating it. Resolve existing symlinks physically,
+# and refuse dangling symlinks rather than treating them as missing directories.
+icb_resolve_dir() {
+  local path=$1 suffix= leaf
+  case "$path" in /*) ;; *) path=$PWD/$path ;; esac
+  case "$path/" in */../*) return 1 ;; esac
+  while [ "$path" != / ]; do
+    path=${path%/}
+    leaf=${path##*/}
+    if [ "$leaf" = . ]; then
+      path=${path%/*}; path=${path:-/}
+      continue
+    fi
+    [ ! -d "$path" ] || break
+    [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+    suffix=/$leaf$suffix
+    path=${path%/*}; path=${path:-/}
+  done
+  path=$(cd "$path" && pwd -P) || return 1
+  printf '%s\n' "${path%/}$suffix"
+}
+
+icb_contained_dest() {
+  local root resolved
+  root=$(icb_resolve_dir "$ICB_ROOT/$1") || return 1
+  [ "$root" = "$ICB_ROOT/$1" ] || return 1
+  resolved=$(icb_resolve_dir "$2") || return 1
+  case "$resolved" in "$root"|"$root"/*) printf '%s\n' "$resolved" ;; *) return 1 ;; esac
+}
+
 # The output root. Created on demand; resolved to a physical path so the containment check in icb_rm_rf holds.
 icb_out() {
   local o=${ICUDA_OUT:-$ICB_ROOT/build/cuda}
