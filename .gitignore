@@ -7,6 +7,8 @@ models/
 *.o
 *.a
 *.cubin
+/libicuda/test/drv/fixtures/abi-kfat.ptx
+/libicuda/test/drv/fixtures/fuzz-seeds/relaempty-sm90.bin
 .DS_Store
 build-fuzz/
 # recorded traces (docs/boot-trace.zh-TW.md): what the card answered, host memory the driver read, the VBIOS and

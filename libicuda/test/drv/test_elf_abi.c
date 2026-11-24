@@ -19,6 +19,7 @@ static int fails, checks;
 
 int main(int argc, char **argv)
 {
+	int selected = argc > 1 && strcmp(argv[1], "--fixtures") == 0;
 	const char *dir = argc > 1 ? argv[1] : "test/fixtures";
 	static const struct { const char *file; int osabi; unsigned arch, base; } F[] = {
 		{"abi7-sm80.cubin", 0x33, 80, 0x160},
@@ -26,9 +27,15 @@ int main(int argc, char **argv)
 		{"abi7-sm90.cubin", 0x33, 90, 0x210},
 		{"abi8-sm120-ptxas12.cubin", 0x41, 120, 0x380},
 	};
+	if (selected && argc != 2 + (int)(sizeof F / sizeof F[0])) return 2;
 	for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) {
-		char path[512];
-		snprintf(path, sizeof path, "%s/%s", dir, F[i].file);
+		char default_path[512];
+		const char *path = selected ? argv[2 + i] : default_path;
+		if (selected && strcmp(path, "-") == 0) {
+			if (i == 1) return 2;
+			continue;
+		}
+		if (!selected) snprintf(default_path, sizeof default_path, "%s/%s", dir, F[i].file);
 		FILE *f = fopen(path, "rb");
 		if (!f) { printf("  FAIL: cannot open %s\n", path); fails++; continue; }
 		fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
@@ -47,6 +54,6 @@ int main(int argc, char **argv)
 		tinynv_cubin_free(&c);
 		free(b);
 	}
-	printf(fails ? "%d of %d checks failed\n" : "ELF ABI 7 and 8: all %d checks passed\n", fails ? fails : checks, checks);
+	printf(fails ? "%d of %d checks failed\n" : "ELF ABI: all %d checks passed\n", fails ? fails : checks, checks);
 	return fails ? 1 : 0;
 }

@@ -12,7 +12,10 @@
 set -u
 b=${1:?usage: run.sh BUILD}
 d=libicuda/test/drv
-s=$d/fixtures/spike
+fixtures=${DRIVER_FIXTURE_DIR:-${ICUDA_OUT:-build/cuda}/driver-fixtures}
+s=$fixtures/spike
+verifier=toolchain/verify-driver-fixtures.sh
+bash "$verifier" required || exit 1
 logs=$b/drv-logs
 mkdir -p "$logs" || exit 2
 export TINYNV_SOCKET=
@@ -35,6 +38,33 @@ run() {   # run NAME KIND [ID] -- ARGS...
   else nfail=$((nfail + 1)); echo "drv: FAIL $name $* (rc $rc), last lines of $log:"; tail -15 "$log" | sed 's/^/    /'; fi
 }
 skip() { nskip=$((nskip + 1)); skips="$skips $1"; echo "drv: SKIP $1: $2"; }
+resolve_optional() {
+  local rc
+  optional_path=$(bash "$verifier" optional "$1") && return 0
+  rc=$?
+  [ "$rc" -eq 3 ] || exit "$rc"
+  optional_path=-
+}
+skip_optional() { skip "$1" "$2 needs ptxas 12.8; supply it with NV_FIXTURES=<dir>"; }
+run_optional() {
+  local name=$1 fixture=$2 path=$3
+  shift 3
+  if [ "$path" = - ]; then skip_optional "$name" "$fixture"
+  else run "$name" pass -- "$path" "$@"; fi
+}
+
+abi_paths=()
+optional_cubins=()
+for fixture in abi7-sm80.cubin abi7-sm90.cubin abi8-sm120-ptxas12.cubin; do
+  resolve_optional "$fixture"
+  abi_paths+=("$optional_path")
+  if [ "$optional_path" = - ]; then skip_optional test_elf_abi "$fixture"
+  else optional_cubins+=("$optional_path"); fi
+done
+printf_fixture=spike/printf_kernel.sm120.cubin
+resolve_optional "$printf_fixture"
+printf_path=$optional_path
+if [ "$printf_path" != - ]; then optional_cubins+=("$printf_path"); fi
 
 # ---- module D: execution ----
 run test_arena pass
@@ -43,7 +73,7 @@ run test_exec_mode pass
 run test_delta pass
 run test_qmd_cost pass -- 20000
 run test_submit pass -- $d/reference-submit.txt
-run test_qmd pass -- $d/reference-qmd.txt $s/vecadd.sm120.cubin
+run test_qmd pass -- $d/reference-qmd.txt "$s/vecadd.sm120.cubin"
 run test_qmd_hw pass -- $d/reference-hw.txt
 run test_qmd_hw pass -- $d/reference-hw-sm86.txt
 run test_upload_order pass
@@ -52,31 +82,32 @@ run test_exec_poison pass
 run test_submit_fail pass
 run test_exec_life pass
 run test_tlsf_bounds pass
-run test_launch_geometry pass -- $s/vecadd.sm86.cubin
+run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass
-run test_null_threads pass -- $s/vecadd.sm86.cubin
-run test_shim_api pass -- $s/vecadd.sm86.cubin
+run test_null_threads pass -- "$s/vecadd.sm86.cubin"
+run test_shim_api pass -- "$s/vecadd.sm86.cubin"
 run test_crash_gate pass -- control
 run test_crash_gate pass -- refuse
 run test_gpu_close pass
 run test_err_slot pass
 run test_qmd_field pass
-for c in vecadd.sm86 vecadd.sm90 vecadd.sm120; do run test_cubin pass -- $s/$c.cubin; done
-run test_cubin pass -- $s/printf_kernel.sm120.cubin -
-run test_api pass -- $s/vecadd.sm86.cubin 0x160
-run test_api pass -- $s/vecadd.sm120.cubin 0x380
-run test_kernel_attrs pass -- $d/fixtures
-run test_elf_abi pass -- $d/fixtures
-run test_module_unload pass -- $d/fixtures
-run test_num_barriers pass -- $d/fixtures/namedbar.sm120a.cubin
+for c in vecadd.sm86 vecadd.sm90 vecadd.sm120; do run test_cubin pass -- "$s/$c.cubin"; done
+run_optional test_cubin "$printf_fixture" "$printf_path" -
+run test_api pass -- "$s/vecadd.sm86.cubin" 0x160
+run test_api pass -- "$s/vecadd.sm120.cubin" 0x380
+run test_kernel_attrs pass -- "$fixtures"
+run test_elf_abi pass -- --fixtures "${abi_paths[0]}" "$fixtures/abi8-sm80.cubin" "${abi_paths[1]}" "${abi_paths[2]}"
+run test_module_unload pass -- "$fixtures"
+run test_num_barriers pass -- "$fixtures/namedbar.sm120a.cubin"
 run test_arch_compat pass
 # a crafted cubin is refused, never walked or laid out (test_cubin_malformed.c says what each arm patches)
-for a in shent offwrap nobits strwrap; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
-for a in addrwrap relocwrap; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
-run test_cubin_malformed pass -- globalwrap $d/fixtures/abi8-sm80.cubin
-run test_cubin_malformed pass -- kparam $d/fixtures/abi8-sm80.cubin
-for a in relaempty globalnowhere relinfo0 relinfofar relinfoother; do run test_cubin_malformed pass -- $a $d/fixtures/abi8-sm80.cubin; done
-run test_cubin_malformed pass -- accept $d/fixtures/*.cubin $s/*.cubin
+for a in shent offwrap nobits strwrap addrwrap relocwrap globalwrap kparam relaempty globalnowhere relinfo0 relinfofar relinfoother; do
+  run test_cubin_malformed pass -- "$a" "$fixtures/abi8-sm80.cubin"
+done
+run test_cubin_malformed pass -- accept "$fixtures/abi8-sm80.cubin" "$fixtures/attrs-c120.cubin" \
+  "$fixtures/attrs-p75v86.cubin" "$fixtures/attrs-p80.cubin" "$fixtures/namedbar.sm120a.cubin" \
+  "$s/vecadd.sm86.cubin" "$s/vecadd.sm90.cubin" "$s/vecadd.sm120.cubin" \
+  ${optional_cubins[@]+"${optional_cubins[@]}"}
 # a wider accept corpus (cubins not in the tree): every file in it must still parse, lay out and relocate
 corp=${ICUDA_CUBIN_CORPUS:-}
 if [ -n "$corp" ] && [ -d "$corp" ]; then
@@ -97,7 +128,7 @@ else skip test_thread_limit "no torch unbounded-register image (set ICUDA_NV_FIX
 run test_mm pass
 run test_mm pass -- $d/allocseq-k129.txt
 TINYNV_TEST_MMU_VER=2 run test_mm pass
-run test_reloc pass -- $s/printf_kernel.sm120.cubin
+run_optional test_reloc "$printf_fixture" "$printf_path"
 run test_fwsec_signature pass
 run test_open_null pass
 run test_gspq pass

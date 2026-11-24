@@ -1,0 +1,19 @@
+# Driver fixture files are relative to DRIVER_FIXTURE_DIR (13.0) or NV_FIXTURES (12.8).
+# The 13.0 commands run in order in the pinned image, with cwd /s and outputs under /o.
+# The abi8-sm80 command consumes the edited PTX produced by the preceding row.
+# The 12.8 commands document provenance; the pinned builder does not execute them.
+# Columns (tab-separated): path toolkit source source_sha256 command sha256
+abi-kfat.ptx	13.0	abi-kfat.cu	626ffbf3365a6f9d0c91a7644f0fefe4206ea754a36a264303f3d1f2d730b692	nvcc -ptx -arch=compute_80 abi-kfat.cu -o /o/abi-kfat.ptx && sed -i 's/^\.version 9\.0$/.version 8.7/' /o/abi-kfat.ptx && grep -qx '\.version 8\.7' /o/abi-kfat.ptx	4132400e1a4d4655e100cfe1e6cd2949a24d5469ec8da27f4d5e0512c133943e
+abi8-sm80.cubin	13.0	abi-kfat.cu	626ffbf3365a6f9d0c91a7644f0fefe4206ea754a36a264303f3d1f2d730b692	ptxas -arch=sm_80 /o/abi-kfat.ptx -o /o/abi8-sm80.cubin	f859d2eecf6302f039fb49a31d81775dea11ff057dc970cffdefa3a1e6d0ebb7
+attrs-p80.cubin	13.0	attrs-props.cu	8c9a80598afc67cd3a9ae56da35f6102068d0ddd472e7f657ccd4d7c115613ab	nvcc -cubin -arch=sm_80 attrs-props.cu -o /o/attrs-p80.cubin	299d5cdbe665db28add486f3a7b6c3d05185474121146028b605a6995bae2e6d
+attrs-p75v86.cubin	13.0	attrs-props.cu	8c9a80598afc67cd3a9ae56da35f6102068d0ddd472e7f657ccd4d7c115613ab	nvcc -cubin -gencode arch=compute_75,code=sm_86 attrs-props.cu -o /o/attrs-p75v86.cubin	9ff15c154a0878ba26ed3c8c0e81a47153174d271fd0e3dca6d34ad4ce3c4740
+attrs-c120.cubin	13.0	attrs-clusters.cu	ccb443864d79a24f2be845049c070e6c85194cb829678b13ba3543f3635ecf75	nvcc -cubin -arch=sm_120 attrs-clusters.cu -o /o/attrs-c120.cubin	d38e6f6283be8781f2637c6ba7efa3a612f90725eac150ef66f53317573f68c7
+namedbar.sm120a.cubin	13.0	namedbar.cu	cf8e7e51add48cc90e287674fd75c6e7d46c33955059dc91432f6c0258865784	nvcc -cubin -arch=sm_120a namedbar.cu -o /o/namedbar.sm120a.cubin	a3c3a408f4ed17f144da87a341919e64b1db3276617a086bc4baaa62dbfacfce
+spike/vecadd.sm86.cubin	13.0	spike/vecadd.cu	16156d899ad4498f0aef54cb7794b7468f3eb54a018873e0d6eb5da954642ab4	nvcc -cubin -arch=sm_86 spike/vecadd.cu -o /o/spike/vecadd.sm86.cubin	bb746d31bdae5c1dc0ead1c46aa4dd3a8beb1cb1891b51214191b8e3b5af0fec
+spike/vecadd.sm90.cubin	13.0	spike/vecadd.cu	16156d899ad4498f0aef54cb7794b7468f3eb54a018873e0d6eb5da954642ab4	nvcc -cubin -arch=sm_90 spike/vecadd.cu -o /o/spike/vecadd.sm90.cubin	dfc7d69ff58903a98586cfe40ee77cd5c4609d37dbc71a0a150661ac04444603
+spike/vecadd.sm120.cubin	13.0	spike/vecadd.cu	16156d899ad4498f0aef54cb7794b7468f3eb54a018873e0d6eb5da954642ab4	nvcc -cubin -arch=sm_120 spike/vecadd.cu -o /o/spike/vecadd.sm120.cubin	b394c60e0fde9f8e5764298073ae7bd3911ba68d76f460cfd434cece0313e9d3
+abi7-sm80.cubin	12.8	abi-kfat.ptx	4132400e1a4d4655e100cfe1e6cd2949a24d5469ec8da27f4d5e0512c133943e	ptxas -arch=sm_80 abi-kfat.ptx -o abi7-sm80.cubin	68993f23f7bf86025fe9ecf9c2c04dd671226d6b56ddc918404efe57988112df
+abi7-sm90.cubin	12.8	abi-kfat.ptx	4132400e1a4d4655e100cfe1e6cd2949a24d5469ec8da27f4d5e0512c133943e	ptxas -arch=sm_90 abi-kfat.ptx -o abi7-sm90.cubin	ad28d477f7f533578851685934831643e078f44e9f732e6adba2f52fb6e0e5ca
+abi8-sm120-ptxas12.cubin	12.8	abi-kfat.ptx	4132400e1a4d4655e100cfe1e6cd2949a24d5469ec8da27f4d5e0512c133943e	ptxas -arch=sm_120 abi-kfat.ptx -o abi8-sm120-ptxas12.cubin	9447c171375debfa06ee19ce2b6ef259d4c03fe5a2d667a8619866a581b1cd1e
+spike/printf_kernel.sm120.cubin	12.8	spike/printf_kernel.cu	c16497c875f0d5c31b37c13d88d39f5427d46958e65d35fb47471f0cda64311d	macuda NVRTCCompiler(sm_120, ptx=False) via build_spike_cubin.py; preserved image required	e0cca3479ed6a0bfadd2f669e4215ffdaca2b5a0813de6def3a591bf1f1496c8
+fuzz-seeds/relaempty-sm90.bin	12.8	abi7-sm80.cubin	68993f23f7bf86025fe9ecf9c2c04dd671226d6b56ddc918404efe57988112df	python3 toolchain/derive-relaempty-seed.py abi7-sm80.cubin fuzz-seeds/relaempty-sm90.bin	cd025431b9f144a271067c2b9ee3bcac9b7b484246d1fe1efcc7cc9566df01a3

@@ -49,6 +49,13 @@ libicuda: $(B)/libicuda.a
 # The driver's offline tests (libicuda/test/drv; libicuda/test/drv/run.sh says which run, which are expected to fail
 # and why, and which skip for a fixture that is not in this tree).
 DRV_T := libicuda/test/drv
+DRIVER_FIXTURE_DIR ?= $(if $(ICUDA_OUT),$(ICUDA_OUT),build/cuda)/driver-fixtures
+NV_FIXTURES ?= test/fixtures-nvidia
+DRIVER_FIXTURE_ENV = DRIVER_FIXTURE_DIR="$(abspath $(DRIVER_FIXTURE_DIR))" NV_FIXTURES="$(abspath $(NV_FIXTURES))"
+.PHONY: verify-driver-fixtures
+verify-driver-fixtures:
+	@$(DRIVER_FIXTURE_ENV) bash toolchain/verify-driver-fixtures.sh required
+
 DRV_TESTS := test_arena test_witness test_exec_mode test_delta test_qmd_cost test_cubin test_api test_submit test_reloc \
              test_tlsf_used test_events test_kernel_attrs test_elf_abi test_module_unload test_upload_order test_ce_route \
              test_num_barriers test_qmd test_qmd_hw test_fwsec_signature test_arch_compat test_fw test_dev test_image \
@@ -80,7 +87,7 @@ $(B)/drv/%: $(DRV_T)/%.c $(DRV_T)/fake_exec_unreachable.c $(DRV_T)/exec_harness.
 
 # Module D's fuzzing (libicuda/test/drv/fuzz_*.c: F7 the cubin reader, F8 the allocator's size arithmetic, the
 # descriptor encoders and their launch parameters). The gate: each target under AddressSanitizer and UBSan, driven by
-# fuzz_driver.c for FUZZ_N deterministic mutants of its seeds (the repo's cubins for the reader). Then, where Homebrew
+# fuzz_driver.c for FUZZ_N deterministic mutants of its seeds (verified driver fixtures for the reader). Then, where Homebrew
 # LLVM's clang is installed (it carries libFuzzer; Apple's does not), the same targets under libFuzzer for
 # FUZZ_LF_RUNS runs each, its corpus kept in build-fuzz/corpus-*. Any report, broken promise or crash fails the target.
 BF := build-fuzz
@@ -88,26 +95,31 @@ FUZZ_N ?= 100000
 FUZZ_LF_RUNS ?= 200000
 LLVM_CC ?= /opt/homebrew/opt/llvm/bin/clang
 FUZZ_D := fuzz_cubin fuzz_tlsf fuzz_qmd
-FUZZ_SEEDS := $(wildcard $(DRV_T)/fixtures/*.cubin $(DRV_T)/fixtures/spike/*.cubin $(DRV_T)/fixtures/fuzz-seeds/*.bin)
+FUZZ_SEED_LIST := $(BF)/seeds.txt
 FUZZ_ENV := UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ASAN_OPTIONS=abort_on_error=1
 # Homebrew clang's -fsanitize=function prologues are not accepted by Apple's linker ("invalid r_symbolnum"): off there
 LF_SAN := $(SAN) -fno-sanitize=function
 fuzz-d:
+	@mkdir -p $(BF)
+	@$(DRIVER_FIXTURE_ENV) bash toolchain/verify-driver-fixtures.sh seeds "$(abspath $(BF))" > "$(FUZZ_SEED_LIST)"
 	$(MAKE) B=$(BF) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" $(BF)/libicuda.a
 	@set -e; for t in $(FUZZ_D); do \
 	  $(CC) -O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN) $(DRV_INC) -o $(BF)/$$t $(DRV_T)/$$t.c \
 	    $(DRV_T)/fuzz_driver.c $(BF)/libicuda.a -lpthread; done
-	cd $(BF) && $(FUZZ_ENV) ./fuzz_cubin $(FUZZ_N) $(addprefix $(CURDIR)/,$(FUZZ_SEEDS))
+	@set --; while IFS= read -r seed; do set -- "$$@" "$$seed"; done < "$(FUZZ_SEED_LIST)"; \
+	  cd $(BF) && $(FUZZ_ENV) ./fuzz_cubin $(FUZZ_N) "$$@"
 	cd $(BF) && $(FUZZ_ENV) ./fuzz_tlsf $(FUZZ_N)
 	cd $(BF) && $(FUZZ_ENV) ./fuzz_qmd $(FUZZ_N)
 	@if [ -x $(LLVM_CC) ]; then \
 	  $(MAKE) -B B=$(BF)/lf CC=$(LLVM_CC) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(LF_SAN) -fsanitize=fuzzer-no-link" $(BF)/lf/libicuda.a || exit 1; \
 	  for t in $(FUZZ_D); do \
 	    $(LLVM_CC) -O1 -g -std=c11 -D_DARWIN_C_SOURCE $(LF_SAN) -fsanitize=fuzzer $(DRV_INC) -o $(BF)/lf/$$t $(DRV_T)/$$t.c $(BF)/lf/libicuda.a -lpthread || exit 1; \
-	    mkdir -p $(BF)/corpus-$$t; \
-	    if [ $$t = fuzz_cubin ]; then cp $(FUZZ_SEEDS) $(BF)/corpus-$$t/; fi; \
+	    mkdir -p $(BF)/corpus-$$t || exit 1; corpus=$(BF)/corpus-$$t; \
+	    if [ $$t = fuzz_cubin ]; then \
+	      corpus=$$(mktemp -d "$$corpus/run.XXXXXX") || exit 1; \
+	      while IFS= read -r seed; do cp "$$seed" "$$corpus/" || exit 1; done < "$(FUZZ_SEED_LIST)"; fi; \
 	    $(FUZZ_ENV) $(BF)/lf/$$t -runs=$(FUZZ_LF_RUNS) -max_len=262144 -print_final_stats=1 \
-	      -artifact_prefix=$(BF)/$$t- $(BF)/corpus-$$t 2>$(BF)/lf-$$t.log || { tail -40 $(BF)/lf-$$t.log; exit 1; }; \
+	      -artifact_prefix=$(BF)/$$t- "$$corpus" 2>$(BF)/lf-$$t.log || { tail -40 $(BF)/lf-$$t.log; exit 1; }; \
 	    echo "fuzz-d: libFuzzer $$t: $$(grep -E '^Done|stat::number_of_executed_units' $(BF)/lf-$$t.log | tr '\n' ' ')"; \
 	  done; \
 	else echo "fuzz-d: $(LLVM_CC) not found, so the libFuzzer half is skipped (the deterministic gate above ran)"; fi
@@ -299,7 +311,7 @@ test-xport-red: $(MACUDA_STAMP)
 	else cat $(B)/handler-reach-old.txt; echo "test-xport-red: handler_reach is RED on macuda's handler, as expected"; fi
 
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
-test: all
+test: verify-driver-fixtures all
 	+MAKE="$(MAKE)" bash test/macuda-pin-test.sh
 	@d=$$(mktemp -d /tmp/icuda-preflight-selftest.XXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	  env -u DART_STALE -u DEXT_SEEN -u ICUDA_STATE_DIR HOME="$$d" sh tools/preflight.sh --selftest
@@ -322,7 +334,7 @@ test: all
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
-	bash $(DRV_T)/run.sh $(B)
+	$(DRIVER_FIXTURE_ENV) bash $(DRV_T)/run.sh $(B)
 	bash test/record-roundtrip.sh $(B)
 	$(MAKE) --no-print-directory test-toolchain
 	$(MAKE) --no-print-directory test-shim
@@ -377,14 +389,14 @@ test-record: all
 # so leaks are not checked.
 BA := build-asan
 SAN := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-test-asan:
+test-asan: verify-driver-fixtures
 	$(MAKE) B=$(BA) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE $(SAN)" all
 	@d=$$(mktemp -d $(abspath $(BA))/san.XXXXXX) && echo "test-asan: sanitizer reports go to $$d" && \
 	export ASAN_OPTIONS=log_path=$$d/asan:abort_on_error=1 UBSAN_OPTIONS=log_path=$$d/ubsan:print_stacktrace=1:halt_on_error=1 && \
 	bash test/owner-server-test.sh $(BA) && $(BA)/cold-test && $(BA)/cold-reap-test && python3 test/cold-integration.py $(BA) && $(BA)/supervise-wait-test && $(BA)/supervise-unreaped-test && bash test/supervise-unreaped-integration.sh $(BA) && bash test/supervise-extra-test.sh $(BA) && $(BA)/tgtest $(BA) && $(BA)/conntest $(BA) && $(BA)/owntest $(BA) && bash test/readonly-script-test.sh $(BA) && \
 	bash test/bmclear-test.sh $(BA) && bash test/own-crash-test.sh $(BA) && \
 	SHIM_CUBIN_DIR="$(SHIM_CUBIN_DIR)" bash test/card/kill-client-test.sh $(BA) && \
-	$(BA)/xporttest $(BA) && $(BA)/replaytest && bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \
+	$(BA)/xporttest $(BA) && $(BA)/replaytest && $(DRIVER_FIXTURE_ENV) bash $(DRV_T)/run.sh $(BA) && bash test/record-roundtrip.sh $(BA) && \
 	$(MAKE) --no-print-directory B=$(BA) test-shim-run && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-asan: sanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-asan: no sanitizer report from any process"
@@ -392,7 +404,7 @@ test-asan:
 # The transport's concurrency cases under ThreadSanitizer, into build/tsan (any report fails the case: halt_on_error).
 # Only these: TSan defers asynchronous signals to its own sync points, which the crash-path cases measure.
 BT := $(B)/tsan
-test-tsan:
+test-tsan: verify-driver-fixtures
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/mock_tg $(BT)/xporttest $(BT)/replaytest
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/xporttest $(BT) threads null_threads waits_behind
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/replaytest threads
@@ -400,7 +412,7 @@ test-tsan:
 # path under four threads
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/drv/test_exec_threads $(BT)/drv/test_null_threads
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_exec_threads
-	TINYNV_SOCKET= TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_null_threads $(DRV_T)/fixtures/spike/vecadd.sm86.cubin 2>$(BT)/null_threads.log
+	TINYNV_SOCKET= TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_null_threads "$(DRIVER_FIXTURE_DIR)/spike/vecadd.sm86.cubin" 2>$(BT)/null_threads.log
 # icudad's two threads (request side, reply side): the pipeline, teardown and signal cases of owntest, against an
 # icudad built with TSan. Reports go to a fresh $(BT)/tsan.XXXXXX; the target fails if any process wrote one.
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/icudad $(BT)/owntest
