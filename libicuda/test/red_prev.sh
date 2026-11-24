@@ -10,7 +10,7 @@ rm -rf "$d" && mkdir -p "$d" || exit 2
 git archive "$rev" libicuda common | tar -x -C "$d" || { echo "red_prev: cannot archive $rev"; exit 2; }
 echo "red_prev: $(git log -1 --format='libicuda %h %s' "$rev")"
 src=("$d"/libicuda/src/*.c "$d/common/tgc.c" "$d/common/tg_conn.c" "$d/common/tg.c")
-${CC:-cc} ${CFLAGS:-} -o "$d/xporttest" libicuda/test/xporttest.c "${src[@]}" -lpthread || exit 2
+${CC:-cc} ${CFLAGS:-} -DXPORT_PREV -o "$d/xporttest" libicuda/test/xporttest.c "${src[@]}" -lpthread || exit 2
 ${CC:-cc} ${CFLAGS:-} -DREPLAY_PREV -o "$d/replaytest" libicuda/test/replaytest.c "${src[@]}" -lpthread || exit 2
 bad=0
 for c in $xcases; do

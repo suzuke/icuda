@@ -3,6 +3,8 @@
 給在場的 owner 看的一頁說明。指令由 main session 執行，owner 在旁邊看卡和螢幕。
 這一步接在第一個模型（`docs/first-model.zh-TW.md`，2026-11-20 PASS）之後。
 
+A（`macuda-bench.sh`）和 C（`--macuda-client`）都是選用的開發比較（dev-only）。
+
 ## 比的是什麼
 
 同一張 3060、同一個模型、同一條指令，只換驅動和路徑：

@@ -28,8 +28,9 @@ audit `docs/audit/E-F-shim-build.md`. Each source file names its origin and its 
 - `make fuzz-e` runs `test/fuzz_e.c` (ASan + UBSan, fixed seed): GEMM arguments against a cuBLAS-contract oracle, and
   mutated fatbins through the parser. `FUZZ_E_ITERS=n` changes the count (default 20000 of each).
 - `make analyze` includes `analyze-shim` (clang's static analyzer over the shim's C files).
-- `make test-shim-red` builds `findings` against macuda's shim sources and checks every case marked RED fails there
-  and every case marked GREEN passes. It is not part of `make test` (precedent: `test-xport-red`).
+- `make test-shim-red MACUDA=/path/to/macuda` builds `findings` from the macuda commit pinned in
+  `toolchain/pins.env` and checks that every case marked RED fails and every case marked GREEN passes.
+  This optional baseline runs separately from `make test`.
 
 Every test runs under `env -u TINYNV_SOCKET -u TINYNV_PCI` and refuses to start if either is set: none of them touches a card.
 

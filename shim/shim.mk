@@ -119,18 +119,18 @@ analyze-shim: | $(SB)/.inputs
 # The findings cases on macuda's shim (MACUDA @ pins.env ICUDA_MACUDA_COMMIT), built from its own files with ASan and
 # UBSan against the same recording driver: passes only when every case marked RED fails there and every case marked
 # GREEN passes. Not part of `make test` (the precedent is test-xport-red).
-SO := $(SB)/old
-SO_SRC := $(MACUDA)/cuda-shim
+SO := $(SB)/old-$(MACUDA_SHORT)
+SO_SRC := $(MACUDA_BASELINE)/cuda-shim
 SO_FLAGS := -std=c11 -g -O1 -D_DARWIN_C_SOURCE -w -fsanitize=address,undefined -fno-omit-frame-pointer \
             -I$(SO_SRC)/include -I$(SO_SRC)/libtinycudart -isystem $(CUDA_INC)
 SO_OBJ := $(addprefix $(SO)/,cudart.o cudart_api.o graph.o fatbin.o hostpool.o cublas.o demangle.o copy1d_cubin.o copy2d_cubin.o keepalive_cubin.o gemm_cubin.o)
-$(SO)/%.o: $(SO_SRC)/libtinycudart/%.c | $(SB)/.inputs
+$(SO)/%.o: $(SO_SRC)/libtinycudart/%.c $(MACUDA_STAMP) | $(SB)/.inputs
 	@mkdir -p $(@D)
 	$(CC) $(SO_FLAGS) -c $< -o $@
-$(SO)/cublas.o: $(SO_SRC)/libtinycublas/cublas.c | $(SB)/.inputs
+$(SO)/cublas.o: $(SO_SRC)/libtinycublas/cublas.c $(MACUDA_STAMP) | $(SB)/.inputs
 	@mkdir -p $(@D)
 	$(CC) $(SO_FLAGS) -c $< -o $@
-$(SO)/demangle.o: $(SO_SRC)/libtinycudart/demangle.cpp | $(SB)/.inputs
+$(SO)/demangle.o: $(SO_SRC)/libtinycudart/demangle.cpp $(MACUDA_STAMP) | $(SB)/.inputs
 	@mkdir -p $(@D)
 	$(CXX) -std=c++17 -O1 -w -isystem $(SHIM_LLVM)/include -c $< -o $@
 $(SO)/%_cubin.o: $(SB)/cubin/%.cubin
@@ -142,9 +142,9 @@ $(SO)/mock_tinynv.o: $(SHIM_T)/mock_tinynv.c $(SHIM_T)/mock_tinynv.h | $(SB)/.in
 	$(CC) $(SO_FLAGS) -Ilibicuda/include -I$(SHIM_T) -c $< -o $@
 $(SO)/findings: $(SHIM_T)/findings.c $(SHIM_T)/harness.h $(SHIM_T)/fixture.h $(SO_OBJ) $(SO)/mock_tinynv.o
 	$(CC) $(SO_FLAGS) -Ilibicuda/include -I$(SHIM_T) -DSHIM_OLD -o $@ $< $(SO_OBJ) $(SO)/mock_tinynv.o $(SHIM_LINK)
-test-shim-red: check-macuda-shim
+test-shim-red: $(MACUDA_STAMP)
 	+$(MAKE) --no-print-directory $(SO)/findings $(SB)/findings
-	@git -C $(MACUDA) log -1 --format='test-shim-red: macuda %h %s' 2>/dev/null || true
+	@cat $(MACUDA_STAMP)
 	$(SHIM_RUN) ASAN_OPTIONS=detect_leaks=0:abort_on_error=0 UBSAN_OPTIONS=halt_on_error=1 $(SO)/findings --old
 
 .PHONY: shim test-shim test-shim-run test-shim-tsan fuzz-e analyze-shim test-shim-red

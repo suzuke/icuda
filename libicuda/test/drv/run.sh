@@ -84,6 +84,7 @@ if [ -n "$corp" ] && [ -d "$corp" ]; then
   while IFS= read -r f; do cubins+=("$f"); done < <(find "$corp" -type f \( -name '*.cubin' -o -name '*.elf' \) | sort)
   if [ ${#cubins[@]} -gt 0 ]; then run test_cubin_malformed pass -- accept-corpus "${cubins[@]}"
   else skip test_cubin_malformed "ICUDA_CUBIN_CORPUS has no cubins"; fi
+else skip test_cubin_malformed "no optional corpus directory (set ICUDA_CUBIN_CORPUS)"
 fi
 # NVIDIA-built images, not redistributable (macuda's test/fixtures/README.md says where each comes from)
 nvf=${ICUDA_NV_FIXTURES:-}

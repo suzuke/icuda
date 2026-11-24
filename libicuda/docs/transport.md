@@ -185,9 +185,9 @@ Runbook: `docs/boot-trace.zh-TW.md`.
 | `test/drv/test_record.c`, `test/record-roundtrip.sh` | The recorder on mock_tg through icudad, its trace replayed: 0 divergences, the must-diverge cases, bounds, the atomic finish, `ICUDA_RECORD` on and off; then a recorded open replayed by test_dev (`make test-record`). |
 | `test/handler_reach.sh` | Reachability from the handler, and that every `write` in its unit goes to fd 2. |
 
-`make test-xport-red` builds macuda's files from a scratch copy, runs the same cases against them, and requires every
-case marked RED to fail there. It also runs the cases added after review against libicuda at `PREV` (9a7671f), and
-requires each to fail there.
+`make test-xport-red MACUDA=/path/to/macuda` builds from the macuda commit pinned in `toolchain/pins.env`
+and requires every case marked RED to fail there. It also runs the cases added after review at the iCuda
+revisions `RED1` and `RED2` in the Makefile and requires each to fail at its corresponding revision.
 
 `make test-tsan` runs the concurrency cases under ThreadSanitizer:
 - xporttest `threads`, `null_threads` and `waits_behind`;

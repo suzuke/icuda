@@ -1076,6 +1076,7 @@ static void null_windows(unsigned flags) {
   icd_dma_free(d, &m);
   icd_close(d);
 }
+#if !defined(XPORT_OLD) && !defined(XPORT_PREV)
 // Failed opens must not count as live sessions and hide the real session's first cause.
 static void c_open_failed_count(void) {
   icd_dev_t *alive = NULL, *failed = NULL;
@@ -1113,6 +1114,7 @@ static void c_open_full_count(void) {
   CHECK(icd_sole_session() == alive->serial, "the refused registered open must not count as live");
   icd_close(alive);
 }
+#endif
 static void c_null_mapped(void) { null_windows(0); }
 static void c_null_rpc(void) { null_windows(ICD_NULL_RPC); }
 static void c_null_rules(void) {
@@ -1412,10 +1414,12 @@ static const tcase_t CASES[] = {
   {"sig_ign", N(c_sig_ign), NEWONLY, "gap 15: macuda's handler is in tinynv.c", 0},
   {"host_handler", N(c_host_handler), NEWONLY, "gap 16: macuda's handler is in tinynv.c", 0},
   {"open_guard", N(c_open_guard), NEWONLY, "the guard, TINYNV_SOCKET, fd >= 3, exe_path.h", 0},
+#if !defined(XPORT_OLD) && !defined(XPORT_PREV)
   {"open_failed_count", N(c_open_failed_count), NEWONLY, "a failed connect does not leak a live session", 0},
   {"null_map0_failed_count", N(c_null_map0_failed_count), NEWONLY, "failed BAR0 map releases the live session", 0},
   {"null_map1_failed_count", N(c_null_map1_failed_count), NEWONLY, "failed BAR1 map releases the live session", 0},
   {"open_full_count", N(c_open_full_count), NEWONLY, "a full session registry does not leak a live session", 0},
+#endif
   {"null_mapped", N(c_null_mapped), NEWONLY, "the mapped path", 0},
   {"null_rpc", N(c_null_rpc), NEWONLY, "the same through ops", 0},
   {"null_rules", N(c_null_rules), NEWONLY, "bounds, alignment, config, tokens, quiesce, fork on the mapped path", 0},

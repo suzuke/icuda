@@ -250,27 +250,30 @@ test-red: $(B)/mock_tg $(B)/conntest-old $(B)/owntest $(B)/icudad-p0
 # xporttest on cuda-shim/libtinynv/src/pci_tinygpu.c, replaytest on its pci_replay.c (with AddressSanitizer, so a
 # wild read is a failure and not luck), and the handler reachability check on tinynv.c's quiesce_and_continue.
 # Passes only when every case marked RED fails there and every case marked GREEN passes. Not part of `make test`.
-MACUDA ?= $(abspath ../macuda)
-# Check at invocation time, even when an old red build is cached. The pinned revision is documented in pins.env;
-# verifying the checkout's revision belongs to the separate historical-baseline work.
 MACUDA_PIN := $(shell sed -n 's/^ICUDA_MACUDA_COMMIT=//p' toolchain/pins.env)
-check-macuda-shim check-macuda-xport:
-	@[ -d "$(MACUDA)/cuda-shim/$(if $(filter check-macuda-shim,$@),libtinycudart,libtinynv)" ] && git -C "$(MACUDA)" rev-parse --git-dir >/dev/null 2>&1 || { \
-	  echo "$@: no macuda checkout at MACUDA='$(MACUDA)'; set MACUDA=/path/to/macuda to a checkout of pinned commit $(MACUDA_PIN) (toolchain/pins.env ICUDA_MACUDA_COMMIT)" >&2; exit 1; }
-.PHONY: check-macuda-shim check-macuda-xport
-MOLD := $(B)/macuda-old
-MSRC := cuda-shim/libtinynv
+MACUDA_SHORT := $(shell printf '%.12s' '$(MACUDA_PIN)')
+MACUDA_BASELINE := $(B)/macuda-$(MACUDA_SHORT)
+MACUDA_STAMP := $(MACUDA_BASELINE)/.archived
+# Check the source even when the archived files and binaries are cached.
+check-macuda:
+	@[ -n "$(MACUDA)" ] && [ -e "$(MACUDA)/.git" ] && \
+	  GIT_NO_LAZY_FETCH=1 git -C "$(MACUDA)" cat-file -e "$(MACUDA_PIN)^{commit}" 2>/dev/null || { \
+	  echo "$@: set MACUDA=/path/to/macuda to a local checkout containing pinned commit $(MACUDA_PIN) (toolchain/pins.env ICUDA_MACUDA_COMMIT)" >&2; exit 1; }
+.PHONY: check-macuda
+$(MACUDA_STAMP): | $(B) check-macuda
+	@set -eu; stage=$$(mktemp -d "$(B)/.macuda-$(MACUDA_SHORT).XXXXXX"); \
+	  trap 'rm -rf -- "$$stage"' EXIT; \
+	  GIT_NO_LAZY_FETCH=1 git -C "$(MACUDA)" archive --format=tar "$(MACUDA_PIN)" \
+	    cuda-shim/include cuda-shim/libtinycudart cuda-shim/libtinycublas cuda-shim/libtinynv > "$$stage/source.tar"; \
+	  tar -xf "$$stage/source.tar" -C "$$stage"; rm "$$stage/source.tar"; \
+	  GIT_NO_LAZY_FETCH=1 git -C "$(MACUDA)" log -1 --format='macuda %H %s' "$(MACUDA_PIN)" > "$$stage/.archived"; \
+	  mv "$$stage" "$(MACUDA_BASELINE)"
+MOLD := $(MACUDA_BASELINE)/cuda-shim/libtinynv
 MFLAGS := -std=c11 -g -O1 -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter \
-          -I$(MOLD)/include -I$(MOLD)/cuda-shim/include -I$(MOLD)/src -DTINYNV_BMCLEAR_DEFAULT=\"/nonexistent/tinynv-bmclear\"
-$(MOLD)/.copied: | $(B) check-macuda-xport
-	rm -rf $(MOLD) && mkdir -p $(MOLD)/src $(MOLD)/include $(MOLD)/cuda-shim/include
-	cp $(MACUDA)/$(MSRC)/src/*.c $(MACUDA)/$(MSRC)/src/*.h $(MOLD)/src/
-	cp $(MACUDA)/$(MSRC)/include/*.h $(MOLD)/include/
-	-cp $(MACUDA)/cuda-shim/include/*.h $(MOLD)/cuda-shim/include/ 2>/dev/null
-	git -C $(MACUDA) log -1 --format='macuda %h %s' > $@
-$(B)/xporttest-old: libicuda/test/xporttest.c $(MOLD)/.copied common/tgc.c $(COMMON) $(COMMON_H)
+          -I$(MOLD)/include -I$(MACUDA_BASELINE)/cuda-shim/include -I$(MOLD)/src -DTINYNV_BMCLEAR_DEFAULT=\"/nonexistent/tinynv-bmclear\"
+$(MACUDA_BASELINE)/xporttest-old: libicuda/test/xporttest.c $(MACUDA_STAMP) common/tgc.c $(COMMON) $(COMMON_H)
 	$(CC) $(MFLAGS) -DXPORT_OLD -o $@ libicuda/test/xporttest.c $(MOLD)/src/pci_tinygpu.c $(MOLD)/src/err.c common/tgc.c $(COMMON) -lpthread
-$(B)/replaytest-old: libicuda/test/replaytest.c $(MOLD)/.copied common/tgc.c $(COMMON) $(COMMON_H)
+$(MACUDA_BASELINE)/replaytest-old: libicuda/test/replaytest.c $(MACUDA_STAMP) common/tgc.c $(COMMON) $(COMMON_H)
 	$(CC) $(MFLAGS) -fsanitize=address -fno-omit-frame-pointer -DREPLAY_OLD -o $@ libicuda/test/replaytest.c \
 	  $(MOLD)/src/pci_replay.c $(MOLD)/src/err.c $(MOLD)/src/sha256.c common/tgc.c $(COMMON)
 # The cases added in each review round, run on libicuda as it was before that round's fix (libicuda/test/red_prev.sh):
@@ -281,20 +284,21 @@ RED1_REPLAY := dma_small num_space threads
 RED2 ?= 3ac45b5
 RED2_XPORT := fork_locks_replay fork_locks_null
 RED2_REPLAY :=
-test-xport-red: check-macuda-xport
-	+$(MAKE) --no-print-directory $(B)/mock_tg $(B)/xporttest-old $(B)/replaytest-old
+test-xport-red: $(MACUDA_STAMP)
+	+$(MAKE) --no-print-directory $(B)/mock_tg $(MACUDA_BASELINE)/xporttest-old $(MACUDA_BASELINE)/replaytest-old
 	CC="$(CC)" CFLAGS="$(CFLAGS)" bash libicuda/test/red_prev.sh $(B) $(RED1) "$(RED1_XPORT)" "$(RED1_REPLAY)"
 	CC="$(CC)" CFLAGS="$(CFLAGS)" bash libicuda/test/red_prev.sh $(B) $(RED2) "$(RED2_XPORT)" "$(RED2_REPLAY)"
-	@cat $(MOLD)/.copied
-	$(B)/xporttest-old $(B) --old
-	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=0 $(B)/replaytest-old --old
-	@if bash libicuda/test/handler_reach.sh $(MOLD)/src/tinynv.c quiesce_and_continue -I$(MOLD)/include -I$(MOLD)/cuda-shim/include \
+	@cat $(MACUDA_STAMP)
+	$(MACUDA_BASELINE)/xporttest-old $(B) --old
+	ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=0 $(MACUDA_BASELINE)/replaytest-old --old
+	@if bash libicuda/test/handler_reach.sh $(MOLD)/src/tinynv.c quiesce_and_continue -I$(MOLD)/include -I$(MACUDA_BASELINE)/cuda-shim/include \
 	  -I$(MOLD)/src -D_DEFAULT_SOURCE >$(B)/handler-reach-old.txt 2>&1; then cat $(B)/handler-reach-old.txt; \
 	  echo "test-xport-red: macuda's handler passed the reachability check: NOT AS EXPECTED"; exit 1; \
 	else cat $(B)/handler-reach-old.txt; echo "test-xport-red: handler_reach is RED on macuda's handler, as expected"; fi
 
 # the correctness test: prints "N checks run, F failed" and fails unless F is 0 and N is not
 test: all
+	+MAKE="$(MAKE)" bash test/macuda-pin-test.sh
 	@d=$$(mktemp -d /tmp/icuda-preflight-selftest.XXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	  env -u DART_STALE -u DEXT_SEEN -u ICUDA_STATE_DIR HOME="$$d" sh tools/preflight.sh --selftest
 	@d=$$(mktemp -d /tmp/icuda-preflight-tests.XXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; \
