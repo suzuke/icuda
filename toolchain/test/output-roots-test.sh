@@ -3,8 +3,14 @@
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 t=$(mktemp -d "${TMPDIR:-/tmp}/output-roots.XXXXXX") || exit 2
+t=$(cd "$t" && pwd -P)
 trap 'rm -rf -- "$t"' EXIT
 mkdir -p "$t/repo/build/cuda" "$t/other" "$t/llama"
+mkdir -p "$t/repo/shim" "$t/repo/libicuda/test/drv" "$t/repo/test/card" "$t/bin"
+cp "$root/Makefile" "$t/repo/Makefile"
+cp "$root/shim/shim.mk" "$t/repo/shim/shim.mk"
+cp "$root/libicuda/test/drv/run.sh" "$t/repo/libicuda/test/drv/run.sh"
+cp "$root/test/card/kill-client-test.sh" "$t/repo/test/card/kill-client-test.sh"
 cp -R "$root/toolchain" "$t/repo/toolchain"
 cp -R "${SHIM_CUBIN_DIR:-$root/build/cuda/shim-cubins}" "$t/repo/build/cuda/shim-cubins" || exit 2
 cp -R "${DRIVER_FIXTURE_DIR:-$root/build/cuda/driver-fixtures}" "$t/repo/build/cuda/driver-fixtures" || exit 2
@@ -32,5 +38,27 @@ out=$(cd "$root" && NV_FIXTURES="$t/empty" DRIVER_FIXTURE_DIR="$t/repo/build/cud
 n=$((n+1))
 if [ "$rc" -eq 0 ] && [[ $out == *'SKIP test_cubin_malformed accept:'* ]]; then echo 'PASS accept_corpus_skip'
 else echo 'FAIL accept_corpus_skip'; f=$((f+1)); fi
+# Exercise the actual make recipes with fixed defaults and a different pipeline output.
+check make_shim 'cubins match' bash -c 'cd "$1" && make -j2 verify-shim-cubins' _ "$t/repo"
+check make_fixtures '' bash -c 'cd "$1" && make -j2 verify-driver-fixtures' _ "$t/repo"
+printf '#!/bin/sh\nexit 99\n' > "$t/bin/docker"
+chmod +x "$t/bin/docker"
+check cubins_install_default "$t/repo/build/cuda/shim-cubins/shim/kernels/" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker bash "$t/repo/toolchain/build-cubins.sh" --install --dry-run
+check cubins_install_override "$t/custom/shim/kernels/" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker SHIM_CUBIN_DIR="$t/custom" bash "$t/repo/toolchain/build-cubins.sh" --install --dry-run
+check fixtures_install_default "$t/repo/build/cuda/driver-fixtures" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker bash "$t/repo/toolchain/build-driver-fixtures.sh" --dry-run
+check fixtures_install_override "$t/custom-fixtures" env PATH="$t/bin:$PATH" CONTAINER_RUNTIME=docker DRIVER_FIXTURE_DIR="$t/custom-fixtures" bash "$t/repo/toolchain/build-driver-fixtures.sh" --dry-run
+# The driver stub prints its arguments, exposing the path passed to a real test invocation.
+printf '#!/bin/bash\nprintf "%%s\\n" "$*"\n' > "$t/fake/stub"
+check driver_default 'build/cuda/driver-fixtures/spike/vecadd.sm120.cubin' bash -c 'cd "$1" && NV_FIXTURES="$2" bash libicuda/test/drv/run.sh "$3"' _ "$t/repo" "$t/empty" "$t/fake"
+# Stop the card test at its first verifier; capture its actual --root argument.
+cat > "$t/repo/toolchain/verify-cubins.sh" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" > "$ROOT_PROBE"
+exit 1
+STUB
+out=$(env -u SHIM_CUBIN_DIR ICUDA_OUT="$t/other" ROOT_PROBE="$t/card-root" bash "$t/repo/test/card/kill-client-test.sh" "$t/fake" 2>&1); rc=$?
+n=$((n+1))
+if [ "$rc" -eq 1 ] && [ "$(cat "$t/card-root" 2>/dev/null)" = "--root $t/repo/build/cuda/shim-cubins" ]; then echo 'PASS card_default'
+else echo "FAIL card_default rc=$rc root=$(cat "$t/card-root" 2>/dev/null) $out"; f=$((f+1)); fi
 echo "output-roots-test: $n checks run, $f failed"
 [ "$f" -eq 0 ]

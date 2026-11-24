@@ -27,6 +27,9 @@ if [ "$step" = test ]; then
     gnu4) echo 'gmake[2]: *** [Makefile:7: test-toolchain] Error 1'; exit 2 ;;
   esac
 fi
+if [ "$step" = test ]; then
+  for suite in output-roots-test fetch-llama-test fetch-model-test; do echo "$suite: 3 checks run, 0 failed"; done
+fi
 echo "$step: 3 checks run, 0 failed"
 [ "$step" != "${GATE_TEST_FAIL:-}" ]
 STUB
@@ -58,6 +61,14 @@ check failing_step fail 'gate: FAILED at test-card-mock' ICUDA_FW_DIR="$t/fw" GA
 n=$((n + 1))
 if [ "$(cat "$GATE_TEST_CALLS")" = "$(printf 'all\ntest\ntest-card-mock')" ]; then echo 'PASS  stops_after_failure'; else f=$((f + 1)); echo 'FAIL  stops_after_failure'; cat "$GATE_TEST_CALLS"; fi
 : > "$t/boot.trace"
+mkdir -p "$t/nv/spike" "$t/nv/fuzz-seeds"
+while IFS="$(printf '\t')" read -r path toolkit rest; do
+  [ "$toolkit" = 12.8 ] || continue
+  mkdir -p "$t/nv/$(dirname "$path")"
+  : > "$t/nv/$path"
+done < "$t/repo/toolchain/driver-fixtures.manifest"
+check full pass 'gate: PASS (full)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/nv"
+check summary_roots pass 'gate: test-toolchain: passed (included in test); output-roots-test: 3 checks run, 0 failed;fetch-llama-test: 3 checks run, 0 failed;fetch-model-test: 3 checks run, 0 failed' ICUDA_FW_DIR="$t/fw"
 check missing_128 pass 'gate: 12.8 fixtures: 5 missing' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"
 check missing_128_name pass 'abi7-sm80.cubin' ICUDA_FW_DIR="$t/fw" NV_FIXTURES="$t/absent"
 check reduced_128 pass 'gate: PASS (reduced: missing 5 CUDA 12.8 fixtures)' ICUDA_FW_DIR="$t/fw" ICUDA_TRACE="$t/boot" NV_FIXTURES="$t/absent"

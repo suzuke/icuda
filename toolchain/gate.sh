@@ -91,12 +91,12 @@ for step in all test test-card-mock test-asan analyze; do
     if [ "$step" = test ] && grep -Eq "(^|[[:space:]/])g?make(\[[0-9]+\])?: \*\*\* \[([^]]*: )?test-toolchain\]" "$tmp/test.log"; then
       failed=test-toolchain
       echo "failed (included in test)" > "$tmp/test-toolchain.status"
-      grep -E '^(make-clean-test|verify-cubins-test|pins-test|fetch-firmware-test|gate-test): [0-9]+ checks run, [0-9]+ failed' "$tmp/test.log" | paste -sd ';' - > "$tmp/test-toolchain.counts" || :
+      grep -E '^(make-clean-test|verify-cubins-test|pins-test|fetch-firmware-test|fetch-llama-test|fetch-model-test|output-roots-test|gate-test): [0-9]+ checks run, [0-9]+ failed' "$tmp/test.log" | paste -sd ';' - > "$tmp/test-toolchain.counts" || :
     fi
     break
   fi
   if [ "$step" = test ]; then
-    grep -E '^(make-clean-test|verify-cubins-test|pins-test|fetch-firmware-test|gate-test): [0-9]+ checks run, [0-9]+ failed' "$tmp/test.log" | paste -sd ';' - > "$tmp/test-toolchain.counts" || :
+    grep -E '^(make-clean-test|verify-cubins-test|pins-test|fetch-firmware-test|fetch-llama-test|fetch-model-test|output-roots-test|gate-test): [0-9]+ checks run, [0-9]+ failed' "$tmp/test.log" | paste -sd ';' - > "$tmp/test-toolchain.counts" || :
     echo 'passed (included in test)' > "$tmp/test-toolchain.status"
   fi
 done

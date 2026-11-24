@@ -1,18 +1,20 @@
 #!/bin/bash
 # Build the driver's CUDA 13.0 fixtures in the pinned local image.
-# Usage: bash toolchain/build-driver-fixtures.sh [--candidate]
+# Usage: bash toolchain/build-driver-fixtures.sh [--candidate] [--dry-run]
 # --candidate writes comparison artifacts under driver-fixtures-candidate.
 # The normal build publishes only files whose hashes match driver-fixtures.manifest.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
 name=driver-fixtures
-case "${1:-}" in
-  '') ;;
-  --candidate) name=driver-fixtures-candidate;;
-  *) icb_die "usage: bash toolchain/build-driver-fixtures.sh [--candidate]";;
-esac
-[ "$#" -le 1 ] || icb_die "expected at most one argument"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --candidate) name=driver-fixtures-candidate;;
+    --dry-run) ICB_DRY=1;;
+    *) icb_die "usage: bash toolchain/build-driver-fixtures.sh [--candidate] [--dry-run]";;
+  esac
+  shift
+done
 icb_not_root
 icb_image
 [ "$ICB_PINNED" = 1 ] || icb_die "the pinned CUDA image is required"
@@ -23,6 +25,12 @@ icb_out
 
 dest=${DRIVER_FIXTURE_DIR:-$ICB_ROOT/build/cuda/driver-fixtures}
 [ "$name" != driver-fixtures-candidate ] || dest=$ICB_OUT/$name
+if [ "$ICB_DRY" = 1 ]; then
+  icb_container -v "<stage>/s:/s:ro" -v "<stage>/o:/o" -- /bin/bash -ec \
+    'export PATH=/usr/local/cuda/bin:$PATH; nvcc --version | tee /o/nvcc-version.txt; cd /s; bash -e /s/build.sh'
+  echo "+ verified fixture outputs -> $dest"
+  exit 0
+fi
 stage=$(mktemp -d "$ICB_OUT/.driver-fixtures.XXXXXX")
 trap 'icb_rm_rf "$stage"' EXIT
 mkdir -p "$stage/s/spike" "$stage/o/spike"
