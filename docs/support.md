@@ -39,6 +39,9 @@ Measured on that setup: in the 2026-11-23 soak (the optional macuda comparison u
   copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
   untested. The from-zero guide has yet to be walked on a fresh machine.
 
+For current builds, run `bash toolchain/build-cubins.sh --install` after fetching the CUDA headers and before
+running Make or the pipeline. Run `bash toolchain/build-driver-fixtures.sh` before running the offline driver tests.
+
 ## Untested
 
 | Part | Status |

@@ -253,7 +253,7 @@ WORST_S=$(( ( $(ms_env ICUDAD_DRAIN_MS 30000) + 3 * $(ms_env ICUDAD_CLEAR_MS 500
 # Pasteable commands printed for a missing own client, from a fresh clone: headers, the pinned llama.cpp, the
 # libraries, then the pipeline. Every path consumed by pipeline.sh is absolute.
 PIPELINE_CMD="ICUDA_OUT=$HERE/build/first-model ICUDA_LIB_DIR=$HERE/build/sm86 nice -n 19 bash $HERE/toolchain/pipeline.sh --arch sm_86 --llama $HERE/third_party/llama.cpp --jobs 2"
-CLIENT_BUILD_HINT="bash $HERE/toolchain/fetch-cuda-headers.sh; bash $HERE/toolchain/fetch-llama.sh [--from LOCAL_LLAMA_CLONE]; make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a; $PIPELINE_CMD"
+CLIENT_BUILD_HINT="bash $HERE/toolchain/fetch-cuda-headers.sh; bash $HERE/toolchain/build-cubins.sh --install; bash $HERE/toolchain/fetch-llama.sh [--from LOCAL_LLAMA_CLONE]; make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a; $PIPELINE_CMD"
 BOOTREC_BUILD_HINT="make -j2 build/bootrec build/drv/test_dev"
 CLIENT_MISSING=0 MISSING_HINT=
 # the client: iCuda's own llama-simple, or (mock rehearsal) the fake client. macuda remains an explicit bench opt-in.

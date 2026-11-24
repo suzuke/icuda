@@ -1,5 +1,8 @@
 # abi-* fixtures: one kernel, two CUDA ELF ABIs (B, 2026-09-21)
 
+Run `bash toolchain/build-driver-fixtures.sh` from the repository root for the CUDA 13.0 files. The CUDA 12.8 cubins
+can be supplied through `NV_FIXTURES`. See [fixture setup](README.md).
+
 `abi-kfat.cu` was turned into PTX by nvcc 13.0 (`-ptx -arch=compute_80`). The `.version` line was then lowered from 9.0
 to 8.7 so that ptxas 12.8 accepts it. That was the only edit: the kernel is one store, and it uses nothing from PTX 9.0.
 The same PTX was then compiled on the 3090 box by two ptxas:

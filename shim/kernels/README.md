@@ -13,9 +13,9 @@ Origin: macuda `cuda-shim/libtinycudart/{copy1d,copy2d,keepalive}.cu` @ 4dfe821.
 
 The sources are byte-identical to macuda's, so their sha256s are those in the source column of
 `toolchain/cubins.manifest` (156471ca…, 6306266…, ff7cd434…), which is why their origin is recorded here and not in a
-header comment. Their cubins (`<name>.sm_86.cubin`, `<name>.sm_120.cubin`) are committed beside them: built by
-`toolchain/build-cubins.sh --arch all --twice` in the digest-pinned image, byte-identical to macuda's committed ones.
+header comment. Build their cubins (`<name>.sm_86.cubin`, `<name>.sm_120.cubin`) locally with
+`toolchain/build-cubins.sh --install` in the digest-pinned image. They reproduce macuda's original binaries.
 `shim/shim.mk` embeds them after `toolchain/verify-cubins.sh --arch all` has checked every hash.
 
-The cuBLAS kernels are in `shim/cublas/gemm.cu` (fixed for audit M7), with its cubins beside it, rebuilt from the fixed
-source (see `toolchain/cubins.manifest`).
+The same command builds the cuBLAS kernels from `shim/cublas/gemm.cu` (fixed for audit M7). See
+`toolchain/cubins.manifest` for all output hashes.

@@ -77,6 +77,7 @@ For the recommended owned-server setup, from the repository root:
 
 ```sh
 bash toolchain/fetch-cuda-headers.sh   # once per clone: `make` needs the pinned CUDA headers (local Docker image)
+bash toolchain/build-cubins.sh --install
 nice -n 19 make -j2
 bash launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix "$HOME/.local" --own-server
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"

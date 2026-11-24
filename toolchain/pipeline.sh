@@ -12,7 +12,7 @@
 #
 # Usage: pipeline.sh --arch sm_86|sm_89|sm_120a|multi --llama <llama.cpp checkout> [--build DIR] [--jobs N] [--dry-run] [step ...]
 # Steps (default: all, in this order):
-#   cubins   verify the shim's committed cubins for this ARCH against toolchain/cubins.manifest (in this repository)
+#   cubins   verify the shim's locally built cubins for this ARCH against toolchain/cubins.manifest
 #   headers  CUDA headers out of the pinned image            (fetch-cuda-headers.sh)
 #   llama    llama.cpp's CPU-only static tree                 (llama.sh)
 #   ggml     ggml-cuda for ARCH                               (build-ggml-cuda.sh; needs ICUDA_COMPAT_H)

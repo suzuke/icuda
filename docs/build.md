@@ -4,6 +4,30 @@ Status 2026-11-24: the pipeline links iCuda's card-validated `llama-simple` and 
 libicuda and shim. Module F of docs/import-plan.md; findings from docs/audit/E-F-shim-build.md are cited as H6,
 M17, and so on.
 
+## Prepare the local CUDA inputs
+
+Run these commands from the repository root using the local digest-pinned CUDA image:
+
+```sh
+bash toolchain/fetch-cuda-headers.sh
+bash toolchain/build-cubins.sh --install
+bash toolchain/build-driver-fixtures.sh  # needed for the driver tests
+```
+
+The scripts write under `build/cuda` by default. Make uses the outputs without invoking Docker. To reuse
+another worktree's outputs, pass absolute paths to the corresponding directories:
+
+| Make variable | Directory to reuse |
+|---|---|
+| `CUDA_INC` | `build/cuda/cuda-13/include` |
+| `SHIM_CUBIN_DIR` | `build/cuda/shim-cubins`, containing `shim/kernels` and `shim/cublas` |
+| `DRIVER_FIXTURE_DIR` | `build/cuda/driver-fixtures`, containing the CUDA 13.0 fixture files |
+| `NV_FIXTURES` | Optional CUDA 12.8 fixtures, with relative paths from `toolchain/driver-fixtures.manifest` |
+
+Make verifies the shim cubins before embedding and checks the driver fixtures before use, including when a path
+override is set. The driver suite names and counts each skipped CUDA 12.8 test case, and `make fuzz-d` names and
+counts the optional seeds it omits. `ICUDA_NV_FIXTURES` is the separate override for the NVIDIA library extracts.
+
 ## Offline gate
 
 Run `nice -n 19 make -j2 gate` to build and run the offline test, mock-card, sanitizer, and static analysis suites. It stops at the first failure. `make test` includes the toolchain tests.
@@ -56,7 +80,8 @@ checked with logging stand-ins for each tool on PATH: the log stayed empty.
 | llama.cpp | `401563f10ec60754e688cd3165c1343cf4be9642`, no local edits | `pins.env` | `icb_check_llama` (L19); `ICUDA_ALLOW_DIRTY=1` builds it, marked `-dirty` |
 | demo/card-test model | Qwen2.5-0.5B-Instruct q8_0, revision `9217f5db79a29953eb74d5343926648285ec7e67`, apache-2.0, size and SHA-256 pinned | `pins.env` | `toolchain/fetch-model.sh`; staged download, size/hash gate, atomic rename |
 | host LLVM | major 23 (23.1.5 measured) | `pins.env` | `icb_llvm` (M14) |
-| shim cubins | sha256 of each committed cubin (shim/kernels, shim/cublas), with source sha256 and nvcc arguments; all 8 reproduced | `toolchain/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
+| shim cubins | SHA-256 of each locally built cubin, with source SHA-256 and nvcc arguments | `toolchain/cubins.manifest` | `verify-cubins.sh`, `build-cubins.sh` (M15) |
+| driver fixtures | SHA-256 of the CUDA 13.0 outputs and optional CUDA 12.8 inputs, with sources and recipes | `toolchain/driver-fixtures.manifest` | `build-driver-fixtures.sh`, `verify-driver-fixtures.sh` |
 | ggml-cuda sm_86 fatbins | 208 sha256s | `toolchain/ggml-cuda-sm_86.fatbins` | `verify-cubins.sh --fatbins`; 2 rows reproduced, 206 observed only |
 | macOS SDK | not pinned; chosen by a link test | `sdk.sh` | `SDKROOT` is honoured or refused |
 
@@ -97,7 +122,7 @@ With no image present, every script stops and prints that command.
 
 ## Cubin provenance
 
-The shim's kernels, committed beside their sources and listed in `toolchain/cubins.manifest`:
+The shim's locally built cubins, listed by path within `SHIM_CUBIN_DIR`:
 
 | cubin | sha256 | bytes | first model | nvcc (in the pinned image) |
 |---|---|---|---|---|
@@ -120,8 +145,8 @@ read-only), twice, and the two builds were byte-identical.
   present and only the two scalar kernels, `tinyblas_gemm_f32` and `tinyblas_gemm_f32_ptrs`, have different code, on
   both architectures. M7's host guard in `cublas.c` is removed with this rebuild.
 
-`shim/shim.mk` takes the cubins from `shim/kernels` and `shim/cublas` after `verify-cubins.sh --arch all --root .` has
-checked every hash; macuda is no longer read for them (only `test_pick_image` and `test-shim-red` still read it).
+`shim/shim.mk` and `test_pick_image` use the cubins in `SHIM_CUBIN_DIR` after `verify-cubins.sh --arch all` has
+checked every hash. `test-shim-red` builds macuda's old host shim with the same verified GPU images.
 
 **ggml-cuda, sm_86: all 208 TUs rebuilt** (2026-11-20, `build-ggml-cuda.sh --arch sm_86 --jobs 8`, 434 s, 208 of 208
 compiled, archive written; `ICUDA_COMPAT_H=shim/include/icudart_compat.h`, llama.cpp 401563f10 clean, read-only):
@@ -145,8 +170,8 @@ compiled, archive written; `ICUDA_COMPAT_H=shim/include/icudart_compat.h`, llama
 ## How to verify
 
 ```
-toolchain/verify-cubins.sh                                   # files in this tree: 8 of 8
-toolchain/verify-cubins.sh --git .                           # blobs at HEAD: 8 of 8
+toolchain/verify-cubins.sh                                   # local shim outputs: 8 of 8
+bash toolchain/verify-driver-fixtures.sh required            # local CUDA 13.0 fixture outputs
 toolchain/verify-cubins.sh --fatbins build/cuda/sm_86/fatbin                   # a fresh build: 202 of 208 (nvcc, above)
 toolchain/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
 shellcheck -x -P SCRIPTDIR toolchain/lib.sh toolchain/tinycc toolchain/*.sh toolchain/test/*.sh test/make-clean-test.sh

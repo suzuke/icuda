@@ -279,7 +279,7 @@ check '[ $rc = 0 ] && has "$D/dry-real.out" "first-model/sm_86/bin/llama-simple.
   "a missing own client is reported but the complete dry-run plan succeeds (rc $rc)"
 pipeline_cmd=$(sed -n 's/^  pipeline command: //p' "$D/dry-real.out" | head -1)
 ( cd "$HERE" && eval "$pipeline_cmd --dry-run cubins" ) >"$D/hint-run.out" 2>&1; hint_rc=$?
-check '[ -n "$pipeline_cmd" ] && [ "$hint_rc" = 0 ] && has "$D/dry-real.out" "toolchain/fetch-cuda-headers.sh; bash .*toolchain/fetch-llama.sh"' "the printed absolute pipeline command works from the repo root with --dry-run (rc $hint_rc)"
+check '[ -n "$pipeline_cmd" ] && [ "$hint_rc" = 0 ] && has "$D/dry-real.out" "toolchain/fetch-cuda-headers.sh; bash .*toolchain/build-cubins.sh --install; bash .*toolchain/fetch-llama.sh"' "the printed absolute pipeline command works from the repo root with --dry-run (rc $hint_rc)"
 
 mkdir -p "$AUTODEST/missing-default"
 env TMPDIR="$D/dry/" ICUDA_BUILD="$B" KC_TEST_MODEL_DEST="$AUTODEST/missing-default" bash "$SCRIPT" --dry-run >"$D/missing-default.out" 2>&1; rc=$?

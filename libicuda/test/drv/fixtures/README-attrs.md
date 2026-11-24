@@ -1,5 +1,8 @@
 # attrs-* fixtures: per-function attributes, with the real driver's answers
 
+Run `bash toolchain/build-driver-fixtures.sh` from the repository root to reproduce these files with the pinned
+toolkit. See [fixture setup](README.md).
+
 Built by CUDA 13.0 (nvcc V13.0.88) on the 3090 box, 2026-09-21, from the two sources here:
 
     nvcc -cubin -arch=sm_80 attrs-props.cu -o attrs-p80.cubin                                  sha256 299d5cdbe665db28add486f3a7b6c3d05185474121146028b605a6995bae2e6d

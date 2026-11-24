@@ -1,12 +1,18 @@
 # libtinynv test fixtures
 
-Everything tracked here is built from this repository's own sources (`README-abi.md`, `README-attrs.md`).
+Build the CUDA 13.0 fixtures with `bash toolchain/build-driver-fixtures.sh` from the repository root after fetching
+the CUDA headers. The build uses the pinned CUDA image and verifies its outputs against
+`toolchain/driver-fixtures.manifest`. To reuse outputs, set `DRIVER_FIXTURE_DIR` to their directory when invoking Make.
+
+The CUDA 12.8 fixtures are optional. Supply them in `NV_FIXTURES=<dir>` using the paths in the manifest. The suite
+verifies each supplied file and reports each omitted test case or fuzz seed. If `abi7-sm80.cubin` is available and the
+empty RELA fuzz seed is absent, `make fuzz-d` derives the seed in its build directory and verifies its hash.
 
 ## NVIDIA-built images: not shipped
 
 Three tests run on images cut out of NVIDIA's own libraries. Those bytes are NVIDIA's, so they are not in this
-repository. `make test` looks for them in `test/fixtures-nvidia/` (untracked; override with `NV_FIXTURES=<dir>`) and
-prints `SKIP (no fixture):` for each one that is absent - never a silent pass. To run them, extract the images below and check
+repository. Set `ICUDA_NV_FIXTURES=<dir>` for the driver runner's NVIDIA library tests. It prints a named `SKIP`
+for each missing input it checks. To use the extracts, extract the images below and check
 the sha256 before trusting a result.
 
 | file | bytes | sha256 | used by | where it comes from |

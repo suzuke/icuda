@@ -21,6 +21,19 @@ measurement noise of the optional macuda comparison: tg128 298.4±6.4 versus 297
 - Design (Traditional Chinese): [docs/design.zh-TW.md](docs/design.zh-TW.md)
 - Roadmap: [docs/roadmap.md](docs/roadmap.md)
 
+## Build from source
+
+From the repository root, use the local digest-pinned CUDA image to prepare the headers and shim cubins:
+
+```sh
+bash toolchain/fetch-cuda-headers.sh
+bash toolchain/build-cubins.sh --install
+nice -n 19 make -j2
+```
+
+Before running `make test`, also run `bash toolchain/build-driver-fixtures.sh`. The build guide covers reusing
+locally built outputs and supplying optional fixtures. [Build guide](docs/build.md)
+
 ## Layout
 
 ```

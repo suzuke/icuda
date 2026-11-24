@@ -185,7 +185,7 @@ icb_container() {
 }
 
 # ARCH, matched exactly (L18). Sets ICB_TINYCC_ARCH (the nvcc -gencode list for ggml) and ICB_CUBIN_ARCHES (which
-# committed-kernel family rides in the shim: sm_89 runs the sm_86 kernels).
+# kernel family rides in the shim: sm_89 runs the sm_86 kernels).
 icb_arch() {
   case "${1:-}" in
     sm_86)   ICB_TINYCC_ARCH=sm_86;       ICB_CUBIN_ARCHES=sm_86 ;;

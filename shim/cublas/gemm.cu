@@ -1,8 +1,8 @@
 // shim/cublas/gemm.cu - the cuBLAS shim's device code: the scalar GEMM, the tensor-core GEMMs, split-K and trsm.
 // Origin: macuda cuda-shim/libtinycublas/gemm.cu @ 4dfe821. Audit E/F row "libtinycublas/gemm.cu": keep, fix one line
 // (M7). The scalar body's element index was `int ai = ... (long)e*lda ...`, so above 2^31 elements it wrapped and the
-// GPU read outside the matrix; it is `long long` now, like the tensor-core kernels'. The committed cubins beside this
-// file (gemm.sm_86.cubin, gemm.sm_120.cubin) are built from it in the digest-pinned image (toolchain/build-cubins.sh,
+// GPU read outside the matrix; it is `long long` now, like the tensor-core kernels'. The two GEMM cubins
+// (gemm.sm_86.cubin, gemm.sm_120.cubin) are built locally in the digest-pinned image (toolchain/build-cubins.sh,
 // toolchain/cubins.manifest), so the host guard that refused such a GEMM until then is gone (shim/cublas/cublas.c).
 // Correctness-first general GEMM for libtinycublas' residual F16/F32 path (ggml only reaches cuBLAS for unquantized GEMMs,
 // mostly prompt-time). One kernel, all dtype/transpose cases; a tensor-core version comes later (perf is prompt-only).

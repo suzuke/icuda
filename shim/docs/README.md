@@ -13,7 +13,7 @@ audit `docs/audit/E-F-shim-build.md`. Each source file names its origin and its 
 | `cudart/hostpool.c`, `hostpool.h` | pinned host memory pool | fix (M8, L8) |
 | `cudart/demangle.cpp` | LLVM's demangler, for kernel-name matching | keep |
 | `cublas/cublas.c` | cuBLAS and cuBLASLt | fix (H2, H5, M6, M7 guard, M10, L12, L13) |
-| `cublas/gemm.cu`, `kernels/*.cu` | device code; the cubins are committed beside them, built in the pinned image and checked against `toolchain/cubins.manifest` | keep (gemm.cu: M7 one-line fix) |
+| `cublas/gemm.cu`, `kernels/*.cu` | device code built locally in the pinned image and checked against `toolchain/cubins.manifest` | keep (gemm.cu: M7 one-line fix) |
 | `include/icudart_compat.h` | the classic launch ABI declarations for C++ host code | keep |
 | `shim.mk` | build and test rules, included by the top Makefile | fix (M14, M15, M16 partly) |
 
@@ -61,7 +61,7 @@ unless noted.
 | M12 capabilities not provided report 0 | fixed | `m12_attrs` |
 | M13 `tinycc` temp files | **deferred**: module F; `tinycc` is not imported | - |
 | M14 unpinned host LLVM | **deferred**: module F; `shim.mk` takes LLVM from one place (`ICUDA_LLVM_PREFIX`) and names it when missing | - |
-| M15 committed cubins without in-tree rebuild | fixed: committed in this tree beside their sources, every row `reproduced` by `toolchain/build-cubins.sh --twice`; `shim.mk` embeds them only after `toolchain/verify-cubins.sh` checks their hashes | `make test-toolchain` |
+| M15 cubins without an in-tree rebuild | fixed: build locally with `toolchain/build-cubins.sh --install`; `shim.mk` embeds the outputs after `toolchain/verify-cubins.sh` checks their hashes | `make test-toolchain` |
 | M16 not relocatable, home path in the release | **deferred**: module F; the shim objects are built with `-ffile-prefix-map` | - |
 | M17 `setup.sh cuda` false success | **deferred**: module F; `setup.sh` is not part of the shim | - |
 | M18 `install.sh` unverified unzip | **deferred**: module F | - |
