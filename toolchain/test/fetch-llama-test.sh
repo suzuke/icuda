@@ -21,5 +21,12 @@ for suffix in .. x/.. sub .; do
     check '[ "$rc" != 0 ] && grep -q "inside .*third_party" "$T/path.log"' "reject third_party/$suffix"
   fi
 done
+ln -s "$T/absent" "$T/repo/third_party/dangling"
+bash "$T/repo/toolchain/fetch-llama.sh" --from "$R" --dest "$T/repo/third_party/dangling" >"$T/path.log" 2>&1; rc=$?
+check '[ "$rc" != 0 ] && [ -L "$T/repo/third_party/dangling" ] && [ ! -e "$T/absent" ] && grep -q "inside .*third_party" "$T/path.log"' "refuse a dangling destination symlink"
+mv "$T/repo/third_party" "$T/saved-third-party"
+ln -s "$T/outside" "$T/repo/third_party"
+bash "$T/repo/toolchain/fetch-llama.sh" --from "$R" --dest "$T/repo/third_party" >"$T/path.log" 2>&1; rc=$?
+check '[ "$rc" != 0 ] && grep -q "inside .*third_party" "$T/path.log" && [ -z "$(ls -A "$T/outside")" ]' "refuse a symlinked third_party root"
 printf 'fetch-llama-test: %d checks run, %d failed\n' "$n" "$f"
 [ "$f" = 0 ]

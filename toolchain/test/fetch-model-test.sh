@@ -10,8 +10,17 @@ cp "$R/toolchain/fetch-model.sh" "$R/toolchain/lib.sh" "$R/toolchain/pins.env" "
 printf 'fixture model bytes\n' > "$T/src/model"
 sha=$(shasum -a 256 "$T/src/model" | cut -d' ' -f1); size=$(wc -c < "$T/src/model" | tr -d ' ')
 E="ICUDA_TEST_MODEL_SHA256=$sha ICUDA_TEST_MODEL_SIZE=$size"
+# A killed prior fetch leaves a partial behind. A recent partial may be active.
+stale="$T/repo/models/.qwen2.5-0.5b-instruct-q8_0.gguf.part.stale1"
+legacy="$T/repo/models/.part.stale2"
+recent="$T/repo/models/.qwen2.5-0.5b-instruct-q8_0.gguf.part.recent"
+touch -t 200001010000 "$stale" "$legacy"
+touch "$recent"
 env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" >"$T/o" 2>&1; rc=$?
 check '[ $rc = 0 ] && cmp "$T/src/model" "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"' "--from copies and verifies"
+check '[ ! -e "$stale" ] && [ ! -e "$legacy" ] && [ -f "$recent" ] && grep -Fq "$stale" "$T/o" && grep -Fq "$legacy" "$T/o"' "remove and log stale partials, keeping recent ones"
+check '[ "$(stat -f %Lp "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf")" = 644 ]' "installed model mode is 0644"
+rm "$recent"
 env $E bash "$T/repo/toolchain/fetch-model.sh" --verify >>"$T/o" 2>&1; rc=$?
 check '[ $rc = 0 ]' "--verify accepts a good file"
 printf bad > "$T/repo/models/qwen2.5-0.5b-instruct-q8_0.gguf"
@@ -53,5 +62,12 @@ for gate in url-sha url-size copy-sha; do
     bash "$T/repo/toolchain/fetch-model.sh" --dest "$dest" ${args[@]+"${args[@]}"} >"$T/gate.log" 2>&1; rc=$?
   check '[ "$rc" != 0 ] && [ -d "$dest" ] && [ -z "$(ls -A "$dest")" ]' "$gate rejects bytes and cleans staging"
 done
+ln -s "$T/absent" "$T/repo/models/dangling"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" --dest "$T/repo/models/dangling" >"$T/path.log" 2>&1; rc=$?
+check '[ "$rc" != 0 ] && [ -L "$T/repo/models/dangling" ] && [ ! -e "$T/absent" ] && grep -q "inside .*models" "$T/path.log"' "refuse a dangling destination symlink"
+mv "$T/repo/models" "$T/saved-models"
+ln -s "$T/outside" "$T/repo/models"
+env $E bash "$T/repo/toolchain/fetch-model.sh" --from "$T/src/model" >"$T/path.log" 2>&1; rc=$?
+check '[ "$rc" != 0 ] && grep -q "inside .*models" "$T/path.log" && [ -z "$(ls -A "$T/outside")" ]' "refuse a symlinked models root"
 printf 'fetch-model-test: %d checks run, %d failed\n' "$n" "$f"
 [ "$f" = 0 ]

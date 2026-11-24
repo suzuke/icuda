@@ -41,6 +41,17 @@ size_of() { wc -c < "$1" | tr -d ' '; }
 sha_of() { icb_sha256 "$1"; }
 matches() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(size_of "$1")" = "$size" ] && [ "$(sha_of "$1")" = "$sha" ]; }
 
+# Keep recent partials available to concurrent fetches. A full day gives
+# even slow or temporarily stalled transfers time to complete.
+if [ "$verify" = 0 ] && [ -d "$dest" ]; then
+  find "$dest" -maxdepth 1 -type f \
+    \( -name ".$ICUDA_MODEL_NAME.part.*" -o -name '.part.*' \) -mmin +1440 -print0 |
+    while IFS= read -r -d '' stale; do
+      rm -f -- "$stale"
+      icb_log "removed stale model partial: $stale"
+    done
+fi
+
 icb_log "model licence: apache-2.0"
 if [ -e "$out" ] || [ -L "$out" ]; then
   matches "$out" && { icb_log "already there and verified: $out"; exit 0; }
@@ -64,5 +75,6 @@ got_size=$(size_of "$part"); got_sha=$(sha_of "$part")
 if [ "$got_size" != "$size" ] || [ "$got_sha" != "$sha" ]; then
   icb_die "downloaded model mismatch: got $got_size bytes, sha256 $got_sha; expected $size bytes, $sha"
 fi
+chmod 0644 "$part"
 mv -- "$part" "$out"
 icb_log "verified and installed: $out"

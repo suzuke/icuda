@@ -99,27 +99,52 @@ launchctl bootout "gui/$(id -u)/local.icuda.icudad" && {
 # Run the documented kill-client card tests, one at a time.
 ```
 
-After the tests finish and the bus-master clear is verified, confirm that the recorded PID still belongs to the
-standalone TinyGPU server you started. Run the following in the same shell so it can wait for that child.
+After the tests finish and the bus-master clear is verified, paste this block. It shows the recorded process
+and asks you to confirm its identity before sending SIGTERM. The socket scan covers both the /var and /private/var
+spellings by matching the filename.
 
 ```sh
-test_server_pid=$(cat "${TMPDIR}tinygpu-card-test.pid")
-ps -p "$test_server_pid" -o command=
-# After confirming the command above:
-kill -TERM "$test_server_pid" && wait "$test_server_pid"
-```
+(
+  : "${TMPDIR:?TMPDIR must be set}"
+  test_server_pid=$(cat "${TMPDIR}tinygpu-card-test.pid") || exit 1
+  case "$test_server_pid" in
+    ''|*[!0-9]*) echo "not removing: invalid standalone server PID"; exit 1 ;;
+  esac
+  if ! [ "$test_server_pid" -gt 1 ] || ! ps -p "$test_server_pid" -o command=; then
+    echo "not removing: cannot identify standalone server PID $test_server_pid"
+    exit 1
+  fi
+  printf 'Type yes if this is the standalone TinyGPU server you started: ' >/dev/tty
+  read -r confirmed </dev/tty && [ "$confirmed" = yes ] || exit 1
+  kill -TERM "$test_server_pid" || exit 1
+  seconds=0
+  while kill -0 "$test_server_pid" 2>/dev/null; do
+    if [ "$seconds" -ge 15 ]; then
+      echo "not removing: timed out waiting for standalone server PID $test_server_pid"
+      exit 1
+    fi
+    sleep 1
+    seconds=$((seconds + 1))
+  done
 
-TinyGPU can leave the socket pathname behind. The check below searches all UNIX sockets by filename, covering
-both the /var and /private/var spellings. If removal or restart is skipped, investigate before proceeding.
-
-```sh
-if pgrep -fl 'TinyGPU server'; then
-  echo "A TinyGPU server is still running."
-elif [ "$?" -eq 1 ] && unix_sockets=$(lsof -U) &&
-     [ -z "$(printf '%s\n' "$unix_sockets" | grep -F tinygpu.sock)" ]; then
+  if servers=$(pgrep -fl 'TinyGPU server'); then
+    printf 'not removing: TinyGPU server still running\n%s\n' "$servers"
+    exit 1
+  elif [ "$?" -ne 1 ]; then
+    echo "not removing: pgrep could not check for TinyGPU servers"
+    exit 1
+  fi
+  unix_sockets=$(lsof -U) || { echo "not removing: lsof could not list UNIX sockets"; exit 1; }
+  if holders=$(printf '%s\n' "$unix_sockets" | grep -F tinygpu.sock); then
+    printf 'not removing: socket is held\n%s\n' "$holders"
+    exit 1
+  elif [ "$?" -ne 1 ]; then
+    echo "not removing: could not check lsof output"
+    exit 1
+  fi
   rm -f "${TMPDIR}tinygpu.sock" &&
     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
-fi
+)
 ```
 
 The supervisor refuses startup (exit 3) when that stale pathname remains; the reason is written to

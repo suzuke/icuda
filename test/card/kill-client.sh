@@ -101,7 +101,7 @@
 # KC_TOKENS (8000; stage 1 128; --run-model 32), KC_BENCH_P / KC_BENCH_N / KC_BENCH_R (--run-bench: 256 / 128 / 3),
 # KC_LOGROOT (default $ICUDA_CARD_LOGS or ~/icuda-card-logs, then this worktree's name), ICUDAD_*_MS (icudad's).
 # TEST-ONLY, refused when the server socket is the real one: KC_PREFLIGHT, KC_SERVER_PGREP, KC_GPU_PGREP,
-# KC_FAKE_CLIENT (run in place of llama-simple, KC_FAKE_MODE its argument), KC_TEST_CLIENT (own-client path fixture), KC_FAKE_REPLAY (--record-boot: run in
+# KC_FAKE_CLIENT (run in place of llama-simple, KC_FAKE_MODE its argument), KC_FAKE_REPLAY (--record-boot: run in
 # place of test_dev, given the trace's prefix), KC_KERNLOG, KC_KERNLOG_CMD; and MACUDA or ICUDA_BUILD
 # naming anything but the default (../macuda, build/). KC_TEST_FW_DIR and KC_TEST_MODEL are mock fixtures, refused on the real socket. Internal: KC_DETACHED, KC_RUN_DIR (the detached run's).
 set -u
@@ -170,7 +170,7 @@ REAL_TMP=$(env -u TMPDIR getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 IS_REAL=0
 if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
 TEST_KNOBS=
-for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_TEST_CLIENT KC_FAKE_REPLAY KC_TEST_FW_DIR KC_TEST_MODEL KC_TEST_MODEL_DEST ICUDA_TEST_MODEL_URL ICUDA_TEST_MODEL_SHA256 ICUDA_TEST_MODEL_SIZE KC_KERNLOG KC_KERNLOG_CMD; do
+for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_TEST_FW_DIR KC_TEST_MODEL KC_TEST_MODEL_DEST ICUDA_TEST_MODEL_URL ICUDA_TEST_MODEL_SHA256 ICUDA_TEST_MODEL_SIZE KC_KERNLOG KC_KERNLOG_CMD; do
   eval "v=\${$k-}"
   [ -n "$v" ] && TEST_KNOBS="$TEST_KNOBS $k=$v"
 done
@@ -281,7 +281,6 @@ else
     [ "$MCCLIENT" = 1 ] && CLIENT_BIN=$BIN/llama-bench-null
     ARGS_NOKILL=(-m "$MODEL" -ngl 99 -p "$BENCH_P" -n "$BENCH_N" -r "$BENCH_R")
   fi
-  if [ -n "${KC_TEST_CLIENT:-}" ]; then CLIENT_BIN=$KC_TEST_CLIENT; fi
   if [ "$MCCLIENT" != 1 ] && [ ! -x "$CLIENT_BIN" ]; then
     CLIENT_MISSING=1
     if [ "$RECBOOT" = 1 ]; then MISSING_HINT=$BOOTREC_BUILD_HINT; else MISSING_HINT=$CLIENT_BUILD_HINT; fi
@@ -381,6 +380,19 @@ watch_cmd() { printf 'D=%s; i=0; while [ ! -s "$D/run.pid" ] && [ ! -f "$D/DONE"
 
 # ---------------------------------------------------------------- --dry-run: the plan, nothing run
 if [ "$DRY" = 1 ]; then
+  MODEL_NOTE=
+  DRY_STATUS=0
+  if [ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ]; then
+    if [ "$MODEL_EXPLICIT" = 1 ]; then
+      MODEL_NOTE="  REFUSED: explicit KC_MODEL is missing: $MODEL (omit it to use the pinned default)"
+      DRY_STATUS=1
+    elif [ -n "${KC_TEST_MODEL:-}" ]; then
+      MODEL_NOTE="  REFUSED: explicit KC_TEST_MODEL is missing: $MODEL"
+      DRY_STATUS=1
+    else
+      MODEL_NOTE="  missing: the real run downloads it with: bash $HERE/toolchain/fetch-model.sh"
+    fi
+  fi
   cat <<EOF
 kill-client --dry-run: the real run's plan; nothing below is run now.
   server socket   $SOCK$([ "$IS_REAL" = 1 ] && echo '   (the real one)')
@@ -391,7 +403,7 @@ kill-client --dry-run: the real run's plan; nothing below is run now.
 $([ "$CLIENT_MISSING" = 1 ] && { echo "  build command:    cd $(printf '%q' "$HERE") && $MISSING_HINT"; [ "$RECBOOT" = 1 ] || echo "  pipeline command: $PIPELINE_CMD"; })
   bmclear helper  $HELPER   (for the operator steps only; the run never starts it)
   firmware        $FWDIR (verify: bash $HERE/toolchain/fetch-firmware.sh --dest $(printf '%q' "$FWDIR") --verify)
-$([ "$RECBOOT" = 0 ] && [ ! -f "$MODEL" ] && { if [ "$MODEL_EXPLICIT" = 1 ]; then echo "  REFUSED: explicit KC_MODEL is missing: $MODEL (omit it to use the pinned default)"; elif [ -z "${KC_TEST_MODEL:-}" ]; then echo "  missing: the real run downloads it with: bash $HERE/toolchain/fetch-model.sh"; fi; })
+$MODEL_NOTE
   binaries built  $(ls -d "$MACUDA"/cuda-shim/build/bin* 2>/dev/null | tr '\n' ' ')
 $([ -n "$TEST_KNOBS" ] && echo "  TEST OVERRIDES:$TEST_KNOBS")
 
@@ -492,8 +504,7 @@ $([ "$KERNLOG" = 1 ] && echo "    kernel stream faults are split by their timest
   7 PASS: verified clear within a 5000 ms kill-to-supervisor-exit upper bound, no DART fault lines before or after the mark,
     read, preflight, server pid; INCONCLUSIVE: the kill did not reach icudad, or bus master was off at the clear
 EOF
-  [ "$RECBOOT" = 1 ] || [ "$MODEL_EXPLICIT" = 0 ] || [ -f "$MODEL" ] || exit 1
-  exit 0
+  exit "$DRY_STATUS"
 fi
 
 # ---------------------------------------------------------------- checks before anything starts
@@ -552,7 +563,7 @@ if [ "$FG" = 0 ]; then
     die0 "the detached start failed (see $D/run.log)"
   i=0; while [ ! -s "$D/run.pid" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
   if [ ! -s "$D/run.pid" ]; then
-    # not a refusal: the detached run may be alive and still starting (pick-bin.sh, a slow disk); nothing to run.log
+    # The detached child may still be starting on a slow disk. Leave its log alone.
     cat >&2 <<EOF
 kill-client: the detached run has not written $D/run.pid in 30 s. It MAY STILL BE STARTING: do not launch again.
   check:  tail -n 20 $D/run.log; pgrep -fl 'kill-client.sh .*--foreground'

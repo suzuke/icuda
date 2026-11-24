@@ -14,7 +14,7 @@ memory and macOS panics in `AppleT8110DART`.
 Status: pre-alpha, but card-validated with iCuda's own client on 2026-11-24. `llama-simple` produced the same bytes as
 the CPU reference, and the `icudad` instance started by `kill-client.sh` against a standalone TinyGPU server
 cleared bus mastering after a SIGKILL during decode. `llama-bench` was within
-measurement noise of the development baseline: tg128 298.4±6.4 versus 297.0±6.9 t/s, pp256 16172±458 versus
+measurement noise of the optional macuda comparison: tg128 298.4±6.4 versus 297.0±6.9 t/s, pp256 16172±458 versus
 15859±602 t/s. The recommended everyday mode is the resident LaunchAgent described in
 [launchd/README.md](launchd/README.md); card fault tests temporarily use a standalone server instead.
 

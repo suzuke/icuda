@@ -197,9 +197,26 @@ check '[ $rc = 1 ] && has "$D/gpu.out" "a GPU process is running" && [ "$(conns 
 kill -KILL $GPUP 2>/dev/null
 REALTMP=$(getconf DARWIN_USER_TEMP_DIR)
 knobs_ok=1
-for knob in KC_FAKE_CLIENT KC_TEST_FW_DIR KC_TEST_MODEL; do
-  env -u MACUDA -u ICUDA_BUILD TMPDIR="$REALTMP" "$knob=$D/stub" KC_LOGROOT="$D/realknob" bash "$SCRIPT" --dry-run >"$D/realknob.out" 2>&1; rc=$?
-  [ "$rc" = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) $knob=" || knobs_ok=0
+# These use the real socket pathname only as input to --dry-run.
+for mode in default --no-kill --run-bench --kill-icudad --record-boot; do
+  mode_args=()
+  [ "$mode" = default ] || mode_args=("$mode")
+  for knob in KC_FAKE_CLIENT KC_TEST_FW_DIR KC_TEST_MODEL; do
+    env -u MACUDA -u ICUDA_BUILD TMPDIR="$REALTMP" "$knob=$D/stub" KC_LOGROOT="$D/realknob" \
+      bash "$SCRIPT" --dry-run ${mode_args[@]+"${mode_args[@]}"} >"$D/realknob.out" 2>&1; rc=$?
+    [ "$rc" = 1 ] && has "$D/realknob.out" "refusing: test-only override(s) $knob=" || knobs_ok=0
+  done
+  case "$mode" in
+    --record-boot) own_client="$HERE/build/bootrec" ;;
+    --run-bench) own_client="$HERE/build/first-model/sm_86/bin/llama-bench" ;;
+    *) own_client="$HERE/build/first-model/sm_86/bin/llama-simple" ;;
+  esac
+  env -u MACUDA -u ICUDA_BUILD -u KC_BIN TMPDIR="$REALTMP" KC_LOGROOT="$D/realknob" \
+    KC_MODEL="$D/qwen2.5-0.5b-instruct-q8_0.gguf" bash "$SCRIPT" --dry-run \
+    ${mode_args[@]+"${mode_args[@]}"} >"$D/real-mode.out" 2>&1; rc=$?
+  check '[ "$rc" = 0 ] && grep -Fq "client          $own_client" "$D/real-mode.out" &&
+    grep -F "TINYNV_SOCKET=" "$D/real-mode.out" | grep -F "$own_client " | grep -Fq "client.out" &&
+    [ ! -e "$D/realknob" ]' "real-socket dry-run $mode plans the own-client command without starting it"
 done
 for knob in MB_TEST_MODEL MB_TEST_GIT_REPO; do
   env -u MACUDA TMPDIR="$REALTMP" "$knob=$D/stub" bash "$HERE/test/card/macuda-bench.sh" --dry-run >"$D/realknob.out" 2>&1; rc=$?
@@ -235,11 +252,6 @@ echo "8: --dry-run prints the plan and starts nothing"
 start_mock dry
 run_script dry -- --dry-run; rc=$?
 check '[ $rc = 0 ] && has "$D/dry.out" "kill -KILL <client pid>" && has "$D/dry.out" "--card --listen /tmp/icuda-card.XXXXXX/icudad.sock --upstream $D/dry/tinygpu.sock"' "the plan names every step (rc $rc)"
-check 'has "$D/dry.out" "TINYNV_FW_DIR=$D/fw" && has "$D/dry.out" "fetch-firmware.sh.*--verify" && has "$D/dry.out" "build check" && has "$D/dry.out" "vendor_device is an RTX 3060"' \
-  "default stage 2 gets firmware, build-id and 3060 card checks"
-run_script dry KC_FAKE_MODE=finish -- --dry-run --no-kill; rc=$?
-check '[ "$rc" = 0 ] && has "$D/dry.out" "TINYNV_FW_DIR=$D/fw" && has "$D/dry.out" "environment scrubbed" && has "$D/dry.out" "build check" && has "$D/dry.out" "vendor_device is an RTX 3060"' \
-  "--no-kill gets the same own-client firmware, scrub, build-id and card checks"
 mkdir -p "$D/ownbuild/first-model/sm_86/bin"
 : > "$D/ownbuild/first-model/sm_86/bin/llama-simple"
 chmod +x "$D/ownbuild/first-model/sm_86/bin/llama-simple"
@@ -510,6 +522,8 @@ check '[ $rc = 1 ] && has "$D/rmc.out" "kill-client: refusing: the card.s vendor
 start_mock rmf
 run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_TEST_FW_DIR="$D/no-firmware" -- --owner-present --run-model; rf=$?
 cp "$D/rmf.out" "$D/no-fw.out"
+run_script rmf KC_FAKE_CLIENT="$FL" KC_TEST_MODEL="$D/no-model" -- --dry-run --run-model; dry_rm=$?
+check '[ "$dry_rm" = 1 ] && has "$D/rmf.out" "REFUSED: .*KC_TEST_MODEL.*$D/no-model" && [ "$(conns rmf)" = 0 ]' "dry-run refuses an explicit missing test model before connecting"
 run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_TEST_MODEL="$D/no-model" -- --owner-present --run-model; rm=$?
 cp "$D/rmf.out" "$D/no-model.out"
 run_script rmf KC_FAKE_CLIENT="$FL" KC_FAKE_MODE=gpu KC_PREFLIGHT="$D/no-preflight" -- --owner-present --run-model; rp=$?

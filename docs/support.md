@@ -20,7 +20,7 @@ Last updated 2026-11-24.
 | Models | Qwen2.5-0.5B-Instruct q8_0; Qwen2.5-7B-Instruct Q4_K_M | output matched the CPU reference with iCuda's own build (0.5B 2026-11-20, 7B 2026-11-21); in the 90-minute soak (846 runs, macuda's builds) the output was identical run to run |
 | Service | LaunchAgent with an owned TinyGPU server and the cold helper ([launchd/README.md](../launchd/README.md)) | roadmap.md, 2026-11-23 notes |
 
-Measured on that setup: in the 2026-11-23 soak (the development comparison client's `llama-simple` through icudad; machine load not recorded),
+Measured on that setup: in the 2026-11-23 soak (the optional macuda comparison using `llama-simple` through icudad; machine load not recorded),
 0.5B q8 decoded at a median 254.8 t/s and 7B Q4_K_M at 61.9 t/s. With iCuda's own `llama-bench` on a quiet machine
 (load under 2), 0.5B q8 was within about 1% of macuda talking to the TinyGPU socket directly (tg128 -0.6%, pp256 -1.0%;
 [bench-results.md](bench-results.md)).
