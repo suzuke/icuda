@@ -9,9 +9,7 @@ M17, and so on.
 Run these commands from the repository root using the local digest-pinned CUDA image:
 
 ```sh
-bash toolchain/fetch-cuda-headers.sh
-bash toolchain/build-cubins.sh --install
-bash toolchain/build-driver-fixtures.sh  # needed for the driver tests
+bash toolchain/setup.sh --with-tests  # includes driver test fixtures
 ```
 
 The scripts write under `build/cuda` by default. Make uses the outputs without invoking Docker. To reuse
@@ -52,7 +50,7 @@ pins.env ──► lib.sh (pins, digest check, container wrapper, ARCH list, LLV
 
 `toolchain/pipeline.sh --arch sm_86 --llama <llama.cpp> [step ...]` runs the steps in that order. Every step's exit
 status is fatal, which fixes M17: macuda's `setup.sh cuda` returned 0 after a failed TU. All outputs go to
-`build/cuda` by default (override the pipeline tree with `ICUDA_OUT`), which git ignores. The installed shim cubins and driver fixtures default to `build/cuda/shim-cubins` and `build/cuda/driver-fixtures`, independently of `ICUDA_OUT`. With the default `B=build`, `make clean` removes `build/cuda`, including CUDA headers, cubins and fixtures; rerun `bash toolchain/fetch-cuda-headers.sh`, `bash toolchain/build-cubins.sh --install` and `bash toolchain/build-driver-fixtures.sh` in Docker afterward, or use the reuse overrides below.
+`build/cuda` by default (override the pipeline tree with `ICUDA_OUT`), which git ignores. The installed shim cubins and driver fixtures default to `build/cuda/shim-cubins` and `build/cuda/driver-fixtures`, independently of `ICUDA_OUT`. With the default `B=build`, `make clean` removes `build/cuda`, including CUDA headers, cubins and fixtures; rerun `bash toolchain/setup.sh --with-tests` afterward, or use the reuse overrides below.
 
 **Layout.** The sources (scripts, `pins.env`, the manifests, `toolchain/test/`) live in `toolchain/`, which git
 tracks. `build/` stays pure output, as it is for the rest of the Makefile.
@@ -309,3 +307,5 @@ The output is linked to a temporary name and renamed on success.
 - **Clang told CUDA 13.0.3.** macuda wrote 12.8. One TU compiled with it; the other 207 were not tried.
   `ICUDA_CLANG_CUDA_VERSION=12.8.0` restores macuda's value if a TU fails on it.
 - **`multi`, `sm_89` and `sm_120a`** ggml builds.
+
+Advanced setup: run `bash toolchain/fetch-cuda-headers.sh`, `bash toolchain/build-cubins.sh --install`, and `bash toolchain/build-driver-fixtures.sh` individually when needed. `bash toolchain/setup.sh --force` rebuilds, and `--dry-run` shows the steps.

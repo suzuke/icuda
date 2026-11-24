@@ -34,9 +34,7 @@ iCuda 的 libicuda 刻意沒有這些（design.zh-TW.md 已定案的決定 1）�
 bash toolchain/fetch-model.sh --verify || bash toolchain/fetch-model.sh
 bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
 git log -1 --format=%h                         # 記下 commit
-bash toolchain/fetch-cuda-headers.sh
-bash toolchain/build-cubins.sh --install
-bash toolchain/build-driver-fixtures.sh
+bash toolchain/setup.sh --with-tests
 bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
 make -j2 && make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
 ICUDA_OUT="$PWD/build/first-model" ICUDA_LIB_DIR="$PWD/build/sm86" \

@@ -54,9 +54,7 @@ binary 要對應這個 worktree 的 HEAD，所以先 commit，再建、再連結
 bash toolchain/fetch-model.sh       # 釘住的 Qwen2.5-0.5B-Instruct q8_0，apache-2.0
 bash toolchain/fetch-model.sh --verify
 bash toolchain/fetch-firmware.sh --dest "${ICUDA_FW_DIR:-$PWD/build/firmware}" --verify
-bash toolchain/fetch-cuda-headers.sh
-bash toolchain/build-cubins.sh --install
-bash toolchain/build-driver-fixtures.sh
+bash toolchain/setup.sh --with-tests
 bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
 git log -1 --format=%h                                    # 記下 commit
 make -B -j2 && make -B -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
