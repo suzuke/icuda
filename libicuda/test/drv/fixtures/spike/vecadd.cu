@@ -1,4 +1,5 @@
 // Origin: macuda cuda-shim/spike/vecadd.cu @ 4dfe821
+// Removed the unavailable tinycudart_compat.h include; rebuilt cubin hashes match the originals.
 #include <cuda_runtime.h>
 // Minimal CUDA TU to prove the clang host/device split (device compiled on Linux, host compiled on Mac).
 extern "C" __global__ void vecadd(const float* a, const float* b, float* c, int n) {

@@ -32,7 +32,7 @@ if [ "$ICB_DRY" = 1 ]; then stage='<mktemp -d>'; else
   stage=$(mktemp -d "$odir/.spike-cubin.XXXXXX"); trap 'rm -rf -- "$stage"' EXIT
 fi
 icb_mountable "$stage"
-# the kernel's directory travels with it: vecadd.cu includes tinycudart_compat.h from beside itself
+# Mount the source directory read-only for the kernel and any local includes.
 icb_container -v "$dir:/s:ro" -v "$stage:/o" -- /usr/local/cuda/bin/nvcc -cubin "-arch=$arch" -I/s -o /o/out.cubin "/s/$base"
 [ "$ICB_DRY" = 1 ] && exit 0
 [ "$(od -An -tx1 -N4 "$stage/out.cubin" 2>/dev/null | tr -d ' \n')" = 7f454c46 ] || icb_die "$arch compile of $src produced no ELF"

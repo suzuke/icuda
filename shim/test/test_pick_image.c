@@ -1,5 +1,5 @@
 // Origin: macuda cuda-shim/test/test_pick_image.c @ 4dfe821. Audit E/F: ported test (icudart_ names; linked against libicudart.a instead of including fatbin.c).
-// Which device image a multi-architecture binary hands the driver (libtinycudart/fatbin.c), against the committed
+// Which device image a multi-architecture binary hands the driver (libtinycudart/fatbin.c), against the locally built
 // cubins: laid end to end as an ARCH=multi build embeds them, and wrapped in a fatbin as nvcc -gencode x2 emits one.
 // No GPU, no driver. Usage: test_pick_image <dir with copy1d.sm_86.cubin and copy1d.sm_120.cubin>
 #include <stdint.h>

@@ -52,7 +52,7 @@ pins.env ──► lib.sh (pins, digest check, container wrapper, ARCH list, LLV
 
 `toolchain/pipeline.sh --arch sm_86 --llama <llama.cpp> [step ...]` runs the steps in that order. Every step's exit
 status is fatal, which fixes M17: macuda's `setup.sh cuda` returned 0 after a failed TU. All outputs go to
-`build/cuda` (`ICUDA_OUT`), which git ignores and `make clean` removes.
+`build/cuda` by default (override the pipeline tree with `ICUDA_OUT`), which git ignores. The installed shim cubins and driver fixtures default to `build/cuda/shim-cubins` and `build/cuda/driver-fixtures`, independently of `ICUDA_OUT`. With the default `B=build`, `make clean` removes `build/cuda`, including CUDA headers, cubins and fixtures; rerun `bash toolchain/fetch-cuda-headers.sh`, `bash toolchain/build-cubins.sh --install` and `bash toolchain/build-driver-fixtures.sh` in Docker afterward, or use the reuse overrides below.
 
 **Layout.** The sources (scripts, `pins.env`, the manifests, `toolchain/test/`) live in `toolchain/`, which git
 tracks. `build/` stays pure output, as it is for the rest of the Makefile.
