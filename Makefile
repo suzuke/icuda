@@ -254,20 +254,21 @@ MACUDA_PIN := $(shell sed -n 's/^ICUDA_MACUDA_COMMIT=//p' toolchain/pins.env)
 MACUDA_SHORT := $(shell printf '%.12s' '$(MACUDA_PIN)')
 MACUDA_BASELINE := $(B)/macuda-$(MACUDA_SHORT)
 MACUDA_STAMP := $(MACUDA_BASELINE)/.archived
-# Check the source even when the archived files and binaries are cached.
+# Check the source even when the archived files and binaries are cached. GIT_NO_REPLACE_OBJECTS: a `git replace` ref in
+# MACUDA must not substitute other bytes under the pinned name. A baseline dir without its stamp is incomplete: replaced.
 check-macuda:
 	@[ -n "$(MACUDA)" ] && [ -e "$(MACUDA)/.git" ] && \
-	  GIT_NO_LAZY_FETCH=1 git -C "$(MACUDA)" cat-file -e "$(MACUDA_PIN)^{commit}" 2>/dev/null || { \
+	  GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 git -C "$(MACUDA)" cat-file -e "$(MACUDA_PIN)^{commit}" 2>/dev/null || { \
 	  echo "$@: set MACUDA=/path/to/macuda to a local checkout containing pinned commit $(MACUDA_PIN) (toolchain/pins.env ICUDA_MACUDA_COMMIT)" >&2; exit 1; }
 .PHONY: check-macuda
 $(MACUDA_STAMP): | $(B) check-macuda
 	@set -eu; stage=$$(mktemp -d "$(B)/.macuda-$(MACUDA_SHORT).XXXXXX"); \
 	  trap 'rm -rf -- "$$stage"' EXIT; \
-	  GIT_NO_LAZY_FETCH=1 git -C "$(MACUDA)" archive --format=tar "$(MACUDA_PIN)" \
+	  GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 git -C "$(MACUDA)" archive --format=tar "$(MACUDA_PIN)" \
 	    cuda-shim/include cuda-shim/libtinycudart cuda-shim/libtinycublas cuda-shim/libtinynv > "$$stage/source.tar"; \
 	  tar -xf "$$stage/source.tar" -C "$$stage"; rm "$$stage/source.tar"; \
-	  GIT_NO_LAZY_FETCH=1 git -C "$(MACUDA)" log -1 --format='macuda %H %s' "$(MACUDA_PIN)" > "$$stage/.archived"; \
-	  mv "$$stage" "$(MACUDA_BASELINE)"
+	  GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 git -C "$(MACUDA)" log -1 --format='macuda %H %s' "$(MACUDA_PIN)" > "$$stage/.archived"; \
+	  rm -rf -- "$(MACUDA_BASELINE)"; mv "$$stage" "$(MACUDA_BASELINE)"
 MOLD := $(MACUDA_BASELINE)/cuda-shim/libtinynv
 MFLAGS := -std=c11 -g -O1 -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter \
           -I$(MOLD)/include -I$(MACUDA_BASELINE)/cuda-shim/include -I$(MOLD)/src -DTINYNV_BMCLEAR_DEFAULT=\"/nonexistent/tinynv-bmclear\"
