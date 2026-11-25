@@ -2,7 +2,7 @@
 
 Two card runs cited in [roadmap.md](roadmap.md) were judged by rules written down before the run started. The scripts
 that held them are not in this repository: they name this machine's paths and macuda's client binaries
-(`~/icuda-card-logs/scripts/stage3b.sh` and `soak.sh`). The rules are copied here word for word, so that the results
+(`~/icuda-card-logs/scripts/stage3b.sh` and `soak.sh`). Every rule is carried over with nothing added or dropped; only layout and tense changed, so that the results
 can be read against them.
 
 ## Stage 3, second run
