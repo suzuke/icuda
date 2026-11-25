@@ -101,7 +101,8 @@ macuda checkout runs a model.
   unchanged after the D fixes (plain, `TINYNV_SYNC=1`, `TINYNV_DOWNLOAD_VIA_COMPUTE=1`: identical text, 0 kernel
   fault lines; the D failure paths stay verified on the fake exec only); test-backend-ops 20588/20588 on CUDA0, 7072
   cases skipped as not supported by ggml-cuda and not compared with native CUDA; llama-server `-np 4` 12/12
-  requests, though not a full pass by its rule: its log shows neither the device nor the offload line. The `icuda` CLI (row 3 of the table below) is not written; `tools/preflight.sh` already detects a
+  requests; its default log shows neither the device nor the offload line, and a rerun with `-v` shows both
+  (`using device CUDA0 (GA106 (sm_86))`, `offloaded 25/25 layers to GPU`). The `icuda` CLI (row 3 of the table below) is not written; `tools/preflight.sh` already detects a
   re-enumerated card, and the count guard and the persisted state machine of design.zh-TW.md are not there.
   stable-diffusion.cpp is not ported (`sd` in build.md). Tensor unlock was measured on this card with macuda on
   2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) has no
