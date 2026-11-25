@@ -85,14 +85,16 @@ void tinynv_qmd_program(void) { unreachable("tinynv_qmd_program"); }
 void tinynv_qmd_release(void);
 void tinynv_qmd_release(void) { unreachable("tinynv_qmd_release"); }
 #endif
-#ifndef FAKE_EXEC_CE_ROUTE
+#if !defined(FAKE_EXEC_CE_ROUTE) && !defined(FAKE_EXEC_LIFE)
 void tinynv_queue_state(void);
 void tinynv_queue_state(void) { unreachable("tinynv_queue_state"); }
 #endif
+#ifndef FAKE_EXEC_LIFE
 void tinynv_ring_entry(void);
 void tinynv_ring_entry(void) { unreachable("tinynv_ring_entry"); }
 void tinynv_ring_entry_read(void);
 void tinynv_ring_entry_read(void) { unreachable("tinynv_ring_entry_read"); }
+#endif
 #ifndef FAKE_EXEC_LIFE
 void tinynv_sass_version(void);
 void tinynv_sass_version(void) { unreachable("tinynv_sass_version"); }

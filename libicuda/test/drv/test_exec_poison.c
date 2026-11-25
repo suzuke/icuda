@@ -28,7 +28,7 @@ static void after_poison(tinynv_exec_t *ex, const char *arm, const char *cause) 
         "%s: a later wait does not refuse at once as poisoned", arm);
 }
 
-int main(void) {
+static void arm_base(void) {
   {
     tinynv_exec_t *ex = fresh();
     launch(ex, 0xA000);
@@ -167,6 +167,44 @@ int main(void) {
     static uint32_t data[16];
     CHECK(!tinynv_exec_upload(ex, 0x5000, data, 16), "control: an upload with nothing failed is refused: %s", tinynv_last_error());
   }
+}
+
+static void arm_staged(void) {
+  tinynv_exec_t *ex = fresh();
+  static uint8_t desc_shadow[4096], desc_mirror[4096];
+  ex->arena_dma = 1;
+  ex->region[0].shadow = desc_shadow; ex->region[0].mem.va = 0x18000000ull; ex->region[0].size = sizeof desc_shadow;
+  ex->region[0].dirty_lo = 0; ex->region[0].dirty_hi = 256;
+  ex->mirror.dma.va = desc_mirror; ex->mirror.va = 0x19000000ull; ex->mirror.size = sizeof desc_mirror;
+  launch(ex, 0xA000);
+  h_fail_launch = 1;
+  CHECK(tinynv_exec_flush(ex) == -1 && ex->poisoned, "staged: the flush whose launch method was refused did not poison");
+  CHECK(gpu->nstaged == 1, "staged: %d batches left staged, not the descriptor copy alone (the arm proves nothing)", gpu->nstaged);
+  int rung = h_doorbells;
+  tinynv_fail("unrelated stale sentinel");
+  int r = tinynv_exec_reached(ex, ex->reserved);
+  CHECK(r == -1 && poisoned_says("query"), "staged: a query on the poisoned exec returned %d", r);
+  CHECK(strstr(tinynv_last_error(), "h_fail_launch") != NULL, "staged: the query's refusal does not carry the cause: %s",
+        tinynv_last_error());
+  CHECK(h_doorbells == rung, "staged: the query rang %d doorbell(s) for a batch staged before the poison", h_doorbells - rung);
+  ex->ce_route = 1;
+  ex->ce_reserved = 1;
+  r = tinynv_exec_reached_ce(ex, 1);
+  CHECK(r == -1 && poisoned_says("ce query"), "staged: a copy-channel query on the poisoned exec returned %d", r);
+  CHECK(h_doorbells == rung, "staged: the copy-channel query rang %d doorbell(s)", h_doorbells - rung);
+  CHECK(tinynv_exec_wait_ce(ex, 1, 1.0) == -1 && poisoned_says("ce wait") && h_doorbells == rung,
+        "staged: a copy-channel wait on the poisoned exec rang %d doorbell(s)", h_doorbells - rung);
+  CHECK(tinynv_exec_idle(ex) == -1 && h_doorbells == rung, "staged: idle on the poisoned exec rang %d doorbell(s)",
+        h_doorbells - rung);
+  ex->ce_route = 0;
+  ex->ce_reserved = 0;
+}
+
+int main(int argc, char **argv) {
+  const char *only = argc > 1 ? argv[1] : NULL;
+  if (!only) arm_base();
+  else if (!strcmp(only, "staged")) arm_staged();
+  else { printf("unknown arm %s\n", only); return 2; }
   printf(fails ? "%d of %d checks failed\n" : "exec poison: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }

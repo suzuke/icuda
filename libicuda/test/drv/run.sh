@@ -71,12 +71,22 @@ run test_qmd_hw pass -- $d/reference-hw-sm86.txt
 run test_upload_order pass
 run test_ce_route pass
 run test_exec_poison pass
+run test_exec_poison pass -- staged
 run test_submit_fail pass
 run test_exec_life pass
+run test_exec_life pass -- pace
+run test_exec_life pass -- dlstage
+run test_exec_life pass -- zerostage
+run test_exec_life pass -- kstage
+run test_exec_life pass -- syncdl
+run test_exec_life pass -- synczero
+run test_exec_life pass -- syncup
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass
 run test_null_threads pass -- "$s/vecadd.sm86.cubin"
+run test_null_threads pass -- "$s/vecadd.sm86.cubin" unload
+run test_null_threads pass -- "$s/vecadd.sm86.cubin" forkunload
 run test_shim_api pass -- "$s/vecadd.sm86.cubin"
 run test_crash_gate pass -- control
 run test_crash_gate pass -- refuse

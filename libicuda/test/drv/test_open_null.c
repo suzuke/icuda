@@ -102,8 +102,9 @@ static void tensor_cut(void) {
 #else
   CHECK(tinynv_tensor_unlock_cut() == 0, "unset: nothing");
   setenv("TINYNV_TENSOR_UNLOCK", "1", 1);
-  CHECK(tinynv_tensor_unlock_cut() == -1 && strstr(tinynv_last_error(), "not in libicuda"), "set: refused by name: %s",
-        tinynv_last_error());
+  CHECK(tinynv_tensor_unlock_cut() == -1 && strstr(tinynv_last_error(), "does not include the optional tensor unlock module") &&
+        strstr(tinynv_last_error(), "make TENSOR_UNLOCK=1") && strstr(tinynv_last_error(), "Unset it to boot without it"),
+        "set: refused by name: %s", tinynv_last_error());
 #endif
   unsetenv("TINYNV_TENSOR_UNLOCK");
 }

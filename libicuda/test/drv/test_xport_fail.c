@@ -46,7 +46,9 @@ static void fp8_cut(void) {
     CHECK(strstr(tinynv_last_error(), "TINYNV_TENSOR_UNLOCK") && strstr(tinynv_last_error(), "must be 0 or 1"),
           "TINYNV_TENSOR_UNLOCK=%s: invalid value refused: %s", on[i], tinynv_last_error());
 #else
-    CHECK(strstr(tinynv_last_error(), "TINYNV_TENSOR_UNLOCK") && strstr(tinynv_last_error(), "not in libicuda"),
+    CHECK(strstr(tinynv_last_error(), "TINYNV_TENSOR_UNLOCK") &&
+          strstr(tinynv_last_error(), "does not include the optional tensor unlock module") &&
+          strstr(tinynv_last_error(), "make TENSOR_UNLOCK=1"),
           "TINYNV_TENSOR_UNLOCK=%s: refused by name: %s", on[i], tinynv_last_error());
 #endif
   }

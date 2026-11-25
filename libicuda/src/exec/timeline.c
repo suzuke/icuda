@@ -25,12 +25,14 @@ int exi_submit(tinynv_exec_t *ex, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_
   return exi_poison(ex, "a batch could not be submitted (%s)", why);
 }
 int exi_ring(tinynv_exec_t *ex) {
+  if (ex->poisoned) return exi_poison(ex, "%s", ex->poison_why);
   if (!tinynv_submit_ring(ex->g)) return 0;
   char why[200];
   snprintf(why, sizeof why, "%s", tinynv_last_error());
   return exi_poison(ex, "staged work could not be announced (%s)", why);
 }
 int exi_ring_complete(tinynv_exec_t *ex) {
+  if (ex->poisoned) return exi_poison(ex, "%s", ex->poison_why);
   if (!tinynv_submit_ring_complete(ex->g)) return 0;
   char why[200];
   snprintf(why, sizeof why, "%s", tinynv_last_error());
@@ -172,6 +174,7 @@ void tinynv_exec_order_wait(tinynv_exec_t *ex, const uint64_t q[2], uint64_t ce,
 }
 
 int tinynv_exec_reached_ce(tinynv_exec_t *ex, uint64_t value) {
+  if (exi_refuse(ex)) return -1;
   if (!ex->ce_route || !value) return 1;
   if (value > ex->ce_reserved) value = ex->ce_reserved;
   if (exi_ring(ex)) return -1;
@@ -179,8 +182,7 @@ int tinynv_exec_reached_ce(tinynv_exec_t *ex, uint64_t value) {
 }
 
 int tinynv_exec_reached(tinynv_exec_t *ex, uint64_t value) {
-
-
+  if (exi_refuse(ex)) return -1;
   if (exi_ring(ex)) return -1;
   return exi_sem_reached(ex, value);
 }

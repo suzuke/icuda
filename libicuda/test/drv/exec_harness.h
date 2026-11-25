@@ -92,12 +92,19 @@ int tinynv_submit(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32
   pthread_mutex_lock(&h_mu); batch++; pthread_mutex_unlock(&h_mu);
   return 0;
 }
+static int h_doorbells;
 int tinynv_submit_ring(tinynv_gpu_t *g) {
   if (h_fail_ring) { h_fail_ring = 0; g->submit_broken = 1; snprintf(g->submit_why, sizeof g->submit_why, "h_fail_ring");
+                     g->nstaged = 0;
                      return tinynv_fail("test: the ring announcement did not land (h_fail_ring)"); }
+  if (g->nstaged) { h_doorbells++; g->nstaged = 0; }
   return 0;
 }
-int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) { return tinynv_submit(g, q, cmdbuf_va, dwords); }
+int tinynv_submit_stage(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t cmdbuf_va, uint32_t dwords) {
+  int rc = tinynv_submit(g, q, cmdbuf_va, dwords);
+  if (!rc) g->nstaged++;
+  return rc;
+}
 uint64_t tinynv_arena_place(const tinynv_exec_region_t *rg, uint64_t bytes, uint64_t align, int *wrap) {
   (void)align; *wrap = 0;
   tinynv_exec_region_t *w = (tinynv_exec_region_t *)rg;
@@ -140,6 +147,8 @@ static tinynv_exec_t *fresh(void) {
   memset(&ex, 0, sizeof ex);
   if (!gpu) gpu = calloc(1, sizeof *gpu);
   gpu->submit_broken = 0;
+  gpu->nstaged = 0;
+  h_doorbells = 0;
   ex.g = gpu;
   ex.sem.va = sem_base = 0x30000000ull;
   memset(sem_host, 0, sizeof sem_host); host_view(&ex.sem.dma.view, sem_host, sizeof sem_host);

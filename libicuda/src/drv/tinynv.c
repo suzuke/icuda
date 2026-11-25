@@ -33,6 +33,7 @@ typedef struct { uint64_t va, size; tinynv_vmap_t map; } tinynv_alloc_t;
 struct tinynv_device {
   icd_dev_t *pci;
   int has_pci;
+  pid_t owner;
   atomic_int announced;
 
 
@@ -364,6 +365,7 @@ tinynv_status_t tinynv_init(void) {
   pthread_mutex_lock(&g_lock);
   if (g_inited) { pthread_mutex_unlock(&g_lock); return TINYNV_OK; }
   memset(&g_dev, 0, sizeof(g_dev));
+  g_dev.owner = getpid();
 
 
   const char *pv = getenv("TINYNV_PATHS");
@@ -403,6 +405,7 @@ void tinynv_test_attach(icd_dev_t *pci) {
   pthread_mutex_lock(&g_lock);
   g_dev.pci = pci;
   g_dev.has_pci = pci != NULL;
+  g_dev.owner = getpid();
   g_inited = 1;
   pthread_mutex_unlock(&g_lock);
 }
@@ -506,22 +509,29 @@ tinynv_status_t tinynv_module_load(tinynv_device_t d, const void *cubin, size_t 
 
 static int module_drained(tinynv_module_t m) {
   if (!m->is_loaded || m->dev->torn_down || !m->dev->booted) return 0;
-  return tinynv_exec_idle(&m->dev->exec);
+  return tinynv_exec_idle_yield(&m->dev->exec);
 }
 int (*tinynv_module_unload_drain)(tinynv_module_t) = module_drained;
 
 
+static int foreign(tinynv_device_t d) { return d->pci ? icd_foreign(d->pci) : getpid() != d->owner; }
+
 tinynv_status_t tinynv_module_unload(tinynv_module_t m) {
   if (!m) return TINYNV_ERR_INVALID;
-  if (tinynv_module_unload_drain(m)) {
-    char why[256];
-    const char *said = tinynv_last_error();
-    snprintf(why, sizeof why, "%s", strcmp(said, "no error") ? said : "the drain recorded no reason");
-    tinynv_fail("module unload REFUSED: the device did not drain (%s), so a kernel from this module may still be "
-                "running; the module, its code and its kernels stay loaded - unload it again once the device is idle", why);
-    return TINYNV_ERR_DRIVER;
+  if (!foreign(m->dev)) {
+    pthread_mutex_lock(&g_lock);
+    if (tinynv_module_unload_drain(m)) {
+      char why[256];
+      const char *said = tinynv_last_error();
+      snprintf(why, sizeof why, "%s", strcmp(said, "no error") ? said : "the drain recorded no reason");
+      tinynv_fail("module unload REFUSED: the device did not drain (%s), so a kernel from this module may still be "
+                  "running; the module, its code and its kernels stay loaded - unload it again once the device is idle", why);
+      pthread_mutex_unlock(&g_lock);
+      return TINYNV_ERR_DRIVER;
+    }
+    if (m->is_loaded && !m->dev->torn_down) tinynv_exec_unload(&m->dev->gpu.mm, &m->loaded);
+    pthread_mutex_unlock(&g_lock);
   }
-  if (m->is_loaded && !m->dev->torn_down) tinynv_exec_unload(&m->dev->gpu.mm, &m->loaded);
   tinynv_cubin_free(&m->cubin);
   free(m->image);
   free(m->host_image);
@@ -816,7 +826,7 @@ static tinynv_status_t download_by_kernel(tinynv_stream_t s, void *dst, uint64_t
     if (rc == TINYNV_OK)
       rc = launch_locked(s, d->download_kernel, (unsigned)blocks, 1, 1, d->download_block, 1, 1, 0, params,
                          (size_t)info.params[2].offset + 8, 1);
-    if (rc == TINYNV_OK && tinynv_exec_idle(&d->exec)) rc = TINYNV_ERR_DRIVER;
+    if (rc == TINYNV_OK && tinynv_exec_stage_idle(&d->exec)) rc = TINYNV_ERR_DRIVER;
     if (rc == TINYNV_OK) {
       tinynv_note_host_write(p + off, (size_t)chunk, "download by kernel: stage -> caller");
       memcpy(p + off, tinynv_exec_stage_host(&d->exec), (size_t)chunk);
@@ -1010,7 +1020,7 @@ tinynv_status_t tinynv_memset(tinynv_stream_t s, tinynv_devptr_t dst, int v, siz
     }
 
 
-    if (!bad) ex->stage_pend[0] = ex->q_last[1];
+    ex->stage_pend[0] = bad ? ex->reserved : ex->q_last[1];
     ex->ord = NULL;
     pthread_mutex_unlock(&g_lock);
     return bad ? TINYNV_ERR_DRIVER : TINYNV_OK;
