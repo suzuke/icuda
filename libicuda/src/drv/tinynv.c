@@ -1020,7 +1020,7 @@ tinynv_status_t tinynv_memset(tinynv_stream_t s, tinynv_devptr_t dst, int v, siz
     }
 
 
-    if (!bad) ex->stage_pend[0] = ex->q_last[1];
+    ex->stage_pend[0] = bad ? ex->reserved : ex->q_last[1];
     ex->ord = NULL;
     pthread_mutex_unlock(&g_lock);
     return bad ? TINYNV_ERR_DRIVER : TINYNV_OK;
