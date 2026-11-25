@@ -248,6 +248,7 @@ TINYNV_FW_DIR="$PWD/build/firmware" \
 | DART fault / panic | 匯流排主控沒被清除 | 不要繞過 icudad 直接跟 TinyGPU 溝通 |
 | `sh tools/preflight.sh` 印出 `VERDICT: ABORT`，原因是 `a new dext instance since the record`（例如重開機後） | dext 實例比上次的記錄新。每次開機都會起新的 dext 實例；同一次開機內出現，代表卡重新列舉過。括號裡會寫是哪一種 | 先由人確認原因（為什麼重開機、卡有沒有被重插）。沒問題才跑 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight |
 | preflight 說 `DART error data ABSENT but a snapshot exists`，ABORT 原因是 `nub re-enumerated since the DART snapshot` | 記下 DART 快照之後，nub 重新列舉過 | 先由人看過，再跑 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight。`--clear` 會刪掉 DART 快照和 dext 實例記錄。dext 實例記錄會在下一次 preflight 自動重新記錄；DART 快照不會，只有 `sh tools/dart-stale.sh "<原因>"` 才會寫。只在 preflight 自己要求時才跑；原因是 `new DART error data` 時不要跑 |
+| `sh tools/preflight.sh` 印出 `VERDICT: ABORT`，原因是 `N dext instances in this boot: reboot the Mac before any GPU step or replug` | 這次開機內累積了 5 個以上 dext 實例（每次卡斷線重新列舉都會洩漏一個舊實例，upstream tinygpu_releases#2 回報第 8 次就 kernel panic）。2 到 4 個時只印 `WARNING` 不 ABORT | 重開 Mac，不要先重插或重開外接盒。`dart-stale.sh --clear` 清不掉這個原因，只有重開機會 |
 
 ## Tensor unlock（選用，GPL-2.0-only）
 
