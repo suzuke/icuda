@@ -292,20 +292,30 @@ The output is linked to a temporary name and renamed on success.
 
 ## Not run, or untested
 
-- **The link step against iCuda's own libraries.** There is no libicuda and no shim archive yet. The non-dry path
-  of `link-llama.sh` was run once in the scratchpad, with stand-ins. macuda's `libtinycudart.a`, `libtinycublas.a`
-  and `libtinynv.a` (shim-sm_86) were copied in under the planned names, beside macuda's `libggml-cuda.sm_86.a` and
-  registry object, against macuda's `build-null` tree.
+Updated 2026-11-25. This list was first written before libicuda and the shim archives existed. Items that have run
+since then say so, with the date and the record.
+
+- **The link step against iCuda's own libraries.** Done for sm_86. The first model on iCuda (2026-11-20) was
+  llama.cpp linked against the in-tree `libicuda.a`, `libicudart.a` and `libicublas.a`, with nothing of macuda linked;
+  it decoded on the card on 2026-11-20 (0.5B) and 2026-11-21 (7B) (docs/roadmap.md, the "First model" notes). The
+  2026-11-24 card client (`llama-simple`, `llama-bench`) was built with `pipeline.sh` against the same libraries
+  (docs/support.md). Before the libraries existed, the non-dry path of `link-llama.sh` was run once in the scratchpad,
+  with stand-ins. macuda's `libtinycudart.a`, `libtinycublas.a` and `libtinynv.a` (shim-sm_86) were copied in under
+  the planned names, beside macuda's `libggml-cuda.sm_86.a` and registry object, against macuda's `build-null` tree.
   - `llama-simple` linked: 267848152 bytes, `otool -L` showing only libSystem, Accelerate and libc++.
   - The coverage check found all 84 `cuda*`/`cublas*` symbols, and it refused a `libicublas.a` with none of them.
   - A link against an empty `libicuda.a` failed on `_tinynv_init` and left no file behind.
-- **A full ggml-cuda build.** Only 2 of 208 TUs were built, and no archive was written. The "not archiving: 1 objects
-  and 2 fatbins for 208 TUs" refusal was observed.
-- **`build-backend-reg.sh`** was not run; its dry run only.
-- **`llama.sh`** has had dry runs only.
-- **Apple's `container` runtime.** Refused by default.
-- **Clang told CUDA 13.0.3.** macuda wrote 12.8. One TU compiled with it; the other 207 were not tried.
-  `ICUDA_CLANG_CUDA_VERSION=12.8.0` restores macuda's value if a TU fails on it.
-- **`multi`, `sm_89` and `sm_120a`** ggml builds.
+- **A full ggml-cuda build.** Done for sm_86 on 2026-11-20: 208 of 208 TUs compiled and the archive was written (see
+  "ggml-cuda, sm_86" above). Before that, only 2 of 208 TUs had been built, and the "not archiving: 1 objects and 2
+  fatbins for 208 TUs" refusal was observed.
+- **`build-backend-reg.sh`.** No separate record of its run. Its output, `out/ggml-backend-reg.cuda.o`, is one of the
+  objects `link-llama.sh` links (the link plan above), and the linked sm_86 clients exist.
+- **`llama.sh`.** Run in the 2026-11-24 clean-clone check of the install guide (docs/roadmap.md, phase 2: setup, make,
+  gate, and the pipeline's cubins, headers and llama steps).
+- **Apple's `container` runtime.** Refused by default. Not run.
+- **Clang told CUDA 13.0.3.** macuda wrote 12.8. `fetch-cuda-headers.sh` tells clang the image's own version unless
+  `ICUDA_CLANG_CUDA_VERSION` is set. The record of the 2026-11-20 sm_86 build (208 of 208 TUs compiled) names no such
+  override. `ICUDA_CLANG_CUDA_VERSION=12.8.0` restores macuda's value if a TU fails on 13.0.3.
+- **`multi`, `sm_89` and `sm_120a`** ggml builds. Not run: no recorded run as of 2026-11-25.
 
 Advanced setup: run `bash toolchain/fetch-cuda-headers.sh`, `bash toolchain/build-cubins.sh --install`, and `bash toolchain/build-driver-fixtures.sh` individually when needed. `bash toolchain/setup.sh --force` rebuilds, and `--dry-run` shows the steps.

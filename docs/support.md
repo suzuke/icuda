@@ -4,7 +4,7 @@ iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner 
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
 checked.
 
-Last updated 2026-11-24.
+Last updated 2026-11-25.
 
 ## Tested
 
@@ -15,6 +15,7 @@ Last updated 2026-11-24.
 | Link | Razer Core X V2 enclosure on the Mac's Thunderbolt/USB4 port, 40 Gb/s | `system_profiler SPThunderboltDataType`, read on the test machine 2026-11-23 (not logged at test time) |
 | GPU | NVIDIA GeForce RTX 3060, GA106, PCI device `0x2544` (chip id `0xb76000a1`) | [phase0-results.md](phase0-results.md) |
 | GPU firmware | GSP-RM 570.144, every image pinned by SHA-256 (`toolchain/firmware.manifest`) | `libicuda/src/bringup/fw.h` |
+| Build toolchain | CUDA 13.0.3 (nvcc V13.0.88) only inside the digest-pinned Docker image; Homebrew LLVM major 23 (23.1.5 measured). The pipeline scripts refuse another major unless `ICUDA_ALLOW_LLVM_MISMATCH=1` (`icb_llvm`, called by `link-llama.sh`, `build-ggml-cuda.sh` and `tinycc`); `make` takes Homebrew's LLVM (`brew --prefix llvm` in `shim/shim.mk`, `/opt/homebrew/opt/llvm` for the fuzz builds in `Makefile`) and does not check the major | `toolchain/pins.env`, `toolchain/lib.sh` (`icb_llvm`), [build.md](build.md) |
 | Host driver | TinyGPU.app 1.0.0 (tinygpu_releases `c0d024f9`), dext `org.tinygrad.tinygpu.driver2` | upstream report tinygpu_releases#3 |
 | Programs | llama.cpp `llama-simple` and `llama-bench` (`401563f10`) through icudad, linked against iCuda's own libicuda, libicudart and libicublas for sm_86 (card-validated 2026-11-24) | [first-model.zh-TW.md](first-model.zh-TW.md), [bench-results.md](bench-results.md), roadmap.md |
 | Models | Qwen2.5-0.5B-Instruct q8_0; Qwen2.5-7B-Instruct Q4_K_M | output matched the CPU reference with iCuda's own build (0.5B 2026-11-20, 7B 2026-11-21); in the 90-minute soak (846 runs, macuda's builds) the output was identical run to run |
@@ -23,7 +24,13 @@ Last updated 2026-11-24.
 Measured on that setup: in the 2026-11-23 soak (the optional macuda comparison using `llama-simple` through icudad; machine load not recorded),
 0.5B q8 decoded at a median 254.8 t/s and 7B Q4_K_M at 61.9 t/s. With iCuda's own `llama-bench` on a quiet machine
 (load under 2), 0.5B q8 was within about 1% of macuda talking to the TinyGPU socket directly (tg128 -0.6%, pp256 -1.0%;
-[bench-results.md](bench-results.md)).
+[bench-results.md](bench-results.md)). 7B Q4_K_M on a quiet machine: iCuda through icudad tg128 65.75 t/s against
+66.05 for macuda direct (-0.45%; [bench-results.md](bench-results.md), 2026-11-21).
+
+The first card runs of iCuda's own `llama-simple` decoded 32 tokens at an eval of 3.60 ms per token (277 t/s) for 0.5B
+q8, 25/25 layers offloaded, and 15.21 ms per token (65.7 t/s) for 7B Q4_K_M, 29/29 layers and 4168 MiB of weights in
+VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kernel fault lines, preflight OK at every
+10-minute sample, icudad's RSS 25.6 MB to 30.8 MB after warm-up with fds flat at 15 (roadmap.md, phase 2 soak note).
 
 ## Known limits on the tested setup
 
@@ -48,14 +55,35 @@ running Make or the pipeline. Run `bash toolchain/build-driver-fixtures.sh` befo
 | Part | Status |
 |---|---|
 | Other Apple Silicon Macs (M1, M2, M4, other M3 models) | untested; M4 in particular has not been card-tested |
-| macOS other than 15.5 (other 15.x, 26) | untested |
-| Other GA106 device ids (`0x2503`, `0x2504`) | untested. libicuda checks the vendor (`0x10de`) and the chip architecture, not the PCI device id. (iCuda's own D0 dext lists them, but D0 itself is untested: every card run used TinyGPU's dext.) |
-| Other NVIDIA cards (GA102, GA104, Ada AD10x, Blackwell GB20x) | untested. libicuda accepts three architectures (Ampere GA1xx, Ada AD1xx, Blackwell GB2xx: `libicuda/src/bringup/dev.c:89-99`) and refuses any other; every Ampere chip takes the same ga102 firmware path the tested GA106 does, and Ada and Blackwell have their own pinned images. None of these other cards has been card-tested. |
+| macOS other than 15.5 (14, other 15.x, 26 Tahoe) | untested |
+| Other GA106 device ids (`0x2503`, `0x2504`) | untested. libicuda does not check the PCI device id. It checks the chip architecture on every open (`arch_prefix`, `libicuda/src/bringup/dev.c`). It checks the vendor (`0x10de`) only before a reset at open (`warm_reset`), and a cold Ampere open does not reset by default (`tinynv_dev_start_reset_rule`). The card-test runner, with iCuda's client, stops unless the card is `0x2503`, `0x2504`, `0x2544` (GA106) or `0x2487` (GA104) (`test/card/kill-client.sh`, `chip_of`); only `0x2544` has been run. (iCuda's own D0 dext lists the three GA106 ids, but D0 itself is untested: every card run used TinyGPU's dext.) |
+| Other NVIDIA cards (GA102, GA104, Ada AD10x, Blackwell GB20x) | untested. libicuda accepts three architectures (Ampere GA1xx, Ada AD1xx, Blackwell GB2xx: `arch_prefix` and `fw_dir` in `libicuda/src/bringup/dev.c`) and refuses any other; every Ampere chip takes the same ga102 firmware path the tested GA106 does, and Ada and Blackwell have their own pinned images. None of these other cards has been card-tested. |
 | Other enclosures and Macs' other ports | untested |
 | GSP-RM versions other than 570.144 | refused by the hash pins |
 | Programs other than llama-simple and llama-bench (llama-server, whisper.cpp, cuBLAS users) | untested |
 | Models other than the two above, and larger contexts | untested (8B–14B are planned for phase 3) |
 | Several CUDA processes at the same time | not supported (phase 3) |
+
+## Build targets
+
+| Card family | Pipeline `--arch` | Shim cubins (`SHIM_ARCH`) | On the card |
+|---|---|---|---|
+| Ampere GA10x | `sm_86` | `sm_86` | tested (GA106) |
+| Ada AD10x | `sm_89` | none of its own; `SHIM_ARCH` accepts only `sm_86`, `sm_120` or `multi`, so an Ada build has to set `SHIM_ARCH=sm_86` by hand | untested: no recorded build or run |
+| Blackwell GB20x | `sm_120a` | `sm_120` | untested |
+
+Sources: `toolchain/lib.sh` (`icb_arch`), `libicuda/src/drv/arch_compat.h` (architecture to compute 8.6, 8.9, 12.0),
+`shim/shim.mk` (`SHIM_ARCH`, `SHIM_CUBIN_ARCHES`). The embedded cubins come from `SHIM_ARCH` alone; the pipeline's
+per-ARCH cubin list (`ICB_CUBIN_ARCHES`, `sm_86` for `sm_89`) only picks which cubins its `cubins` step verifies. `multi` builds `sm_86` and `sm_120a` together. The `multi`, `sm_89` and `sm_120a` pipeline builds have
+no recorded run ([build.md](build.md)).
+
+- `SHIM_ARCH` defaults to `sm_120` (`shim/shim.mk`), so a build for the tested RTX 3060 must set `SHIM_ARCH=sm_86`.
+- `sm_120` is the shim's label (`SHIM_ARCH`, the cubin file names); copy1d, copy2d and gemm are built with
+  `-arch=sm_120` and keepalive with `sm_120a` (`toolchain/cubins.manifest`). `sm_120a` is the pipeline's ARCH and
+  ggml-cuda's nvcc target.
+- sm_90 appears only in driver test fixtures (for example `spike/vecadd.sm90.cubin`,
+  `toolchain/driver-fixtures.manifest`) and in `toolchain/spike-cubin.sh`, the fixture tool, which accepts it. It is not an architecture libicuda accepts, and sm_90 code fits none of the
+  three families (`libicuda/test/drv/test_arch_compat.c`).
 
 To report a new tested setup, include the Mac model, the macOS build, the enclosure, the GPU's PCI device id,
 the card's state before and after from `tools/preflight.sh`, and the program's log.

@@ -65,6 +65,12 @@ All 6 high and 17 of 18 medium findings are fixed. The one open medium is M18 (T
 verification), deferred to phase 3. The CUDA image is now pinned by digest (H6), cubin hashes are
 committed (M15), and the null device requires explicit opt-in (M11).
 
+Update 2026-11-25: A/B and D fix status checked against `b85ca96`, and the critical and high rows of each table then
+attacked by a fresh-context verifier (docs/audit/A-B-status.md, docs/audit/D-status.md). The fixes were made during the import of
+2026-11-19/20; this is the tabulation and a re-check by reading. Open: D-H5 and D-H9 (both partly fixed), D-M5, D-M6,
+A/B M8 (latent), the two `connect()` calls without a deadline under A/B H2 (unverified), and `tinynv_module_unload`
+running without `g_lock` (found in this check, not in the audit).
+
 ## Must be settled before any public release
 
 1. Whether application GPU code can reach host memory: kernels share the GPU address space with the driver's rings, arena and semaphores (audit D), and a stray GPU address from the shim (audit E/F H3-H5, M7) would then be critical. Until settled, application kernels are treated as untrusted and the question stays open. (Note: H3-H5 and M7 are fixed in iCuda's code, but the architectural question remains.)
