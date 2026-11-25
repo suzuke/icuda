@@ -163,6 +163,7 @@ static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
   }
   if (tinynv_wait_reg(d, sec2 + NV_PFALCON_FALCON_DMATRFCMD, FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE),
                       FLD(NV_PFALCON_FALCON_DMATRFCMD, IDLE), 10000, "tensor_unlock: DMEM DMA")) goto fail_img;
+  if (nv_dead(d->pci)) goto fail_img;
 
 
   uint32_t sig_dmem = STOCK_SIG_DMEM;
@@ -196,6 +197,9 @@ static int fire_v67(tinynv_gpu_t *g, tinynv_bootmem_t *meta_mem) {
     poll = tinynv_tensor_poll_status(plm, witness,
         NV_GET(cpuctl, NV_PFALCON_FALCON_CPUCTL, HALTED), tinynv_now_s() >= deadline);
     if (poll == TINYNV_TENSOR_POLL_OPEN) {
+      uint32_t plm2 = tinynv_rd32(d, FEAT_OVR_PLM);
+      if (nv_dead(d->pci)) return tinynv_fail("tensor_unlock: transport lost confirming PLM open");
+      if (plm2 != UINT32_MAX) { tu_usleep(75); continue; }
       fprintf(stderr, "libtinynv: tensor_unlock: PLM opened after %.3f s\n", tinynv_now_s() - start);
       break;
     }
@@ -227,7 +231,8 @@ int tinynv_tensor_option_check(void) {
 int tinynv_tensor_unlock(tinynv_gpu_t *g) {
   const char *env = getenv("TINYNV_TENSOR_UNLOCK");
   if (!env || !*env) return 0;
-  if (tinynv_tensor_option_check()) return -1;
+  if (strcmp(env, "0") && strcmp(env, "1"))
+    return tinynv_fail("TINYNV_TENSOR_UNLOCK must be 0 or 1, got '%s'", env);
 
   tinynv_dev_t *d = &g->dev;
   if (d->architecture != 0x17) {
@@ -323,7 +328,10 @@ write_selectors:
   int selectors_ok = tinynv_tensor_selectors_match(target0, target1, ss0_rb, ss1_rb, readout);
 
 
-  if (did_exploit || plm != 0xffffffffu) tinynv_wr32(d, FEAT_OVR_PLM, plm);
+  if (did_exploit || plm != 0xffffffffu) {
+    uint32_t plm_cur = tinynv_rd32(d, FEAT_OVR_PLM);
+    if (!nv_dead(d->pci) && plm_cur != plm) tinynv_wr32(d, FEAT_OVR_PLM, plm);
+  }
   uint32_t plm_rb = tinynv_rd32(d, FEAT_OVR_PLM);
   ss0_rb = tinynv_rd32(d, FEAT_SS0); ss1_rb = tinynv_rd32(d, FEAT_SS1);
   if (nv_dead(d->pci)) return tinynv_fail("tensor_unlock: transport lost verifying selectors");
@@ -352,5 +360,7 @@ void tinynv_tensor_cleanup(tinynv_gpu_t *g) {
   if (g->tensor.meta.size) tinynv_free_boot_mem(&g->mm, &g->tensor.meta);
   g->tensor.pending = 0;
   g->tensor.retry = 0;
-
+  g->tensor.verify_after_reset = 0;
+  g->tensor.expected_ss0 = 0;
+  g->tensor.expected_ss1 = 0;
 }
