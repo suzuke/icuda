@@ -124,7 +124,7 @@ macuda checkout runs a model.
   Prefill compared with the Mac's Metal (llama-bench, same pinned llama.cpp, `-fa 1`, synthetic tokens, 3 runs on a
   shared machine at load 4–7; the 16384 runs spread 305–382 t/s): 2.66 / 13.98 / 49.6 s at 2048 / 8192 / 16384 tokens,
   against 0.92 / 4.17 / 9.72 s on the card (server prompt time, `flash_attn = auto`, flash-attention kernels loaded).
-  Decode on 7B: Mac 14.9 ms per token (tg128, same estimate); the card figure is 61.9 t/s (16.2 ms) from a macuda
+  Decode on 7B: Mac 14.9 ms per token (tg128, `~/icuda-card-logs/xdev-spec-estimate-20261125`); the card figure is 61.9 t/s (16.2 ms) from a macuda
   record whose conditions are not recorded, so the Mac is about 10% faster, not measured side by side.
   Inference, not measured: for a model that fits in 12 GB, the card alone is faster at prefill and close at decode, so
   the simple setup is the whole model on the card with `--cache-ram` as a large KV store in Mac RAM; splitting prefill
