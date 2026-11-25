@@ -30,7 +30,8 @@ class Preflight(unittest.TestCase):
         (self.d / 'pci.plist').write_bytes(plistlib.dumps([node]))
         stub('ioreg', 'case "$1" in -a) cat "$FIXTURE/pci.plist" ;; *) cat "$FIXTURE/dart" ;; esac')
         stub('system_profiler', 'exit 0')
-        stub('pgrep', 'case "$2" in *SystemExtensions*) echo 4321 ;; esac')
+        stub('pgrep', 'case "$2" in *SystemExtensions*) cat "$FIXTURE/dext-pids" ;; esac')
+        (self.d / 'dext-pids').write_text('4321\n')
         stub('ps', 'case "$1" in -p) echo "Mon Nov 23 00:00:00 2026" ;; esac')
         stub('date', 'case "$1" in -j) echo 200 ;; -r) echo fixture-time ;; *) /bin/date "$@" ;; esac')
         stub('sysctl', 'echo "{ sec = 50, usec = 0 }"')
@@ -99,6 +100,7 @@ class Preflight(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn('preflight --selftest: dart_verdict OK on all 8 combinations', r.stdout)
+        self.assertIn('dextcount_verdict OK on 6 (5 or more REFUSES)', r.stdout)
         self.assertFalse((self.d / 'system-called').exists(), 'selftest inspected OS state')
         self.assertEqual(list(self.state.iterdir()), [])
     def test_sentinel_checks_user_caches_only(self):
@@ -192,6 +194,35 @@ class Preflight(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn('nub re-enumerated since the DART snapshot', r.stdout)
         self.assertIn('VERDICT: ABORT', r.stdout)
+    def set_dext_count(self, n):
+        (self.d / 'dext-pids').write_text(''.join(f'{4321 + i}\n' for i in range(n)))
+    def test_dext_count_single_has_no_warning(self):
+        self.record()
+        r = self.run_preflight()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn('leftover', r.stdout)
+        self.assertIn('VERDICT: OK', r.stdout)
+    def test_dext_count_leftovers_warn(self):
+        self.record()
+        self.set_dext_count(3)
+        r = self.run_preflight()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn('WARNING: 2 leftover dext instances in this boot', r.stdout)
+        self.assertIn('reboot before replugging', r.stdout)
+        self.assertIn('VERDICT: OK', r.stdout)
+    def test_dext_count_many_aborts(self):
+        self.record()
+        self.set_dext_count(5)
+        r = self.run_preflight()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('VERDICT: ABORT', r.stdout)
+        self.assertIn('5 dext instances in this boot: reboot the Mac before any GPU step or replug', r.stdout)
+        self.assertIn('dart-stale.sh --clear cannot clear it', r.stdout)
+    def test_dext_count_aborts_without_record(self):
+        self.set_dext_count(5)
+        r = self.run_preflight()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('5 dext instances in this boot', r.stdout)
     def test_changed_dext(self):
         self.record(100)
         r = self.run_preflight()

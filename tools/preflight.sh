@@ -18,6 +18,7 @@ dext_verdict() { if [ "$1" = 0 ]; then echo first; elif [ "$2" -gt "$1" ]; then 
 
 
 boot_verdict() { if [ "$1" = 0 ]; then echo unknown; elif [ "$1" != "$2" ]; then echo rebooted; else echo same-boot; fi; }
+dextcount_verdict() { if [ "$1" -ge 5 ]; then echo refuse; elif [ "$1" -ge 2 ]; then echo warn; else echo ok; fi; }
 if [ "${1:-}" = --selftest ]; then
   ok=1; chk() { r=$(dart_verdict $1 $2 $3); [ "$r" = "$4" ] || { echo "SELFTEST FAIL: dart_verdict $1 $2 $3 = $r, expected $4"; ok=0; }; }
   chk 1 1 1 stale; chk 1 1 0 new-fault; chk 1 0 0 new-fault; chk 1 0 1 new-fault; chk 0 1 0 reenum; chk 0 1 1 reenum; chk 0 0 0 clean; chk 0 0 1 clean
@@ -25,7 +26,9 @@ if [ "${1:-}" = --selftest ]; then
   chd 0 1000 first; chd 1000 1000 same; chd 1000 999 same; chd 1000 1001 newer
   chb() { r=$(boot_verdict $1 $2); [ "$r" = "$3" ] || { echo "SELFTEST FAIL: boot_verdict $1 $2 = $r, expected $3"; ok=0; }; }
   chb 0 1763500000 unknown; chb 1763400000 1763500000 rebooted; chb 1763500000 1763500000 same-boot
-  [ $ok = 1 ] && { echo "preflight --selftest: dart_verdict OK on all 8 combinations (absent+snapshot REFUSES); dext_verdict OK on 4 (a newer instance REFUSES); boot_verdict OK on 3 (wording only)"; exit 0; } || exit 1
+  chn() { r=$(dextcount_verdict $1); [ "$r" = "$2" ] || { echo "SELFTEST FAIL: dextcount_verdict $1 = $r, expected $2"; ok=0; }; }
+  chn 0 ok; chn 1 ok; chn 2 warn; chn 4 warn; chn 5 refuse; chn 9 refuse
+  [ $ok = 1 ] && { echo "preflight --selftest: dart_verdict OK on all 8 combinations (absent+snapshot REFUSES); dext_verdict OK on 4 (a newer instance REFUSES); boot_verdict OK on 3 (wording only); dextcount_verdict OK on 6 (5 or more REFUSES)"; exit 0; } || exit 1
 fi
 echo "== $(date '+%F %T')  preflight =="
 
@@ -114,6 +117,12 @@ case $(dext_verdict "$rec" "$dext_newest") in
                       echo "   told apart here. Either way a human looks first; then tools/dart-stale.sh --clear."
                       fail "a new dext instance since the record (reboot or re-enumeration: the record has no boot time)" ;;
          esac ;;
+esac
+case $(dextcount_verdict "$dext_n") in
+  warn)   echo "   WARNING: $((dext_n-1)) leftover dext instances in this boot (upstream reports a kernel panic after 8); reboot before replugging or power-cycling the enclosure again" ;;
+  refuse) echo "   $dext_n dext instances in this boot: leaked instances never exit and upstream reports a kernel panic after 8."
+          echo "   tools/dart-stale.sh --clear cannot clear it; only a reboot of the Mac does."
+          fail "$dext_n dext instances in this boot: reboot the Mac before any GPU step or replug (dart-stale.sh --clear cannot clear it)" ;;
 esac
 echo "-- dext / server processes --"
 for p in $(pgrep -f "tinygpu.driver2|org.tinygrad.tinygpu"); do ps -p $p -o pid,state,%cpu,time,command | tail -1 | cut -c1-100 | sed 's/^/   /'; done
