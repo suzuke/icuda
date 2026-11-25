@@ -1,5 +1,11 @@
 # libicuda driver port: status (phase 1b skeleton)
 
+Update 2026-11-25: an agent-written source review of the optional tensor unlock module exists
+(`docs/audit/tensor-unlock-audit.md`, 2026-11-25: 2 high and 3 medium findings, all marked fixed). The human review
+that item 3 of docs/import-plan.md's pre-release list requires ("reviewed by a human or rewritten") has not been done,
+and neither has a live icuda card run with `TENSOR_UNLOCK=1`. The last sentence of the next paragraph is kept as
+written.
+
 Update 2026-11-23: The GA10x tensor unlock path is available as an optional `TENSOR_UNLOCK=1` build. The fp8 cut
 described below remains the default build. The optional module is GPL-2.0-only (see `NOTICE`), and its SEC2 buffers
 are freed only after cold reset or confirmed bus-master quiesce. Its offline state and transport checks pass; a live
@@ -84,7 +90,7 @@ transport:
   first refused config read. The MMU invalidate wait (pt.c) and the chain-of-trust unload's halt wait (gpu.c, where
   all ones read as "halted") stop on `icd_state`. The exit teardown and crash handler are registered before the open,
   and the open fails if either cannot be.
-- **fp8.** `TINYNV_TENSOR_UNLOCK` set to anything but empty or `0` fails `tinynv_gpu_open` (and `device_boot`) before any
+- **fp8.** In the default build (`TENSOR_UNLOCK=0`; see "Cut and deleted" for the opt-in build), `TINYNV_TENSOR_UNLOCK` set to anything but empty or `0` fails `tinynv_gpu_open` (and `device_boot`) before any
   device op. The old check sat after FWSEC (WPR2 already up) and the chain-of-trust boot never reached it.
 
 `test_xport_fail` checks each of these on the null device with a wrapper that refuses chosen accesses, and the fp8 cut
@@ -104,7 +110,17 @@ wait).
 
 ## Cut and deleted
 
-- **fp8 / tensor unlock** (macuda `tensor_unlock.c`, `.h`, `tensor_unlock_state.h`): not imported. The cut sites are
+- **fp8 / tensor unlock: updated 2026-11-25.** The module is now imported as an opt-in build
+  (`libicuda/src/bringup/tensor_unlock.c`, `tensor_unlock.h`, `tensor_unlock_state.h`).
+  - Default build, `TENSOR_UNLOCK=0` (`Makefile:24`): `tensor_unlock.c` is filtered out of the library
+    (`Makefile:33`) and the cut below still holds. `src/drv/tensor_cut.h` holds only the refusal check
+    (`tinynv_tensor_unlock_cut`): `TINYNV_TENSOR_UNLOCK` unset, empty or `0` boots as before, any other value fails
+    the open before any device op.
+  - `TENSOR_UNLOCK=1` (`Makefile:28-31`): the module is compiled with `-DICUDA_TENSOR_UNLOCK` and
+    `test_tensor_unlock_state` is added to the driver tests. The cut sites are restored under
+    `#ifdef ICUDA_TENSOR_UNLOCK` (flcn.c, gpu.c, gpu.h, tinynv.c). `TINYNV_TENSOR_UNLOCK` then accepts only unset,
+    empty, `0` or `1` (`tinynv_tensor_option_check`); the unlock runs on Ampere (architecture 0x17) only.
+  - Original text (phase 1b skeleton): (macuda `tensor_unlock.c`, `.h`, `tensor_unlock_state.h`): not imported. The cut sites are
   listed in `src/drv/tensor_cut.h`: flcn.c:396 (call removed), gpu.c:46/:163 (cleanup), gpu.c:74-87 (retry), gpu.h:26-31
   (state). With `TINYNV_TENSOR_UNLOCK` unset, empty or `0` the boot is what macuda's was with it off. Any other value
   fails the open before any device op and says the path is not in libicuda (test_xport_fail, test_open_null).
@@ -116,6 +132,7 @@ wait).
 - **Not ported (tests):** test_pci, test_tg_dead, test_tg_sigpipe, test_bmclear, test_watchdog, test_paths (.c/.sh),
   test_teardown_term/skip/lost, test_lost (rescue and TinyGPU-specific; `icd_lost` is covered by xporttest), test_hw_*
   (need the card), test_tensor_unlock_state, test_server_script.sh, test_headers (needs the NVIDIA source tree).
+  Update 2026-11-25: test_tensor_unlock_state has since been ported; it runs only in the `TENSOR_UNLOCK=1` build.
 
 ## Tests
 

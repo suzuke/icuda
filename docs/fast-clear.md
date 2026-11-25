@@ -17,3 +17,22 @@ To make the stage-3 prerequisite measurable, record a monotonic timestamp immedi
 ## Limits and deployment
 
 This does not guarantee a physical clear in five seconds: a wedged server, queued unrelated session, stalled device, system scheduling, or both processes dying can prevent or delay it. In those cases operator intervention may be required. Closing the upstream session before the helper connects leaves a real DMA exposure window; a server-side clear before DMA teardown is the stronger fix. The supervisor's dispatch log measures from when it observed the child's death, not from the death itself; only the rehearsal's kill-to-verified-clear upper bound includes observation delay. This change neither installs nor starts launchd and provides mock evidence only. A real stage-3 run and deployment remain the owner's decisions.
+
+**Update 2026-11-25: card runs on 2026-11-23, owner present** (the roadmap's note "Owned server, cold helper and
+stage 3 on the card"). Stage 3 (icudad SIGKILLed mid-decode) was run twice. Neither run panicked, and launchd restarted
+the job each time.
+
+- First run: the supervisor's clear read 0x0007 and read back 0x0003 in 2.4 ms. One DART event (4 kernel lines,
+  "Ignored") came 53 ms after the kill. The supervisor log had one-second resolution, so the clear's order against
+  that event could not be shown. Not a PASS by the repo rule in `test/card/kill-client.sh`.
+- Second run, with millisecond supervisor timestamps: one DART event (4 lines, "Ignored") at +59.7 ms after the kill by
+  `log show` (+32.5 ms by `log stream`). The supervisor saw the death at +66.1 ms and started the clear at +105.1 ms
+  (read 0x0007, read back 0x0003, 2.1 ms). No fault after the clear. PASS only by a reading rule written for this run;
+  the repo rule would still fail it.
+- In neither run did the userspace clear get ahead of that DART event. Removing it needs the dext or server fix
+  reported upstream (tinygpu_releases#3) or D0 (iCuda's own dext). Two runs are the whole card evidence.
+- The same afternoon, a SIGKILL of the idle owned server gave a restart, a clear and a confirmed session within about
+  1 s.
+
+A wedged server, a queued unrelated session and a dead supervisor are still covered on mocks only. The limits above
+still hold.

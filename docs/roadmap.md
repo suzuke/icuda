@@ -1,6 +1,6 @@
 # Roadmap
 
-## Forward roadmap (2026-11-23)
+## Forward roadmap (2026-11-23, updated 2026-11-25)
 
 This is the current plan; the dated notes below preserve the project's history. Card tests, installation and deployment remain the owner's decisions.
 
@@ -30,23 +30,83 @@ Closed with what userspace can do. On the card, client death and icudad death ne
   build path validated 2026-11-24 (setup, make, gate, pipeline cubins/headers/llama steps in a clean clone).
   Remaining: walk on a truly clean machine (a fresh macOS account or VM).
 - ~~Publish a support matrix for GA106 and the tested Macs and macOS versions.~~ Done:
-  [docs/support-matrix.md](support-matrix.md), 2026-11-25. Tested: Mac15,9 (M3 Max) + macOS 15.5 +
-  RTX 3060 (GA106) + Razer Core X V2. Expected compatible: M1-M4, other GA10x, Ada and Blackwell
-  (firmware pinned, not card-tested).
+  [docs/support.md](support.md), 2026-11-23 (a second copy written on 2026-11-25 as support-matrix.md was folded
+  back into it the same day). Tested: Mac15,9 (M3 Max) + macOS 15.5 +
+  RTX 3060 (GA106) + Razer Core X V2. Everything else (other Macs, other GA10x, Ada, Blackwell) is untested.
 - E/F audit fix status verified 2026-11-25: 6/6 high and 17/18 medium fixed; M18 (TinyGPU.app Team ID)
   deferred to phase 3. See [docs/audit/E-F-status.md](audit/E-F-status.md).
+- A/B and D audit fix status checked 2026-11-25 against `b85ca96`, and the critical and high rows of each table then
+  attacked by a fresh-context verifier ([audit/A-B-status.md](audit/A-B-status.md), [audit/D-status.md](audit/D-status.md)). The
+  fixes date from the import of 2026-11-19/20; this is the tabulation and a re-check by reading, with no test written
+  or run. A/B: the critical and four of five highs fixed; H2 fixed except two `connect()` calls in icudad that have
+  no deadline (unverified); M8 open and latent (no backend maps a device BAR today). D: seven of nine highs fixed.
+  Open, and none needs the card to fix: D-H5 (a poisoned exec can still ring a staged batch through
+  `cudaEventQuery`), D-H9 (after a 30 s idle timeout stage 0 is reused while a late kernel may still write it, so a
+  later copy carries wrong bytes), D-M5 (ring capacity, deferred with a bound no code enforces), D-M6 (several waits
+  still hold `g_lock`), and one the audit missed: `tinynv_module_unload` drains and unmaps without `g_lock`.
 - Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. **Soak test PASSED 2026-11-23** (18:00–19:30, owner present; main fdbf98e on the LaunchAgent with owned server and cold helper; rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh; logs ~/icuda-card-logs/icuda-soak/20261123-180022): 846 back-to-back macuda clients through icudad, all exit 0. These were 705 runs of 0.5B q8 at a median 254.8 t/s and 141 runs of 7B q4 at 61.9 t/s. Greedy output was byte-identical within each model, and there were 0 kernel fault lines. Preflight was OK at every 10-minute sample, the dext instance did not change, and no process restarted. After every client the cold helper exited 0 (846 times; the card was already cold each time) and every clear read back off. After warm-up icudad's RSS went from 25.6 MB to 30.8 MB, with fds flat at 15; the server stayed at 15 MB. Not covered: client crashes under load, and the stuck-server, competing-session and dead-supervisor cases.
+
+- Gate re-run 2026-11-25 on `b85ca96`, in a separate worktree with the LaunchAgent service running: PASS, reduced.
+  All six steps passed (test-card-mock 233 checks; analyze at the 8 known findings). Not run: the boot-trace replay
+  (`ICUDA_TRACE` unset; the trace is kept outside the repository), the cubin corpus and the reference image; the
+  driver suite skipped 11 cases for missing inputs (test_dev, test_image, test_reloc, test_global, test_thread_limit
+  and cases of test_elf_abi, test_cubin and test_cubin_malformed); 5 CUDA 12.8 fixtures were missing. The gate
+  command in CLAUDE.md does not include the replay.
+
+Added 2026-11-25, from reading the repository against this phase's exit: a stranger with a 3060, a clean Mac and no
+macuda checkout runs a model.
+
+- **Fetch paths.** The network paths of the firmware, llama.cpp and model fetchers have never been run, and there is
+  no recorded pull of the pinned CUDA image; the 2026-11-24 card client was built from local copies
+  ([support.md](support.md)). Each needs one run from a clean clone. That needs the network, so it is the owner's run.
+- **The install guide's link step.** As written until 2026-11-25 the guide built with the default `SHIM_ARCH`
+  (sm_120) and handed that build to the sm_86 pipeline; `toolchain/link-llama.sh` does not check the shim's
+  architecture, and [first-model.zh-TW.md](first-model.zh-TW.md) says a 3060 cannot run that. The guide now follows
+  the recipe that ran on the card (`SHIM_ARCH=sm_86` into `build/sm86`). This was corrected by reading, not by
+  running: the clean-machine walk has to cover the link and the first run, which the 2026-11-24 clean-clone check
+  did not reach.
+- **The release list in [import-plan.md](import-plan.md)** ("Must be settled before any public release") is not
+  closed: whether application GPU code can reach host memory (item 1), the M18 remainder of item 2, and
+  `tensor_unlock.c` reviewed by a human or rewritten (item 3; an audit was written on 2026-11-25,
+  [audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md), and whether it settles the item is the owner's
+  call). Item 5 is not struck through either.
+- **Stage 3's rule.** `test/card/kill-client.sh` fails on any DART fault from the second of the kill onwards, so it
+  fails both 2026-11-23 runs, whose one ignored event is accepted residue (phase 1 above). The rule that passed the
+  second run is outside the repository (`~/icuda-card-logs/scripts/stage3b.sh`), and so are the soak's script and
+  rule. Owner's choice: bring the reading rule in, or note beside the repository rule that stage 3 is expected to
+  fail it until the dext fix. The failure message says "after the clear" but the count starts at the kill.
+- **Evidence outside the repository.** The card logs this file cites are under `~/icuda-card-logs`. A reader of a
+  public repository cannot see them or rerun the soak.
+- **Documents brought up to date on 2026-11-25:** README (it named stable-diffusion.cpp as running and listed an
+  `icuda` CLI that is not written), ownership-status.md, fast-clear.md, launchd/README.md, the "Not run" section of
+  build.md, the tensor unlock notes in port-status.md, and the troubleshooting table of the install guide.
+- **Branches.** `origin/feat/ownership` and `origin/feat/boot-trace` are not merged (3 and 1 patches not in main by
+  `git cherry`; the work reached main in reworked form), the local `fix/kill-client-private-var` was superseded by
+  `b85ca96`, and `examples/llama-bench` is unmerged. Deleting any of them is the owner's call.
+- **Inputs to the two owner decisions above.** Rewriting the author-email history changes every hash: the Makefile
+  pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
+  about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot
+  work around; the rest can ship as stated limits.
 
 ### Phase 3 — broaden
 
 - Support more programs, including llama.cpp server, whisper.cpp and cuBLAS users, by filling CUDA API gaps; add 8B–14B q4 models.
 - Consider performance work only where [fence-analysis.md](fence-analysis.md) justifies it; measured proxy overhead is currently under 1% in the documented quiet-machine comparison.
 - Support multiple concurrent clients; expand to more GA10x and Ada cards when hardware is available.
+- Status 2026-11-25. `llama-server` and `test-backend-ops` are linked for sm_86 by the pipeline and have not run on
+  the card. The `icuda` CLI (row 3 of the table below) is not written; `tools/preflight.sh` already detects a
+  re-enumerated card, and the count guard and the persisted state machine of design.zh-TW.md are not there.
+  stable-diffusion.cpp is not ported (`sd` in build.md). Tensor unlock has not run on the card under iCuda.
+  `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
+  which, so each new program starts with an offline link and coverage run.
 
 ### Phase 4 — beyond TinyGPU's limits
 
 - The upstream report about the dext not clearing bus master at Stop was filed on 2026-11-23 with the owner's go: tinygrad/tinygpu_releases#3 (the dext fix in `Stop_Impl`, and a server-side clear in `cleanup()` that covers a killed client).
 - Evaluate an independent dext or an icudad-only server; Apple signing and SIP are the owner's decisions.
+- Status 2026-11-25. tinygpu_releases#3 is open with no reply. The D0 prototype (`dext/`,
+  [d0-spec.zh-TW.md](d0-spec.zh-TW.md)) has been compiled unsigned and never loaded; its next steps (SIP, developer
+  mode, the entitlement request) are the owner's, in [d0-runbook.zh-TW.md](d0-runbook.zh-TW.md).
 
 ## Historical roadmap and notes
 

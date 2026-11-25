@@ -1,5 +1,29 @@
 # Ownership (phase 1) status, branch feat/ownership, 2026-11-20
 
+**Superseded (note added 2026-11-25).** This page records the branch as it stood on 2026-11-20. The owner declared
+phase 1 done on 2026-11-23; the current status is the forward roadmap in [roadmap.md](roadmap.md) (phase 1) and its
+dated notes. Since this page was written, per those notes:
+
+- The ownership work was reviewed and its four must-fix findings were fixed. It reached main in reworked form, not
+  as these commits: `git cherry main origin/feat/ownership` lists 3b67508, d530a75 and c24e929 as not in main.
+- Next step 1: the gate was run in a clean clone on 2026-11-24 (roadmap phase 2, the install-guide item) and re-run on
+  `b85ca96` on 2026-11-25: PASS, reduced, test-card-mock 233 checks with 0 failed; the boot-trace replay did not run
+  (roadmap phase 2, the gate re-run note).
+- Next step 3: card fault stages 1 and 2 were re-run on the new recycle path on 2026-11-22, owner present. Both passed.
+- Next step 4: stage 3 (`--kill-icudad`) was run twice on the card on 2026-11-23. Neither run panicked. Each run had
+  one ignored DART event after the kill; in the second run it came before the clear, and in the first its order
+  against the clear could not be shown. The first run is not a PASS by the repo rule. The second
+  passed only a reading rule written for that run; the repo rule in `test/card/kill-client.sh` would still fail it.
+- Next step 5: the owner validated the two plist opt-ins and the 100 s stop grace on the card on 2026-11-23 (boot,
+  model, client kill, service stop), with the LaunchAgent installed. The owner then disabled automatic loading.
+- Next step 6: the parent watch is in place (supervised icudad attempts its own clear when its parent dies; roadmap,
+  the 2026-11-22 stage note). The residue it names is still open (roadmap, phase 1 "Still open within the current
+  protocol").
+- Still open, with no later record: next step 2 (the isolation failure). A stuck server, a competing
+  session and a dead supervisor are covered on mocks only.
+
+The text below is the original 2026-11-20 status.
+
 Stopped at the owner's request (usage). Not merged, not pushed. Mocks only: nothing has been run on the card, and nothing has been installed.
 
 ## Done and tested (mocks)

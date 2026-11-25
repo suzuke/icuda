@@ -152,13 +152,22 @@ bash toolchain/fetch-model.sh --from /path/to/qwen2.5-0.5b-instruct-q8_0.gguf
 bash toolchain/fetch-llama.sh          # 從 GitHub clone（需要網路），或
 bash toolchain/fetch-llama.sh --from /path/to/existing/llama.cpp  # 從本機 git repo 複製
 
-# 跑完整 pipeline（驅動庫位置在 build/）
-export ICUDA_LIB_DIR="$PWD/build"
+# 為 RTX 3060 另外 build sm_86 的三個 archive 到 build/sm86
+nice -n 19 make -j2 B=build/sm86 SHIM_ARCH=sm_86 \
+  build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
+
+# 跑完整 pipeline（驅動庫位置在 build/sm86）
+export ICUDA_LIB_DIR="$PWD/build/sm86"
 nice -n 19 bash toolchain/pipeline.sh \
   --arch sm_86 \
   --llama "$PWD/third_party/llama.cpp" \
   cubins headers llama ggml reg link
 ```
+
+步驟 5 的 `make -j2` 用預設的 `SHIM_ARCH=sm_120`，嵌進 `libicudart.a`、`libicublas.a` 的是 sm_120 的 cubin，3060 跑不了。
+pipeline 的連結步驟只拿 `ICUDA_LIB_DIR` 裡的 archive 來連結，不檢查它們嵌的 cubin 架構，所以要另外用 `SHIM_ARCH=sm_86` build 到 `build/sm86`。
+
+（這一段是 2026-11-25 依 `docs/first-model.zh-TW.md` 已上卡的做法對照程式碼改的，尚未在乾淨機器上實際走過。）
 
 `--arch` 依照你的卡：
 
@@ -166,6 +175,8 @@ nice -n 19 bash toolchain/pipeline.sh \
 |---|---|
 | RTX 3060/3070/3080/3090（GA10x） | `sm_86` |
 | RTX 4060/4070/4080/4090（AD10x） | `sm_89` |
+
+Ada（sm_89）沒有自己的 shim cubin；要給 Ada 用得手動設 `SHIM_ARCH=sm_86`。這個組合沒有建過也沒有跑過的記錄。
 
 注意：`llama-server` 需要在 cmake 階段下載 UI 資源（需要網路）。`llama-simple`、`llama-bench` 和 `test-backend-ops` 不需要額外下載。
 
@@ -231,10 +242,12 @@ TINYNV_FW_DIR="$PWD/build/firmware" \
 |---|---|---|
 | `setup.sh` 說找不到映像 | Docker 映像沒拉，或 ID 不符 | 回到步驟 3 |
 | `make gate` 韌體相關測試失敗 | 沒有韌體或 `ICUDA_FW_DIR` 沒設 | 設 `ICUDA_FW_DIR="$PWD/build/firmware"` 或不管（gate 會報 reduced pass） |
-| pipeline link 失敗 "ICUDA_LIB_DIR" | 沒設環境變數 | `export ICUDA_LIB_DIR="$PWD/build"` |
+| pipeline link 失敗 "ICUDA_LIB_DIR" | 沒設環境變數 | `export ICUDA_LIB_DIR="$PWD/build/sm86"`（先照步驟 8 build 出 `build/sm86` 的三個 archive） |
 | `llama-simple` 說 "no GPU: null device" | socket 路徑錯或服務沒跑 | 檢查 `TINYNV_SOCKET` 和 `launchctl print` |
-| "this binary carries sm_120 code" | cubin arch 和卡不符 | pipeline 的 `--arch` 要和你的卡相符（RTX 3060 用 `sm_86`） |
+| "this binary carries sm_120 code" | cubin arch 和卡不符：pipeline 的 `--arch` 不對，或 `ICUDA_LIB_DIR` 指到預設 `SHIM_ARCH=sm_120` build 的 archive | pipeline 的 `--arch` 要和你的卡相符（RTX 3060 用 `sm_86`），`ICUDA_LIB_DIR` 指到用 `SHIM_ARCH=sm_86` build 的 `build/sm86` |
 | DART fault / panic | 匯流排主控沒被清除 | 不要繞過 icudad 直接跟 TinyGPU 溝通 |
+| `sh tools/preflight.sh` 印出 `VERDICT: ABORT`，原因是 `a new dext instance since the record`（例如重開機後） | dext 實例比上次的記錄新。每次開機都會起新的 dext 實例；同一次開機內出現，代表卡重新列舉過。括號裡會寫是哪一種 | 先由人確認原因（為什麼重開機、卡有沒有被重插）。沒問題才跑 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight |
+| preflight 說 `DART error data ABSENT but a snapshot exists`，ABORT 原因是 `nub re-enumerated since the DART snapshot` | 記下 DART 快照之後，nub 重新列舉過 | 先由人看過，再跑 `sh tools/dart-stale.sh --clear`，然後再跑一次 preflight。`--clear` 會刪掉 DART 快照和 dext 實例記錄。dext 實例記錄會在下一次 preflight 自動重新記錄；DART 快照不會，只有 `sh tools/dart-stale.sh "<原因>"` 才會寫。只在 preflight 自己要求時才跑；原因是 `new DART error data` 時不要跑 |
 
 ## Tensor unlock（選用，GPL-2.0-only）
 
@@ -244,8 +257,8 @@ GA10x 消費級卡的 tensor core 被韌體限速。tensor unlock 用 SEC2 explo
 # 只 build libicuda（含 tensor unlock）
 nice -n 19 make -j2 B=build/tensor TENSOR_UNLOCK=1 libicuda
 
-# shim 不受 tensor unlock 影響，複製過來即可
-cp build/libicudart.a build/libicublas.a build/tensor/
+# shim 不受 tensor unlock 影響，從步驟 8 的 build/sm86 複製過來即可
+cp build/sm86/libicudart.a build/sm86/libicublas.a build/tensor/
 ```
 
 pipeline link 時用 `ICUDA_LIB_DIR="$PWD/build/tensor"` 即可。執行時設 `TINYNV_TENSOR_UNLOCK=1`。
