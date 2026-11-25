@@ -64,6 +64,7 @@ running Make or the pipeline. Run `bash toolchain/build-driver-fixtures.sh` befo
 | Other enclosures and Macs' other ports | untested |
 | GSP-RM versions other than 570.144 | refused by the hash pins |
 | `test-backend-ops` and `llama-server` (`-np 4`) | run on the card 2026-11-25 (iCuda `4133cc9`, through the resident LaunchAgent): test-backend-ops 20588/20588 on CUDA0 with 7072 cases skipped as not supported by ggml-cuda; llama-server 12/12 requests with 4 concurrent, its default log shows neither the device nor the offload line; a rerun with `-v` shows `using device CUDA0 (GA106 (sm_86))` and `offloaded 25/25 layers to GPU` (logs in ~/icuda-card-logs/icuda-dverify/20261125-212502) |
+| `llama-server --cache-ram` (prompt cache in Mac RAM) | run on the card 2026-11-26 (iCuda `db99cd2`, Qwen2.5-7B Q4_K_M, one slot, 3 runs per length; logs `~/icuda-card-logs/icuda-cacheram/20261126-001637`): one generated token per request; a cache hit restored the prompt's KV from Mac RAM at about 2.4–2.7 GB/s (server log times) and took 120 / 385 / 736 ms at 2048 / 8192 / 16384 tokens, against 961 / 4339 / 10082 ms for a full prefill on the card; 9/9 hits, each giving the same token as the full prefill; 0 kernel fault lines |
 | Other programs (whisper.cpp, cuBLAS users) | untested |
 | Models other than the two above, and larger contexts | untested (8B–14B are planned for phase 3) |
 | Several CUDA processes at the same time | not supported (phase 3) |
