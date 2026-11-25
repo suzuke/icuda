@@ -27,7 +27,7 @@ NVIDIA open-gpu-kernel-modules (MIT/GPL dual-licensed; used under MIT)
 Not distributed here, fetched separately into gitignored paths, each under its own licence:
   NVIDIA GSP firmware from linux-firmware (NVIDIA's firmware licence, redistributable unmodified)
   CUDA Toolkit headers (NVIDIA CUDA Toolkit EULA)
-  llama.cpp / ggml (MIT) and stable-diffusion.cpp (MIT), cloned at pinned commits
+  llama.cpp / ggml (MIT), cloned at a pinned commit
 
 iCuda builds compiled GPU code locally with the NVIDIA CUDA Toolkit. This repository ships no compiled GPU
 code. iCuda is not affiliated with or endorsed by NVIDIA.

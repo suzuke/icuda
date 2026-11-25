@@ -67,9 +67,10 @@ committed (M15), and the null device requires explicit opt-in (M11).
 
 Update 2026-11-25: A/B and D fix status checked against `b85ca96`, and the critical and high rows of each table then
 attacked by a fresh-context verifier (docs/audit/A-B-status.md, docs/audit/D-status.md). The fixes were made during the import of
-2026-11-19/20; this is the tabulation and a re-check by reading. Open: D-H5 and D-H9 (both partly fixed), D-M5, D-M6,
-A/B M8 (latent), the two `connect()` calls without a deadline under A/B H2 (unverified), and `tinynv_module_unload`
-running without `g_lock` (found in this check, not in the audit).
+2026-11-19/20; this is the tabulation and a re-check by reading. D-H5, D-H9 and `tinynv_module_unload` running
+without `g_lock` (found in this check, not in the audit) were then fixed the same day, on the fake exec only (merge
+`a259fa1`). Open: D-M5, D-M6, A/B M8 (latent), and the two `connect()` calls without a deadline under A/B H2
+(unverified).
 
 ## Must be settled before any public release
 

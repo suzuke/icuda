@@ -167,6 +167,10 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 ICUDA_BMCLEAR_REAL_OK=1 test/car
 啟動方式、run.pid、DONE、watch 指令都和前兩階段相同。資料夾名稱是 `logs/card-fault-<時間>-killicudad/`。
 **如果機器上裝了 icudad 的 LaunchAgent，先不要跑**：preflight 那一步看到 `icuda-supervise` 或 `icuda-bmclear` 在執行就會拒絕。
 
+**2026-11-25 補記：** 這一階段在 2026-11-23 跑過兩次，兩次都在 kill 之後不久出現一筆被忽略的 DART 事件，所以依本腳本的規則都不算通過。
+在 dext 修掉之前，這是預期的結果，腳本的規則維持不變。第二次執行前事先定下的判讀規則記在
+[card-run-rules.md](card-run-rules.md)，結果記在 [roadmap.md](roadmap.md)。
+
 **過程中看什麼：** icudad 死掉到清除完成之間，kernel 可能出現 DART 錯誤行；腳本保守地將 kill 同秒起的錯誤都判為失敗。
 mock 排練中，supervisor 觀察到 icudad 死亡後 0 ms 開始派送清除，整個清除不到 10 ms；這不包含觀察死亡之前的延遲。
 真卡上要等伺服器先結束 icudad 的 session，才會開始服務清除，這段時間還沒量過，

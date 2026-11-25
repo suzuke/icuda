@@ -251,7 +251,8 @@ TINYNV_FW_DIR="$PWD/build/firmware" \
 
 ## Tensor unlock（選用，GPL-2.0-only）
 
-GA10x 消費級卡的 tensor core 被韌體限速。tensor unlock 用 SEC2 exploit 解除限制，FP16 加速約 1.46 倍。
+GA10x 消費級卡的 tensor core 被韌體限速。tensor unlock 用 SEC2 exploit 解除限制。2026-11-18 在測試機的 RTX 3060 上以 macuda
+實測 FP16 GEMM 的速度比：4096³ 為 1.45 倍、8192³ 為 1.44 倍、2048³ 為 1.10 倍。iCuda 移植後的版本（`TENSOR_UNLOCK=1`）還沒有上卡的記錄。
 
 ```sh
 # 只 build libicuda（含 tensor unlock）
