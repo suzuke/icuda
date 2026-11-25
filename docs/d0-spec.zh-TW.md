@@ -25,5 +25,8 @@
 
 - dext：`com.apple.developer.driverkit` 與 `com.apple.developer.driverkit.transport.pci`；正式簽署與散布需要 Apple 授權及相應 provisioning。`dext/ICudaD0.entitlements` 的 PCI array 格式／範圍是**推論，尚未取得 Apple 確認**，不可視為有效權限。
 - probe：`com.apple.developer.driverkit.userclient-access` 列出 dext bundle ID（比照 `macuda/docs/driver/architecture.md:23`）；需要對應簽署／profile。裝有 dext 的宿主 app 還需 system-extension 安裝 entitlement `com.apple.developer.system-extension.install`、有效簽署與 Apple 所需核准；本版沒有宿主 app 或提交程式。
-- 研究文件引用 Apple 的開發流程，指出未取得 entitlement 的本機開發涉及 SIP off 與 `systemextensionsctl developer on`（`docs/roadmap.md:51`）；這些是 owner 的決定，是否適用此機器與簽署組合要依 Apple 當時文件確認。`allow-any-userclient-access` 是開發用寬鬆選項，非本版要求；本版不宣稱它可替代正式授權。
+- 本機開發的兩條路（2026-11-25 查證，`docs/roadmap.md` 的 D0 列）：
+  - **development entitlement**：Apple DTS（Kevin Elliott，2025-10）在 https://developer.apple.com/forums/thread/795835 表示已有 development-only 的 PCI DriverKit entitlement，portal 上名為 "DriverKit PCI (development)"；其 `IOPCIPrimaryMatch` 為 `0xFFFFFFFF&0x00000000`（任何 vid/pid），刻意不匹配內建硬體。Apple 沒有明說用它就不必關 SIP，只在 2025-08 把它稱為比關閉 SIP 更「elegant」的流程；Apple 文件說關閉 SIP 會略過 notarization 檢查，所以 SIP 開著時 development 簽署的 dext 能否載入，未查證。需要哪種 Apple 帳號（Program 會員或免費帳號）、portal 上是否人人可見，也未查證。另有 "DriverKit Allow Any UserClient (development)"（https://developer.apple.com/forums/thread/806493）。
+  - **沒有 profile**：同一討論串（2025-08）Apple 說可以「disabling SIP (and possibly AMFI)」；Apple 文件（debugging-and-testing-system-extensions）只寫關閉 SIP。`csrutil enable --without debug`、`csrutil allow-research-guests enable` 能否代替，沒有 Apple 來源。
+  - 兩條都是 owner 的決定。`allow-any-userclient-access` 是開發用寬鬆選項，非本版要求；本版不宣稱它可替代正式授權。
 - 本次只做 unsigned 編譯；沒有更動 SIP、開發者模式、簽署身分、憑證、profile、系統擴充或安裝位置。
