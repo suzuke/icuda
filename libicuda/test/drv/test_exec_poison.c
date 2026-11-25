@@ -192,6 +192,8 @@ static void arm_staged(void) {
   r = tinynv_exec_reached_ce(ex, 1);
   CHECK(r == -1 && poisoned_says("ce query"), "staged: a copy-channel query on the poisoned exec returned %d", r);
   CHECK(h_doorbells == rung, "staged: the copy-channel query rang %d doorbell(s)", h_doorbells - rung);
+  CHECK(tinynv_exec_wait_ce(ex, 1, 1.0) == -1 && poisoned_says("ce wait") && h_doorbells == rung,
+        "staged: a copy-channel wait on the poisoned exec rang %d doorbell(s)", h_doorbells - rung);
   CHECK(tinynv_exec_idle(ex) == -1 && h_doorbells == rung, "staged: idle on the poisoned exec rang %d doorbell(s)",
         h_doorbells - rung);
   ex->ce_route = 0;

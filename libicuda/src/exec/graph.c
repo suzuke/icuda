@@ -77,12 +77,22 @@ int tinynv_exec_graph_launch(tinynv_exec_t *ex, tinynv_graph_rec_t *r) {
 
     if (ex->graph_pace && k >= 2) {
       double t0 = exi_now();
+      ex->defer_ring = 0;
       if (exi_ring(ex)) return -1;
       double next_probe = t0 + PROBE_AFTER_S;
       while (exi_sem_read_slot(ex, 0) < at0 + (uint64_t)k - 2) {
         double t = exi_now();
-        if (t >= next_probe) { next_probe = t + PROBE_EVERY_S; if (tinynv_gpu_probe(ex->g, "a paced chain's health check")) return -1; }
-        if (t - t0 > 2.0) return tinynv_fail("the resident token's chain %d did not release in 2 s", k - 2);
+        if (t >= next_probe) {
+          next_probe = t + PROBE_EVERY_S;
+          if (tinynv_gpu_probe(ex->g, "a paced chain's health check")) {
+            char why[200];
+            snprintf(why, sizeof why, "%s", tinynv_last_error());
+            return exi_poison(ex, "a paced replay stopped with %d of its %d chains handed over (%s)", k, r->nchains, why);
+          }
+        }
+        if (t - t0 > 2.0)
+          return exi_poison(ex, "the resident token's chain %d did not release in 2 s, with %d of its %d chains handed over",
+                            k - 2, k, r->nchains);
       }
     }
     uint32_t want = 48u + (k == 0 ? (8u + qdw) * (uint32_t)r->nchains : 0u) + (ex->profile ? 16u : 0u);
