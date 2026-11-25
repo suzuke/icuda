@@ -375,6 +375,7 @@ tinynv_status_t tinynv_init(void) {
   if (sock && !*sock) sock = NULL;
 
 
+  // port: pci_sysfs.c (Linux, TINYNV_PCI) is not ported (audit A-B: do not import).
   if (sock && icd_open_tinygpu(sock, &g_dev.pci) == ICD_OK) g_dev.has_pci = 1;
   else if (sock) tinynv_fail("%s", icd_last_error());
 

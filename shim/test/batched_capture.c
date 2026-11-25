@@ -1,4 +1,4 @@
-// Origin: macuda cuda-shim/test/batched_capture.c @ 4dfe821.
+// Origin: macuda cuda-shim/test/batched_capture.c @ 4dfe821. Audit E/F: ported test (icudart_/icublas_ names; TF32 math mode set as ggml does (M6)).
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>

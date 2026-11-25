@@ -3,7 +3,7 @@
 
 #ifndef TINYNV_NV_STRUCTS_H
 #define TINYNV_NV_STRUCTS_H
-// These are NVIDIA's, from open-gpu-kernel-modules at the pinned commit.
+// These are NVIDIA's, from open-gpu-kernel-modules at the pinned commit. They are re-declared here rather than included.
 #include <stdint.h>
 #include <stddef.h>
 

@@ -1,4 +1,5 @@
 // Origin: macuda cuda-shim/spike/tinycudart_compat.h @ 4dfe821.
+// Not in the audit's file table ("Out of scope but a dependency", docs/build.md ICUDA_COMPAT_H); carried over unchanged apart from this header.
 #pragma once
 #include <cuda_runtime.h>
 extern "C" {

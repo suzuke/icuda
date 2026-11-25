@@ -1,4 +1,5 @@
 // Origin: macuda cuda-shim/libtinycudart/hostpool.h @ 4dfe821.
+// Port: names prefixed icudart_ and hidden (audit L14); otherwise as macuda.
 #ifndef ICUDART_HOSTPOOL_H
 #define ICUDART_HOSTPOOL_H
 #include <stddef.h>

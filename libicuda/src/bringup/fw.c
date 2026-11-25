@@ -7,7 +7,7 @@
 #include "fw.h"
 #include "tinynv_internal.h"
 #include "sha256.h"
-#include "../exe_path.h"
+#include "../exe_path.h"   // port: libicuda/src/exe_path.h, kept verbatim
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>

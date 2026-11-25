@@ -1,4 +1,4 @@
-// Origin: macuda cuda-shim/test/cublas_contract.c @ 4dfe821.
+// Origin: macuda cuda-shim/test/cublas_contract.c @ 4dfe821. Audit E/F: ported test (unchanged).
 #include <stdio.h>
 #include <stdint.h>
 #include <cuda_runtime_api.h>

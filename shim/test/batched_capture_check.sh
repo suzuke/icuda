@@ -1,4 +1,5 @@
 #!/bin/sh
+# Origin: macuda cuda-shim/test/batched_capture_check.sh @ 4dfe821. Audit E/F: ported test (unchanged).
 
 
 # Origin: macuda cuda-shim/test/batched_capture_check.sh @ 4dfe821.
