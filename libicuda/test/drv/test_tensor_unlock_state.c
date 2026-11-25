@@ -11,6 +11,7 @@ int main(void) {
   CHECK(tinynv_feat_block_responds(0x88888888), "unlocked FEAT witness responds");
   CHECK(!tinynv_feat_block_responds(UINT32_MAX), "all-ones FEAT witness rejected");
   CHECK(!tinynv_feat_block_responds(TINYNV_FEAT_BADF), "BADF FEAT witness rejected");
+  CHECK(tinynv_feat_block_responds(0), "zero FEAT witness responds");
 
   CHECK(tinynv_tensor_poll_status(0xffffff8f, 0x51000104, 0, 0) == TINYNV_TENSOR_POLL_WAIT,
         "closed PLM continues polling");
@@ -26,6 +27,10 @@ int main(void) {
         "closed PLM expires at deadline");
   CHECK(tinynv_tensor_poll_status(UINT32_MAX, UINT32_MAX, 0, 1) == TINYNV_TENSOR_POLL_FEAT_UNREADABLE,
         "unreadable MMIO is not accepted at deadline");
+  CHECK(tinynv_tensor_poll_status(0xffffff8f, 0x51000104, 1, 1) == TINYNV_TENSOR_POLL_HALTED,
+        "halted takes priority over timeout");
+  CHECK(tinynv_tensor_poll_status(UINT32_MAX, 0x51000104, 1, 0) == TINYNV_TENSOR_POLL_OPEN,
+        "open PLM takes priority over halted");
 
   CHECK(tinynv_tensor_selectors_match(0x88888888, 8, 0x88888888, 8, 0), "unlock selectors/readout accepted");
   CHECK(tinynv_tensor_selectors_match(0, 0, 0, 0, 0x00400080), "disabled selectors/fused readout accepted");
@@ -39,6 +44,7 @@ int main(void) {
   CHECK(!tinynv_tensor_plm_restore_matches(0xffffff8f, 0xffffffff), "unexpected open PLM rejected");
   CHECK(!tinynv_tensor_plm_restore_matches(0xffffffef, 0xffffff8f), "unexpectedly closed PLM rejected");
   CHECK(!tinynv_tensor_plm_restore_matches(0xffffff8f, TINYNV_FEAT_BADF), "BADF PLM readback rejected");
+  CHECK(tinynv_tensor_plm_restore_matches(UINT32_MAX, UINT32_MAX), "already-open PLM stays open");
 
   CHECK(tinynv_tensor_retry_after_reset(1, 1, 1, 3), "pending transaction retries before limit");
   CHECK(!tinynv_tensor_retry_after_reset(1, 1, 3, 3), "pending transaction stops at limit");
