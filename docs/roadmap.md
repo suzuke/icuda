@@ -121,9 +121,9 @@ macuda checkout runs a model.
   Thunderbolt at about 2.4–2.7 GB/s (896 MiB at 16384 tokens in 350 ms) and answers in 0.07–0.13 of a full prefill's
   time. The same model's prefill on the Mac's Metal (llama-bench, same pinned llama.cpp, machine load 4–7) took 2.65 /
   13.98 / 49.1 s at 2048 / 8192 / 16384 tokens, against 0.92 / 4.17 / 9.72 s on the card (server prompt time). Decode is about equal (Mac
-  13.4–14.9 ms per token, card about 16). So for a model that fits in 12 GB the simple setup is the whole model on the
+  13.4–14.9 ms per token, card about 16 from a macuda record, not measured on iCuda). So for a model that fits in 12 GB the simple setup is the whole model on the
   card with `--cache-ram` as a large KV store in Mac RAM; splitting prefill (card) from decode (Mac) gains little over
-  that and is not planned. Not measured: other models, `-ctk/-ctv` quantised caches, `--slot-save-path` to disk, and
+  that; recommended against for now (2026-11-26, not an owner decision). Not measured: other models, `-ctk/-ctv` quantised caches, `--slot-save-path` to disk, and
   loading a CUDA-saved state into Metal.
 
 ### Phase 4 — beyond TinyGPU's limits
