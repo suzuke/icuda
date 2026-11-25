@@ -408,6 +408,7 @@ test-tsan: verify-driver-fixtures
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/drv/test_exec_threads $(BT)/drv/test_null_threads
 	TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_exec_threads
 	TINYNV_SOCKET= TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_null_threads "$(DRIVER_FIXTURE_DIR)/spike/vecadd.sm86.cubin" 2>$(BT)/null_threads.log
+	TINYNV_SOCKET= TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_null_threads "$(DRIVER_FIXTURE_DIR)/spike/vecadd.sm86.cubin" unload 2>$(BT)/null_threads_unload.log
 
 
 	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/icudad $(BT)/owntest

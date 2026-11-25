@@ -506,22 +506,25 @@ tinynv_status_t tinynv_module_load(tinynv_device_t d, const void *cubin, size_t 
 
 static int module_drained(tinynv_module_t m) {
   if (!m->is_loaded || m->dev->torn_down || !m->dev->booted) return 0;
-  return tinynv_exec_idle(&m->dev->exec);
+  return tinynv_exec_idle_yield(&m->dev->exec);
 }
 int (*tinynv_module_unload_drain)(tinynv_module_t) = module_drained;
 
 
 tinynv_status_t tinynv_module_unload(tinynv_module_t m) {
   if (!m) return TINYNV_ERR_INVALID;
+  pthread_mutex_lock(&g_lock);
   if (tinynv_module_unload_drain(m)) {
     char why[256];
     const char *said = tinynv_last_error();
     snprintf(why, sizeof why, "%s", strcmp(said, "no error") ? said : "the drain recorded no reason");
     tinynv_fail("module unload REFUSED: the device did not drain (%s), so a kernel from this module may still be "
                 "running; the module, its code and its kernels stay loaded - unload it again once the device is idle", why);
+    pthread_mutex_unlock(&g_lock);
     return TINYNV_ERR_DRIVER;
   }
   if (m->is_loaded && !m->dev->torn_down) tinynv_exec_unload(&m->dev->gpu.mm, &m->loaded);
+  pthread_mutex_unlock(&g_lock);
   tinynv_cubin_free(&m->cubin);
   free(m->image);
   free(m->host_image);

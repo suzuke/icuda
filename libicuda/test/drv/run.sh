@@ -82,7 +82,7 @@ run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass
 run test_null_threads pass -- "$s/vecadd.sm86.cubin"
-run test_null_threads xfail D-unload -- "$s/vecadd.sm86.cubin" unload
+run test_null_threads pass -- "$s/vecadd.sm86.cubin" unload
 run test_shim_api pass -- "$s/vecadd.sm86.cubin"
 run test_crash_gate pass -- control
 run test_crash_gate pass -- refuse
