@@ -151,7 +151,7 @@ tinynv_free_boot_mem (mmu.c:308-313) calls `memset(m, 0, sizeof(*m))` and sets `
 
 The design uses a "witness register" pattern: the PLM value 0xFFFFFFFF means "open" in hardware, but could also indicate a transport failure. The witness register (FEAT_SS0) is read alongside PLM. tinynv_tensor_poll_status checks `tinynv_feat_block_responds(witness)` first; if the witness is 0xFFFFFFFF (transport failure signature), the function returns FEAT_UNREADABLE rather than OPEN. This correctly distinguishes a true PLM-open (PLM=0xFFFFFFFF, witness=valid) from a wholesale transport failure (PLM=0xFFFFFFFF, witness=0xFFFFFFFF).
 
-The residual risk (TU-H1) is a single-register corruption where PLM alone returns 0xFFFFFFFF but the witness is valid.
+The residual risk (TU-H1) is a single-register corruption where PLM alone returns 0xFFFFFFFF but the witness is valid. Post-audit research (2026-11-25) clarified the mechanism: random bit-flips are effectively ruled out by PCIe LCRC (mandatory on every TLP) and optional ECRC. The real vector is a **PCIe completion timeout (CTO)**: if the GPU fails to answer a read in time, the root complex synthesizes 0xFFFFFFFF as a successful bus transaction — the error is only visible in AER sideband status bits that the driver must explicitly poll. Thunderbolt tunnels PCIe TLPs verbatim and adds no extra integrity layer, so the same CTO risk applies over the Razer Core X V2. The TU-H1 fix (PLM confirmation re-read) directly mitigates this: a CTO on the first read is extremely unlikely to repeat on the immediate second read of the same register. Sources: PCIe spec LCRC/ECRC, AMD QDMA completion-timeout documentation, Linux pci_ops.read() CTO behavior, Apple developer forum AER-on-TB confirmation.
 
 ## GA106 sticky PLM exception -- ASSESSED
 
@@ -161,6 +161,8 @@ tensor_unlock_state.h:39 accepts the transition 0xffffff8f -> 0xffffffef on PLM 
 - Both are plausible closed-gate PLM values (most bits set, a few control bits differ).
 
 The test at test_tensor_unlock_state.c:41 verifies that 0xffffff8f -> TINYNV_FEAT_BADF is rejected, confirming the exception is narrowly scoped.
+
+Post-audit research (2026-11-25): the sticky-bit quirk has been observed **only on GA106** (RTX 3060). No upstream project (nv-uefi-unlocker, cmpunlocker, vgpu_unlock) documents per-SKU PLM readback behavior or performs restore verification at all — the macuda codebase comment is the sole source. GA107 is absent from all compatibility tables; GA102 and GA104 compatibility reports exist but do not log PLM readback after restore. The FEAT registers at 0x00823800 are entirely undocumented by NVIDIA. The hardcoded exception is the right shape: accept a known-safe mismatch, reject everything else. The behavior may be fuse- or stepping-dependent rather than die-dependent. Recommendations: (1) keep the exception GA106-only until tested on other SKUs; (2) the existing stderr log of before/after PLM values accumulates field data; (3) if the driver is tested on GA102/GA104/GA107, record whether bit-6 retention appears and update the exception; (4) consider a device-ID-indexed exception table if more SKUs exhibit different sticky behavior.
 
 ## Test Coverage Assessment
 
