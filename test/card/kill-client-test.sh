@@ -817,7 +817,7 @@ check '[ $rc = 0 ] && has "$D/s3dry.out" "stage 3 (phase 1; only after stage 2 P
 check '[ "$(conns s3dry)" = 0 ] && [ "$(sups s3dry)" = 0 ]' "nothing ran"
 check 'grep "^GPU_PAT=" "$SCRIPT" | grep -q "icuda-supervise|icuda-bmclear"' "an installed supervisor or a running clear makes preflight refuse (GPU_PAT)"
 
-echo "25: stage 3 with the kernel log reader on (the stream split at the clear's mark, log show from it): PASS, 0 lines after"
+echo "25: stage 3 with the kernel log reader on (the stream split at the kill's second, log show from it): PASS, 0 lines from that second"
 start_mock s3k
 run_script s3k ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
 L=$(logdir s3k)

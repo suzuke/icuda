@@ -107,8 +107,8 @@ macuda checkout runs a model.
   which, so each new program starts with an offline link and coverage run.
   Coverage read 2026-11-25 for `llama-server` and `test-backend-ops` (by reading source and symbols; nothing run):
   both link, with no API missing; of the 84 they use, 42 are complete, 35 partial, 7 stub. No API has to be added
-  before their first card run. What the card run should look at: `test-backend-ops` first (it covers the partial
-  cuBLAS paths); then `llama-server --parallel 4`, whose changing batch shapes update CUDA graphs far more often than
+  before their first card run. What the card run should look at: `test-backend-ops` first (it reaches the partial
+  cuBLAS paths used on sm_86: Strsm, batched Sgemm, GemmEx); then `llama-server --parallel 4`, whose changing batch shapes update CUDA graphs more often than
   the fixed shapes run so far; and its prompt cache, which may call the `cudaHostRegister` stub (ggml then falls back
   to plain copies; `--cache-ram 0` turns that path off for a comparison). `GGML_CUDA_GRAPH_OPT=1` is unsupported
   ([support.md](support.md)).
