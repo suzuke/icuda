@@ -288,6 +288,8 @@ int tinynv_flcn_init_sw(tinynv_gpu_t *g) {
 }
 
 
+// Note the padding rule, which is the oracle's and is reproduced rather than corrected: four zero bytes are
+// appended unconditionally, so a payload that is already a multiple of four still grows.
 static int kfsp_send_msg(tinynv_gpu_t *g, uint32_t nvdm_type, const void *payload, size_t len) {
   tinynv_dev_t *d = &g->dev;
   uint8_t buf[FSP_MAX_MSG];

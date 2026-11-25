@@ -1,4 +1,4 @@
-// Origin: macuda cuda-shim/test/splitk_dispatch.c @ 4dfe821.
+// Origin: macuda cuda-shim/test/splitk_dispatch.c @ 4dfe821. Audit E/F: ported test (icublas_ names; the split counters' zeroing is recorded during a capture, so the ON capture holds a fill).
 #include <stdio.h>
 #include <stdint.h>
 #include <cuda_runtime_api.h>

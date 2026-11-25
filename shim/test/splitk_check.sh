@@ -1,4 +1,5 @@
 #!/bin/sh
+# Origin: macuda cuda-shim/test/splitk_check.sh @ 4dfe821. Audit E/F: ported test (env -u for the socket; the ON capture records the counters' zeroing: 1 fill, 3 nodes).
 
 
 # Origin: macuda cuda-shim/test/splitk_check.sh @ 4dfe821.

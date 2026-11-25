@@ -2,6 +2,7 @@
 
 
 // Ops keep macuda's semantics under the status-returning interface
+// Matching is semantic, not positional, exactly as in macuda.
 #include "../include/icuda_replay.h"
 #include "internal.h"
 #include <errno.h>

@@ -1,4 +1,4 @@
-// Origin: macuda cuda-shim/test/link_smoke.c @ 4dfe821.
+// Origin: macuda cuda-shim/test/link_smoke.c @ 4dfe821. Audit E/F: ported test (icudart_ hostpool names; cudaHostUnregister reports HostMemoryNotRegistered (L-row); capture on a created stream and GetNodes reports the real nodes (M5)).
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
