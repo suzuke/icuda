@@ -78,6 +78,9 @@ run test_exec_life pass -- pace
 run test_exec_life pass -- dlstage
 run test_exec_life pass -- zerostage
 run test_exec_life pass -- kstage
+run test_exec_life xfail D-H9-sync -- syncdl
+run test_exec_life xfail D-H9-sync -- synczero
+run test_exec_life xfail D-H9-sync -- syncup
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass

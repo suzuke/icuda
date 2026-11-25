@@ -385,6 +385,54 @@ static void arm_kstage(void) {
   h_retire_now();
 }
 
+static void claim_after(tinynv_exec_t *ex, const char *arm, void *(*late)(void *)) {
+  pthread_t t;
+  pthread_create(&t, NULL, late, NULL);
+  double t0 = tinynv_now_s();
+  int rc = tinynv_exec_stage_claim(ex);
+  double took = tinynv_now_s() - t0;
+  if (!rc) memset(stage_buf, 0x77, LATE_BYTES);
+  pthread_join(t, NULL);
+  CHECK(rc == 0, "%s: the claim after the late work landed failed: %s", arm, tinynv_last_error());
+  CHECK(took >= 0.25, "%s: the claim returned after %.3f s, while the timed-out work still owned stage 0", arm, took);
+}
+
+static void arm_syncdl(void) {
+  tinynv_exec_t *ex = life();
+  ex->sync = 1;
+  h_retire = 1;
+  static uint8_t out[LATE_BYTES];
+  int rc = tinynv_exec_download(ex, out, 0x700000, sizeof out);
+  CHECK(rc == -1 && !ex->poisoned, "syncdl: a download whose copy never landed returned %d (poisoned %d)", rc, ex->poisoned);
+  claim_after(ex, "syncdl", late_write);
+  CHECK(stage_is(0x77), "syncdl: stage 0 holds the late download's bytes where the next claimant wrote its own");
+  h_retire_now();
+}
+
+static void arm_synczero(void) {
+  tinynv_exec_t *ex = life();
+  ex->sync = 1;
+  h_retire = 1;
+  int rc = tinynv_exec_zero(ex, 0x900000, LATE_BYTES);
+  CHECK(rc == -1 && !ex->poisoned, "synczero: a zero whose copy never landed returned %d (poisoned %d)", rc, ex->poisoned);
+  claim_after(ex, "synczero", late_read);
+  CHECK(seen_is(0), "synczero: the late zero's copy read the next claimant's bytes from stage 0, not zeros");
+  h_retire_now();
+}
+
+static void arm_syncup(void) {
+  tinynv_exec_t *ex = life();
+  ex->sync = 1;
+  h_retire = 1;
+  static uint8_t up[LATE_BYTES];
+  memset(up, 0x55, sizeof up);
+  int rc = tinynv_exec_upload(ex, 0x800000, up, sizeof up);
+  CHECK(rc == -1 && !ex->poisoned, "syncup: an upload whose copy never landed returned %d (poisoned %d)", rc, ex->poisoned);
+  claim_after(ex, "syncup", late_read);
+  CHECK(seen_is(0x55), "syncup: the late upload's copy read the next claimant's bytes from stage 0, not its own");
+  h_retire_now();
+}
+
 static void arm_pace(void) {
   tinynv_exec_t *ex = life();
   ex->graph_pace = 1;
@@ -422,6 +470,9 @@ int main(int argc, char **argv) {
   NAMED("dlstage") arm_dlstage();
   NAMED("zerostage") arm_zerostage();
   NAMED("kstage") arm_kstage();
+  NAMED("syncdl") arm_syncdl();
+  NAMED("synczero") arm_synczero();
+  NAMED("syncup") arm_syncup();
   printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
