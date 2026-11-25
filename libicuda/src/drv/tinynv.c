@@ -816,7 +816,7 @@ static tinynv_status_t download_by_kernel(tinynv_stream_t s, void *dst, uint64_t
     if (rc == TINYNV_OK)
       rc = launch_locked(s, d->download_kernel, (unsigned)blocks, 1, 1, d->download_block, 1, 1, 0, params,
                          (size_t)info.params[2].offset + 8, 1);
-    if (rc == TINYNV_OK && tinynv_exec_idle(&d->exec)) rc = TINYNV_ERR_DRIVER;
+    if (rc == TINYNV_OK && tinynv_exec_stage_idle(&d->exec)) rc = TINYNV_ERR_DRIVER;
     if (rc == TINYNV_OK) {
       tinynv_note_host_write(p + off, (size_t)chunk, "download by kernel: stage -> caller");
       memcpy(p + off, tinynv_exec_stage_host(&d->exec), (size_t)chunk);

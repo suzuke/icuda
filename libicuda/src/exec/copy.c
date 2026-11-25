@@ -89,6 +89,7 @@ int tinynv_exec_stage_claim(tinynv_exec_t *ex) {
   if (ex->stage_pend[0]) ex->claim_ext_blocked++;
   return stage_claim(ex, 0);
 }
+int tinynv_exec_stage_idle(tinynv_exec_t *ex) { return tinynv_exec_idle(ex); }
 
 int tinynv_exec_upload(tinynv_exec_t *ex, uint64_t dst_va, const void *src, size_t n) {
   if (exi_refuse(ex)) return -1;

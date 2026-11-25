@@ -75,6 +75,9 @@ run test_exec_poison pass -- staged
 run test_submit_fail pass
 run test_exec_life pass
 run test_exec_life pass -- pace
+run test_exec_life xfail D-H9 -- dlstage
+run test_exec_life xfail D-H9 -- zerostage
+run test_exec_life xfail D-H9 -- kstage
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass

@@ -478,6 +478,7 @@ void tinynv_exec_set_internal(tinynv_exec_t *ex, int on);
 
 
 int tinynv_exec_stage_claim(tinynv_exec_t *ex);
+int tinynv_exec_stage_idle(tinynv_exec_t *ex);
 uint64_t tinynv_exec_stage_va(const tinynv_exec_t *ex);
 void *tinynv_exec_stage_host(const tinynv_exec_t *ex);
 size_t tinynv_exec_stage_bytes(void);

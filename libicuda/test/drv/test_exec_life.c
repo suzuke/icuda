@@ -4,6 +4,7 @@
 #include "mmu.h"
 #include "qmd.h"
 #include "submit.h"
+#include <time.h>
 #ifndef TEARDOWN
 #define TEARDOWN tinynv_exec_put_down
 #endif
@@ -316,6 +317,74 @@ static void arm_qmd(void) {
   }
 }
 
+void tinynv_queue_state(tinynv_gpu_t *g, tinynv_queue_t *q, uint32_t *get, uint32_t *put, uint64_t *published) {
+  (void)g; (void)q; *get = *put = 0; *published = 0;
+}
+uint64_t tinynv_ring_entry(uint64_t cmdbuf_va, uint32_t dwords) { return cmdbuf_va | dwords; }
+uint64_t tinynv_ring_entry_read(tinynv_gpu_t *g, tinynv_queue_t *q, uint64_t slot) { (void)g; (void)q; (void)slot; return 0; }
+
+#define LATE_BYTES 8192
+static uint8_t late_seen[LATE_BYTES];
+static void late_nap(void) { struct timespec ts = {0, 300 * 1000 * 1000}; nanosleep(&ts, NULL); }
+static void *late_write(void *arg) { (void)arg; late_nap(); memset(stage_buf, 0xdd, LATE_BYTES); h_retire_now(); return NULL; }
+static void *late_read(void *arg) { (void)arg; late_nap(); memcpy(late_seen, stage_buf, LATE_BYTES); h_retire_now(); return NULL; }
+static int stage_is(int v) { for (int i = 0; i < LATE_BYTES; i++) if (stage_buf[i] != v) return 0; return 1; }
+static int seen_is(int v) { for (int i = 0; i < LATE_BYTES; i++) if (late_seen[i] != v) return 0; return 1; }
+
+static void upload_after(tinynv_exec_t *ex, const char *arm, void *(*late)(void *)) {
+  static uint8_t up[LATE_BYTES];
+  memset(up, 0x55, sizeof up);
+  pthread_t t;
+  pthread_create(&t, NULL, late, NULL);
+  double t0 = tinynv_now_s();
+  int rc = tinynv_exec_upload(ex, 0x800000, up, sizeof up);
+  double took = tinynv_now_s() - t0;
+  pthread_join(t, NULL);
+  CHECK(rc == 0, "%s: the upload after the late work landed failed: %s", arm, tinynv_last_error());
+  CHECK(took >= 0.25, "%s: the upload claimed stage 0 after %.3f s, while the timed-out work still owned it", arm, took);
+}
+
+static void arm_dlstage(void) {
+  tinynv_exec_t *ex = life();
+  h_retire = 1;
+  static uint8_t out[LATE_BYTES];
+  int rc = tinynv_exec_download(ex, out, 0x700000, sizeof out);
+  CHECK(rc == -1 && !ex->poisoned, "dlstage: a download whose copy never landed returned %d (poisoned %d)", rc, ex->poisoned);
+  upload_after(ex, "dlstage", late_write);
+  CHECK(stage_is(0x55), "dlstage: stage 0 holds the late download's bytes where the upload's copy reads its own");
+  h_retire_now();
+}
+
+static void arm_zerostage(void) {
+  tinynv_exec_t *ex = life();
+  h_retire = 1;
+  int rc = tinynv_exec_zero(ex, 0x900000, LATE_BYTES);
+  CHECK(rc == -1 && !ex->poisoned, "zerostage: a zero whose copy never landed returned %d (poisoned %d)", rc, ex->poisoned);
+  upload_after(ex, "zerostage", late_read);
+  CHECK(seen_is(0), "zerostage: the late zero's copy read the upload's bytes from stage 0, not zeros");
+  h_retire_now();
+}
+
+static void arm_kstage(void) {
+  tinynv_exec_t *ex = life();
+  h_retire = 1;
+  CHECK(!tinynv_exec_stage_claim(ex), "kstage: claim: %s", tinynv_last_error());
+  launch(ex, 0xD000);
+  int rc = tinynv_exec_stage_idle(ex);
+  CHECK(rc == -1 && !ex->poisoned, "kstage: a drain whose kernel never finished returned %d (poisoned %d)", rc, ex->poisoned);
+  pthread_t t;
+  pthread_create(&t, NULL, late_write, NULL);
+  double t0 = tinynv_now_s();
+  rc = tinynv_exec_stage_claim(ex);
+  double took = tinynv_now_s() - t0;
+  if (!rc) memset(stage_buf, 0x77, LATE_BYTES);
+  pthread_join(t, NULL);
+  CHECK(rc == 0, "kstage: the claim after the late kernel finished failed: %s", tinynv_last_error());
+  CHECK(took >= 0.25, "kstage: the claim returned after %.3f s, while the timed-out kernel still writes stage 0", took);
+  CHECK(stage_is(0x77), "kstage: stage 0 holds the late kernel's bytes where the next claimant wrote its own");
+  h_retire_now();
+}
+
 static void arm_pace(void) {
   tinynv_exec_t *ex = life();
   ex->graph_pace = 1;
@@ -350,6 +419,9 @@ int main(int argc, char **argv) {
   ARM("putdown") arm_putdown();
   ARM("held") arm_held();
   NAMED("pace") arm_pace();
+  NAMED("dlstage") arm_dlstage();
+  NAMED("zerostage") arm_zerostage();
+  NAMED("kstage") arm_kstage();
   printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
