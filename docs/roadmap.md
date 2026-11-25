@@ -39,11 +39,11 @@ Closed with what userspace can do. On the card, client death and icudad death ne
   attacked by a fresh-context verifier ([audit/A-B-status.md](audit/A-B-status.md), [audit/D-status.md](audit/D-status.md)). The
   fixes date from the import of 2026-11-19/20; this is the tabulation and a re-check by reading, with no test written
   or run. A/B: the critical and four of five highs fixed; H2 fixed except two `connect()` calls in icudad that have
-  no deadline (unverified); M8 open and latent (no backend maps a device BAR today). D: seven of nine highs fixed.
-  Open, and none needs the card to fix: D-H5 (a poisoned exec can still ring a staged batch through
-  `cudaEventQuery`), D-H9 (after a 30 s idle timeout stage 0 is reused while a late kernel may still write it, so a
-  later copy carries wrong bytes), D-M5 (ring capacity, deferred with a bound no code enforces), D-M6 (several waits
-  still hold `g_lock`), and one the audit missed: `tinynv_module_unload` drains and unmaps without `g_lock`.
+  no deadline (unverified); M8 open and latent (no backend maps a device BAR today). D: all nine highs fixed; D-H5,
+  D-H9 and `tinynv_module_unload` (which the audit missed) were fixed 2026-11-25 with red tests first (merge
+  `a259fa1`), on the fake exec only, not on the card. Open: D-M5 (ring capacity, deferred with a bound no code
+  enforces), D-M6 (several waits still hold `g_lock`), and a poisoned exec's `cudaEventQuery` returning OK for an
+  event whose recorded value is 0 (it rings no doorbell).
 - Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. **Soak test PASSED 2026-11-23** (18:00–19:30, owner present; main fdbf98e on the LaunchAgent with owned server and cold helper; rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh; logs ~/icuda-card-logs/icuda-soak/20261123-180022): 846 back-to-back macuda clients through icudad, all exit 0. These were 705 runs of 0.5B q8 at a median 254.8 t/s and 141 runs of 7B q4 at 61.9 t/s. Greedy output was byte-identical within each model, and there were 0 kernel fault lines. Preflight was OK at every 10-minute sample, the dext instance did not change, and no process restarted. After every client the cold helper exited 0 (846 times; the card was already cold each time) and every clear read back off. After warm-up icudad's RSS went from 25.6 MB to 30.8 MB, with fds flat at 15; the server stayed at 15 MB. Not covered: client crashes under load, and the stuck-server, competing-session and dead-supervisor cases.
 
 - Gate re-run 2026-11-25 on `b85ca96`, in a separate worktree with the LaunchAgent service running: PASS, reduced.
@@ -58,7 +58,9 @@ macuda checkout runs a model.
 
 - **Fetch paths.** The network paths of the firmware, llama.cpp and model fetchers have never been run, and there is
   no recorded pull of the pinned CUDA image; the 2026-11-24 card client was built from local copies
-  ([support.md](support.md)). Each needs one run from a clean clone. That needs the network, so it is the owner's run.
+  ([support.md](support.md)), and the clean-clone check of that day ran the fetch scripts against local copies too
+  (commit `fdbf98e` records that the https fetch was not exercised). Each needs one run from a clean clone. That needs
+  the network, so it is the owner's run.
 - **The install guide's link step.** As written until 2026-11-25 the guide built with the default `SHIM_ARCH`
   (sm_120) and handed that build to the sm_86 pipeline; `toolchain/link-llama.sh` does not check the shim's
   architecture, and [first-model.zh-TW.md](first-model.zh-TW.md) says a 3060 cannot run that. The guide now follows
@@ -73,8 +75,10 @@ macuda checkout runs a model.
 - **Stage 3's rule.** `test/card/kill-client.sh` fails on any DART fault from the second of the kill onwards, so it
   fails both 2026-11-23 runs, whose one ignored event is accepted residue (phase 1 above). The rule that passed the
   second run is outside the repository (`~/icuda-card-logs/scripts/stage3b.sh`), and so are the soak's script and
-  rule. Owner's choice: bring the reading rule in, or note beside the repository rule that stage 3 is expected to
-  fail it until the dext fix. The failure message says "after the clear" but the count starts at the kill.
+  rule. Settled 2026-11-25: both rules are recorded, nothing added or dropped, in [card-run-rules.md](card-run-rules.md); the
+  scripts stay outside, because they name this machine's paths and macuda's binaries; the repository rule is left as
+  strict as it is, and stage 3 is expected to fail it until the dext fix. The failure message still says "after the
+  clear" while the count starts at the kill.
 - **Evidence outside the repository.** The card logs this file cites are under `~/icuda-card-logs`. A reader of a
   public repository cannot see them or rerun the soak.
 - **Documents brought up to date on 2026-11-25:** README (it named stable-diffusion.cpp as running and listed an
@@ -96,7 +100,9 @@ macuda checkout runs a model.
 - Status 2026-11-25. `llama-server` and `test-backend-ops` are linked for sm_86 by the pipeline and have not run on
   the card. The `icuda` CLI (row 3 of the table below) is not written; `tools/preflight.sh` already detects a
   re-enumerated card, and the count guard and the persisted state machine of design.zh-TW.md are not there.
-  stable-diffusion.cpp is not ported (`sd` in build.md). Tensor unlock has not run on the card under iCuda.
+  stable-diffusion.cpp is not ported (`sd` in build.md). Tensor unlock was measured on this card with macuda on
+  2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) has no
+  recorded card run yet.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
   which, so each new program starts with an offline link and coverage run.
 
