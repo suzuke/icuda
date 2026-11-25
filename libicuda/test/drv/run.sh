@@ -71,8 +71,10 @@ run test_qmd_hw pass -- $d/reference-hw-sm86.txt
 run test_upload_order pass
 run test_ce_route pass
 run test_exec_poison pass
+run test_exec_poison xfail D-H5 -- staged
 run test_submit_fail pass
 run test_exec_life pass
+run test_exec_life xfail D-H5 -- pace
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass

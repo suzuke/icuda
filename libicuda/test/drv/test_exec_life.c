@@ -316,15 +316,40 @@ static void arm_qmd(void) {
   }
 }
 
+static void arm_pace(void) {
+  tinynv_exec_t *ex = life();
+  ex->graph_pace = 1;
+  static tinynv_graph_rec_t r;
+  static uint8_t heads[3][TINYNV_QMD_BYTES];
+  memset(&r, 0, sizeof r);
+  r.sealed = 1;
+  r.nchains = 3;
+  for (int k = 0; k < r.nchains; k++) {
+    r.chains[k].head_va = 0xE00000ull + 0x1000ull * (uint64_t)k;
+    r.chains[k].tail_va = r.chains[k].head_va;
+    r.chains[k].head_host = heads[k];
+    r.chains[k].n = 1;
+  }
+  double t0 = tinynv_now_s();
+  int rc = tinynv_exec_graph_launch(ex, &r);
+  CHECK(rc == -1 && tinynv_now_s() - t0 >= 1.5, "pace: a replay whose first chain never released returned %d", rc);
+  CHECK(ex->defer_ring == 0, "pace: the pacing timeout left defer_ring set, so later batches go unannounced");
+  CHECK(ex->poisoned, "pace: the replay was left half sent and the exec is not poisoned");
+  CHECK(tinynv_exec_copy(ex, 0x6000, 0x7000, 64) == -1 && strstr(tinynv_last_error(), "poisoned"),
+        "pace: a copy after the half-sent replay is not refused: %s", tinynv_last_error());
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
 #define ARM(name) if (!only || !strcmp(only, name))
+#define NAMED(name) if (only && !strcmp(only, name))
   ARM("graph") arm_graph();
   ARM("slm") arm_slm();
   ARM("load") arm_load();
   ARM("qmd") arm_qmd();
   ARM("putdown") arm_putdown();
   ARM("held") arm_held();
+  NAMED("pace") arm_pace();
   printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
