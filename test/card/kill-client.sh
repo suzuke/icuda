@@ -930,7 +930,7 @@ if [ "$KICUDAD" = 1 ]; then
       kv=$(faults "$D/kern-show-after.log" | wc -l | tr -d ' ')
       say "kernel DART fault lines: $KBEFORE before the kill's second, $ka from that second in the stream, $kv in log show since $KMARK (exit $src3)"
       if [ "$src3" != 0 ]; then KAFTER="unknown (log show failed)"; elif [ "$split_rc" != 0 ]; then KAFTER="unknown (fault timestamp missing or invalid)"; elif [ "$ka" -ge "$kv" ]; then KAFTER=$ka; else KAFTER=$kv; fi
-      { cat "$D/kern-stream-after.log"; faults "$D/kern-show-after.log"; } | head -5 | sed 's/^/  kernel after the clear: /' | cut -c1-200 | block
+      { cat "$D/kern-stream-after.log"; faults "$D/kern-show-after.log"; } | head -5 | sed 's/^/  kernel from the second of the kill: /' | cut -c1-200 | block
     else
       KAFTER="unknown (the kernel log reader died)"
     fi
@@ -945,7 +945,7 @@ if [ "$KICUDAD" = 1 ]; then
   [ "$READ_OK" = yes ] || fails="$fails; the independent read does not show bit 2 clear"
   [ "$PRE_OK" = yes ] || fails="$fails; preflight afterwards did not say VERDICT: OK"
   [ "$KBEFORE" = 0 ] || [ "$KBEFORE" = not-run ] || fails="$fails; the kernel logged $KBEFORE DART fault line(s) before the kill"
-  [ "$KAFTER" = 0 ] || [ "$KAFTER" = not-run ] || fails="$fails; the kernel logged $KAFTER DART fault line(s) after the clear"
+  [ "$KAFTER" = 0 ] || [ "$KAFTER" = not-run ] || fails="$fails; the kernel logged $KAFTER DART fault line(s) from the second of the kill onwards"
   [ "$PID_OK" = yes ] || fails="$fails; the TinyGPU server's pid changed"
   [ -z "$BMSEEN" ] || fails="$fails; a tinynv-bmclear runs: $BMSEEN"
   [ "$THIRD" = no ] || fails="$fails; a third client connected to icudad"

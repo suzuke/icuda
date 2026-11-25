@@ -861,7 +861,7 @@ FAKE
   chmod +x "$D/q4-stream"
   start_mock q4stream
   run_script q4stream ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/q4-stream" KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
-  check '[ "$rc" = 1 ] && has "$D/q4stream.out" "DART fault line(s) after the clear"' "a post-kill stream fault fails stage 3 (rc $rc)"
+  check '[ "$rc" = 1 ] && has "$D/q4stream.out" "DART fault line(s) from the second of the kill onwards"' "a post-kill stream fault fails stage 3 (rc $rc)"
 fi
 if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = show ]; then
   cat > "$D/q4-show" <<'FAKE'
@@ -873,7 +873,7 @@ FAKE
   chmod +x "$D/q4-show"
   start_mock q4show
   run_script q4show ICUDA_BMCLEAR_REAL_OK=1 KC_KERNLOG=1 KC_KERNLOG_CMD="$D/q4-show" KC_FAKE_MODE=dma -- --owner-present --kill-icudad; rc=$?
-  check '[ "$rc" = 1 ] && has "$D/q4show.out" "DART fault line(s) after the clear"' "a post-kill log-show fault fails stage 3 (rc $rc)"
+  check '[ "$rc" = 1 ] && has "$D/q4show.out" "DART fault line(s) from the second of the kill onwards"' "a post-kill log-show fault fails stage 3 (rc $rc)"
 fi
 if [ "$Q4_CASE" = all ] || [ "$Q4_CASE" = preflight ]; then
   start_mock q4pre
