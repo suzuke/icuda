@@ -63,7 +63,8 @@ running Make or the pipeline. Run `bash toolchain/build-driver-fixtures.sh` befo
 | Other NVIDIA cards (GA102, GA104, Ada AD10x, Blackwell GB20x) | untested. libicuda accepts three architectures (Ampere GA1xx, Ada AD1xx, Blackwell GB2xx: `arch_prefix` and `fw_dir` in `libicuda/src/bringup/dev.c`) and refuses any other; every Ampere chip takes the same ga102 firmware path the tested GA106 does, and Ada and Blackwell have their own pinned images. None of these other cards has been card-tested. |
 | Other enclosures and Macs' other ports | untested |
 | GSP-RM versions other than 570.144 | refused by the hash pins |
-| Programs other than llama-simple and llama-bench (llama-server, whisper.cpp, cuBLAS users) | untested |
+| `test-backend-ops` and `llama-server` (`-np 4`) | run on the card 2026-11-25 (iCuda `4133cc9`, through the resident LaunchAgent): test-backend-ops 20588/20588 on CUDA0 with 7072 cases skipped as not supported by ggml-cuda; llama-server 12/12 requests with 4 concurrent, but its log shows neither the device nor the offload line, so that it ran on the GPU rests on indirect evidence (logs in ~/icuda-card-logs/icuda-dverify/20261125-212502) |
+| Other programs (whisper.cpp, cuBLAS users) | untested |
 | Models other than the two above, and larger contexts | untested (8B–14B are planned for phase 3) |
 | Several CUDA processes at the same time | not supported (phase 3) |
 
