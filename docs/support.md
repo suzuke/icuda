@@ -46,6 +46,9 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
   untested. The from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) has been validated in a clean clone on the
   test machine (setup, make, gate, pipeline build steps); it has not been walked on a fresh macOS account or machine.
+- `GGML_CUDA_GRAPH_OPT=1` is not supported. It captures CUDA graphs across concurrent streams
+  (`ggml-cuda.cu:5688` in the pinned llama.cpp), and the shim refuses a cross-stream capture with
+  `cudaErrorNotSupported` (`shim/cudart/graph.c:155`). Leave it unset.
 
 For current builds, run `bash toolchain/build-cubins.sh --install` after fetching the CUDA headers and before
 running Make or the pipeline. Run `bash toolchain/build-driver-fixtures.sh` before running the offline driver tests.
