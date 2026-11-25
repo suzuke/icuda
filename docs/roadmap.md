@@ -77,16 +77,16 @@ macuda checkout runs a model.
   second run is outside the repository (`~/icuda-card-logs/scripts/stage3b.sh`), and so are the soak's script and
   rule. Settled 2026-11-25: both rules are recorded, nothing added or dropped, in [card-run-rules.md](card-run-rules.md); the
   scripts stay outside, because they name this machine's paths and macuda's binaries; the repository rule is left as
-  strict as it is, and stage 3 is expected to fail it until the dext fix. The failure message still says "after the
-  clear" while the count starts at the kill.
+  strict as it is, and stage 3 is expected to fail it until the dext fix. Its failure message now says "from the
+  second of the kill onwards", which is where the count starts (it said "after the clear" until 2026-11-25).
 - **Evidence outside the repository.** The card logs this file cites are under `~/icuda-card-logs`. A reader of a
   public repository cannot see them or rerun the soak.
 - **Documents brought up to date on 2026-11-25:** README (it named stable-diffusion.cpp as running and listed an
   `icuda` CLI that is not written), ownership-status.md, fast-clear.md, launchd/README.md, the "Not run" section of
   build.md, the tensor unlock notes in port-status.md, and the troubleshooting table of the install guide.
-- **Branches.** `origin/feat/ownership` and `origin/feat/boot-trace` are not merged (3 and 1 patches not in main by
-  `git cherry`; the work reached main in reworked form), the local `fix/kill-client-private-var` was superseded by
-  `b85ca96`, and `examples/llama-bench` is unmerged. Deleting any of them is the owner's call.
+- **Branches.** Cleaned up 2026-11-25 with the owner's go: `origin/feat/ownership` and `origin/feat/boot-trace`
+  deleted (every commit not matched by `git cherry` has a same-titled commit in main) and the local
+  `fix/kill-client-private-var` deleted (superseded by `b85ca96`). `examples/llama-bench` stays, unmerged.
 - **Inputs to the two owner decisions above.** Rewriting the author-email history changes every hash: the Makefile
   pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
   about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot
