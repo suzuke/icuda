@@ -89,7 +89,13 @@ int tinynv_exec_stage_claim(tinynv_exec_t *ex) {
   if (ex->stage_pend[0]) ex->claim_ext_blocked++;
   return stage_claim(ex, 0);
 }
-int tinynv_exec_stage_idle(tinynv_exec_t *ex) { return tinynv_exec_idle(ex); }
+int tinynv_exec_stage_idle(tinynv_exec_t *ex) {
+  if (exi_flush_held(ex)) return -1;
+  ex->stage_pend[0] = ex->reserved;
+  if (tinynv_exec_idle(ex)) return -1;
+  ex->stage_pend[0] = 0;
+  return 0;
+}
 
 int tinynv_exec_upload(tinynv_exec_t *ex, uint64_t dst_va, const void *src, size_t n) {
   if (exi_refuse(ex)) return -1;
@@ -213,8 +219,7 @@ int tinynv_exec_download(tinynv_exec_t *ex, void *dst, uint64_t src_va, size_t n
       ex->stage_pend_ce[0] = 0;
     }
     if (tinynv_exec_copy(ex, ex->stage[0].va, src_va + off, chunk)) return -1;
-    if (tinynv_exec_idle(ex)) return -1;
-    ex->stage_pend[0] = 0;
+    if (tinynv_exec_stage_idle(ex)) return -1;
 
     tinynv_note_host_write(p + off, chunk, "download: stage -> caller");
     memcpy(p + off, ex->stage[0].dma.va, chunk);
@@ -233,7 +238,7 @@ int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes) {
     uint64_t n = bytes - off < chunk ? bytes - off : chunk;
     if (tinynv_exec_copy(ex, va + off, ex->stage[0].va, n)) return -1;
   }
-  return tinynv_exec_idle(ex);
+  return tinynv_exec_stage_idle(ex);
 }
 
 
