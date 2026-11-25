@@ -60,11 +60,13 @@ SOCK=${TMPDIR%/}/tinygpu.sock
 
 canon_dir() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }
 
-
 REAL_TMP=$(env -u TMPDIR getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 [ -n "$REAL_TMP" ] || die0 "cannot determine the real Darwin temp directory (getconf DARWIN_USER_TEMP_DIR failed)"
 IS_REAL=0
-if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then IS_REAL=1; fi
+if [ -n "$REAL_TMP" ] && [ "$(canon_dir "$(dirname "$SOCK")")" = "$(canon_dir "$REAL_TMP")" ]; then
+  IS_REAL=1
+  SOCK="$(canon_dir "$(dirname "$SOCK")")/$(basename "$SOCK")"
+fi
 TEST_KNOBS=
 for k in KC_PREFLIGHT KC_SERVER_PGREP KC_GPU_PGREP KC_FAKE_CLIENT KC_FAKE_MODE KC_FAKE_REPLAY KC_TEST_FW_DIR KC_TEST_MODEL KC_TEST_MODEL_DEST ICUDA_TEST_MODEL_URL ICUDA_TEST_MODEL_SHA256 ICUDA_TEST_MODEL_SIZE KC_KERNLOG KC_KERNLOG_CMD; do
   eval "v=\${$k-}"
