@@ -60,10 +60,15 @@ origin documented in `NOTICE`. This does not close the independent review item b
 | D | docs/audit/D-execution.md | 0 / 9 / 7 / 18 |
 | E, F | docs/audit/E-F-shim-build.md | 0 / 6 / 18 / 23 |
 
+Update 2026-11-25: E/F fix status checked against the iCuda codebase (docs/audit/E-F-status.md).
+All 6 high and 17 of 18 medium findings are fixed. The one open medium is M18 (TinyGPU.app Team ID
+verification), deferred to phase 3. The CUDA image is now pinned by digest (H6), cubin hashes are
+committed (M15), and the null device requires explicit opt-in (M11).
+
 ## Must be settled before any public release
 
-1. Whether application GPU code can reach host memory: kernels share the GPU address space with the driver's rings, arena and semaphores (audit D), and a stray GPU address from the shim (audit E/F H3-H5, M7) would then be critical. Until settled, application kernels are treated as untrusted and the question stays open.
-2. Supply chain: CUDA build image pinned by digest; hash and Team ID check of TinyGPU.app; cubin provenance with recorded hashes; no trust-on-first-use fallback (audit E/F H6, M18).
+1. Whether application GPU code can reach host memory: kernels share the GPU address space with the driver's rings, arena and semaphores (audit D), and a stray GPU address from the shim (audit E/F H3-H5, M7) would then be critical. Until settled, application kernels are treated as untrusted and the question stays open. (Note: H3-H5 and M7 are fixed in iCuda's code, but the architectural question remains.)
+2. ~~Supply chain: CUDA build image pinned by digest; hash and Team ID check of TinyGPU.app; cubin provenance with recorded hashes; no trust-on-first-use fallback (audit E/F H6, M18).~~ Mostly settled 2026-11-25: H6 fixed (digest pin), M15 fixed (cubin hashes), TOFU fallback removed. Remaining: M18 (TinyGPU.app Team ID check, phase 3).
 3. tensor_unlock.c: reviewed by a human or rewritten.
-4. Default behaviour with no GPU present must fail, not report success (audit E/F M11).
+4. ~~Default behaviour with no GPU present must fail, not report success (audit E/F M11).~~ Fixed 2026-11-25: null device requires ICUDA_NULL_DEVICE=1.
 5. A fresh-context check of each audit report before its module's import lands.

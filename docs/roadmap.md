@@ -29,7 +29,12 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 - ~~Write a from-zero install guide and walk it on a clean account.~~ Done: [docs/install.zh-TW.md](install.zh-TW.md),
   build path validated 2026-11-24 (setup, make, gate, pipeline cubins/headers/llama steps in a clean clone).
   Remaining: walk on a truly clean machine (a fresh macOS account or VM).
-- Publish a support matrix for GA106 and the tested Macs and macOS versions.
+- ~~Publish a support matrix for GA106 and the tested Macs and macOS versions.~~ Done:
+  [docs/support-matrix.md](support-matrix.md), 2026-11-25. Tested: Mac15,9 (M3 Max) + macOS 15.5 +
+  RTX 3060 (GA106) + Razer Core X V2. Expected compatible: M1-M4, other GA10x, Ada and Blackwell
+  (firmware pinned, not card-tested).
+- E/F audit fix status verified 2026-11-25: 6/6 high and 17/18 medium fixed; M18 (TinyGPU.app Team ID)
+  deferred to phase 3. See [docs/audit/E-F-status.md](audit/E-F-status.md).
 - Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. **Soak test PASSED 2026-11-23** (18:00–19:30, owner present; main fdbf98e on the LaunchAgent with owned server and cold helper; rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh; logs ~/icuda-card-logs/icuda-soak/20261123-180022): 846 back-to-back macuda clients through icudad, all exit 0. These were 705 runs of 0.5B q8 at a median 254.8 t/s and 141 runs of 7B q4 at 61.9 t/s. Greedy output was byte-identical within each model, and there were 0 kernel fault lines. Preflight was OK at every 10-minute sample, the dext instance did not change, and no process restarted. After every client the cold helper exited 0 (846 times; the card was already cold each time) and every clear read back off. After warm-up icudad's RSS went from 25.6 MB to 30.8 MB, with fds flat at 15; the server stayed at 15 MB. Not covered: client crashes under load, and the stuck-server, competing-session and dead-supervisor cases.
 
 ### Phase 3 — broaden
