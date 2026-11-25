@@ -117,14 +117,19 @@ macuda checkout runs a model.
   to plain copies; `--cache-ram 0` turns that path off for a comparison). `GGML_CUDA_GRAPH_OPT=1` is unsupported
   ([support.md](support.md)).
 - Prompt cache in Mac RAM, measured 2026-11-26 (card logs `~/icuda-card-logs/icuda-cacheram/20261126-001637`, Qwen2.5-7B
-  Q4_K_M, one slot, 3 runs per length): llama-server's `--cache-ram` works through iCuda. A hit moves the KV over
-  Thunderbolt at about 2.4–2.7 GB/s (896 MiB at 16384 tokens in 350 ms) and answers in 0.07–0.13 of a full prefill's
-  time. The same model's prefill on the Mac's Metal (llama-bench, same pinned llama.cpp, machine load 4–7) took 2.65 /
-  13.98 / 49.1 s at 2048 / 8192 / 16384 tokens, against 0.92 / 4.17 / 9.72 s on the card (server prompt time). Decode is about equal (Mac
-  13.4–14.9 ms per token, card about 16 from a macuda record, not measured on iCuda). So for a model that fits in 12 GB the simple setup is the whole model on the
-  card with `--cache-ram` as a large KV store in Mac RAM; splitting prefill (card) from decode (Mac) gains little over
-  that; recommended against for now (2026-11-26, not an owner decision). Not measured: other models, `-ctk/-ctv` quantised caches, `--slot-save-path` to disk, and
-  loading a CUDA-saved state into Metal.
+  Q4_K_M, one slot, prompts of random dictionary words, 3 runs per length, one generated token per request):
+  llama-server's `--cache-ram` hit 9/9 times on the card, each hit giving the same token as the full prefill. The
+  server's log times the restore at about 2.4–2.7 GB/s (896 MiB at 16384 tokens in 350 ms; the link speed during the
+  copies was not read), and a hit took 0.07–0.13 of a full prefill's wall time.
+  Prefill compared with the Mac's Metal (llama-bench, same pinned llama.cpp, `-fa 1`, synthetic tokens, 3 runs on a
+  shared machine at load 4–7; the 16384 runs spread 305–382 t/s): 2.66 / 13.98 / 49.6 s at 2048 / 8192 / 16384 tokens,
+  against 0.92 / 4.17 / 9.72 s on the card (server prompt time, `flash_attn = auto`, flash-attention kernels loaded).
+  Decode on 7B: Mac 14.9 ms per token (tg128, same estimate); the card figure is 61.9 t/s (16.2 ms) from a macuda
+  record whose conditions are not recorded, so the Mac is about 10% faster, not measured side by side.
+  Inference, not measured: for a model that fits in 12 GB, the card alone is faster at prefill and close at decode, so
+  the simple setup is the whole model on the card with `--cache-ram` as a large KV store in Mac RAM; splitting prefill
+  (card) from decode (Mac) is recommended against for now (2026-11-26, not an owner decision). Not measured: other
+  models, `-ctk/-ctv` quantised caches, `--slot-save-path` to disk, and loading a CUDA-saved state into Metal.
 
 ### Phase 4 — beyond TinyGPU's limits
 
