@@ -87,6 +87,10 @@ macuda checkout runs a model.
 - **Branches.** Cleaned up 2026-11-25 with the owner's go: `origin/feat/ownership` and `origin/feat/boot-trace`
   deleted (every commit not matched by `git cherry` has a same-titled commit in main) and the local
   `fix/kill-client-private-var` deleted (superseded by `b85ca96`). `examples/llama-bench` stays, unmerged.
+- **Open (security): icudad scrubbing VRAM at session end.** Not built. libicuda zeroes the memory it hands out
+  (`cudaMalloc` and kernel local memory, fix/alloc-zero, 2026-11-26), but a client that bypasses libicuda reads
+  whatever the previous session left in VRAM. icudad clearing VRAM when a session ends is the only defence against a
+  client that bypasses libicuda.
 - **Inputs to the two owner decisions above.** Rewriting the author-email history changes every hash: the Makefile
   pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
   about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot
