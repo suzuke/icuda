@@ -39,9 +39,9 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
 - One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
   icudad. Do not run macuda programs or a second TinyGPU server alongside it.
 - `cudaMalloc` memory reads zero. libicuda clears the whole new mapping on the card with the copy engine before the
-  call returns, so a program does not see what an earlier client, a crashed one included, or an earlier allocation
-  left in VRAM. The cuBLAS split-K workspace takes the same path. Not cleared: kernel local memory (the driver's
-  per-launch local-memory buffer) and the driver's own buffers. This protects programs that go through libicuda,
+  call returns, so a program does not see what an earlier client or an earlier allocation left in VRAM (a crashed
+  client's leftovers too, by the same path; only a client that exited normally was tested). The cuBLAS split-K workspace takes the same path. Not cleared: kernel local memory (the region the
+  driver gives the engine, grown when a kernel needs more) and the driver's own buffers. This protects programs that go through libicuda,
   not against a client: every client is its own driver and reaches the whole card through the socket.
   On the card on 2026-11-26 (logs `~/icuda-card-logs/icuda-llmc/20261126-180315`, one run each), with
   `shim/test/fresh_alloc`: a client filled 256 MiB with 0x5c and exited; a second client on the old driver read back
