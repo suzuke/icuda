@@ -145,7 +145,8 @@ macuda checkout runs a model.
   logits, loss, every gradient and all ten steps match, no NaN. The trainer ran its default epoch (B=4 T=1024, 74
   steps): train loss 4.287 to 3.383, val 4.514 to 3.492, median 1105.7 ms per step, with a coherent sample. At the CPU
   baseline's B=4 T=64: median 101.6 ms per step over steps 1-40, against 1929 ms on the Mac CPU (measured under
-  load); step 1's loss matches the CPU run to 3e-5, later steps differ (up to 0.30; TF32 is on for the card).
+  load); step 1's loss matches the CPU run to 3e-5; later steps differ (up to 0.30), as expected: the CUDA trainer's
+  default learning rate is 3e-4 and `train_gpt2.c` uses 1e-4.
 
 ### Phase 4 — beyond TinyGPU's limits
 
