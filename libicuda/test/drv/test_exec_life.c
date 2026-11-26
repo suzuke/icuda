@@ -192,6 +192,7 @@ static void arm_graph(void) {
   }
   {
     tinynv_exec_t *ex = life();
+    CHECK(!tinynv_exec_ensure_local_memory(ex, 0x240), "graph first launch: local memory: %s", tinynv_last_error());
     h_retire = 1;
     h_fail_launch = 1;
     tinynv_graph_rec_t *r;
@@ -249,7 +250,7 @@ static void arm_slm(void) {
     CHECK(!tinynv_exec_ensure_local_memory(ex, 100), "slm cmd: first grow: %s", tinynv_last_error());
     uint64_t old = ex->slm.va;
     h_fail_lm = 1;
-    CHECK(tinynv_exec_ensure_local_memory(ex, 4000) == -1, "slm cmd: a refused local-memory method succeeded");
+    CHECK(tinynv_exec_ensure_local_memory(ex, 200) == -1, "slm cmd: a refused local-memory method succeeded");
     CHECK(!freed(old), "slm cmd: the range the engine still points at was freed");
     CHECK(ex->slm_per_thread == 128, "slm cmd: %u per thread committed for a range the engine never got", ex->slm_per_thread);
     CHECK(ex->poisoned, "slm cmd: not poisoned, with the engine's local memory unknown");
