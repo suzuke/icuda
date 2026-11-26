@@ -33,7 +33,7 @@ esac
 
 if [ ! -x "$bin" ]; then
   echo "$(basename "$bin") not found at $bin" >&2
-  echo "build it first: cd $ICUDA && toolchain/fetch-llmc.sh && ICUDA_LIB_DIR=\$PWD/build/sm86 toolchain/build-llmc.sh --arch sm_86" >&2
+  echo "build it first: see examples/llm-c/README.md, step 1 (the iCuda libraries are rebuilt there too)" >&2
   exit 1
 fi
 if [ ! -d "$DATA" ]; then

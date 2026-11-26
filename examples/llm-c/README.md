@@ -10,7 +10,9 @@ Run Karpathy's [llm.c](https://github.com/karpathy/llm.c) FP32 CUDA programs (`t
 - GSP firmware in `build/firmware` (`toolchain/fetch-firmware.sh`)
 - icudad running via LaunchAgent (the socket at `~/Library/Application Support/icuda/icudad.sock`)
 - GPU connected and powered on
-- Network for the two downloads below (the llm.c clone and the starter pack); nothing else is fetched
+- Docker with the pinned CUDA image that `toolchain/setup.sh` prepares (the device code is compiled with nvcc in it,
+  `--pull=never`)
+- Network for the llm.c clone and the starter pack below
 
 ## Step 1: fetch and build
 
@@ -26,8 +28,8 @@ ICUDA_LIB_DIR="$PWD/build/sm86" nice -n 19 toolchain/build-llmc.sh --arch sm_86
 
 The three libraries come from the `make` line: iCuda's own driver, cudart shim and cuBLAS shim, built for the card with
 `SHIM_ARCH=sm_86` (docs/build.md, "llm.c (FP32 CUDA programs)"; the same libraries the llama.cpp pipeline links). Build
-them from the checkout you run: the zeroed-`cudaMalloc` fix (see Notes) is in the library, so archives built before
-commit `a8ed8a2` give NaN.
+them from the checkout you run: the zeroed-`cudaMalloc` fix (see Notes) is in the library, so archives built from a
+checkout before merge `79e52ad` give NaN.
 
 The binaries land in `build/cuda/sm_86/bin/` (`ICUDA_OUT` moves the `build/cuda` part):
 `test_gpt2fp32cu` and `train_gpt2fp32cu`.
@@ -97,11 +99,10 @@ examples/llm-c/run.sh train -b 4 -t 64 -v 100000 -s 100000
 
 Hardware: Mac15,9 (M3 Max) + RTX 3060 (GA106) + Razer Core X V2, Thunderbolt 4 x4 gen3.
 
-Run on 2026-11-26 through the resident LaunchAgent, iCuda `84bb384`, llm.c `f1e2ace6`
-(source: `~/icuda-card-logs/icuda-llmc/20261126-180315/RESULT.md`, runs C1 to C3; the same test passed again on the
-alloc-zero follow-up run, `~/icuda-card-logs/icuda-alloczero/20261126-200635`).
+Through `run.sh`, on 2026-11-26 with iCuda `a8ed8a2` and llm.c `f1e2ace6`, through the resident LaunchAgent
+(source: `~/icuda-card-logs/icuda-llmc-example/20261126-234530`, runs T1 and T2).
 
-`run.sh test` (C1), 0 `nan`:
+`run.sh test` (T1), 0 `nan`:
 
 ```
 OK (LOGITS)
@@ -112,14 +113,18 @@ overall okay: 1
 
 All ten `loss ok at step` lines appeared. `overall okay: 1` also passes on NaN, so check for NaN separately.
 
-`run.sh train` (C2, default B=4 T=1024, 74 steps): train loss 4.287289 (step 1) to 3.382715 (step 74); validation loss
-4.513896, 3.725090, 3.594746, 3.506678, 3.492392; median 1105.7 ms per step over steps 2-74, step 1 1242.2 ms.
+`run.sh train` (T2, default B=4 T=1024, 74 steps): train loss 4.287289 (step 1) to 3.383059 (step 74); validation loss
+4.513896, 3.725165, 3.594608, 3.506529, 3.492939; median 1109.5 ms per step over steps 2-74.
 
-`run.sh train -b 4 -t 64 -v 100000 -s 100000` (C3, 1192 steps): median 101.6 ms per step over steps 1-40, 101.9 ms over
-steps 2-1192; validation loss 5.270385 to 3.946635.
+Earlier runs of the binaries themselves, not through `run.sh`, with iCuda `84bb384` (the alloc-zero branch before its
+merge; source: `~/icuda-card-logs/icuda-llmc/20261126-180315/RESULT.md`, runs C1 to C3): the same test lines; the default
+training at a median of 1105.7 ms per step over steps 2-74; and the B=4 T=64 run
+(`-b 4 -t 64 -v 100000 -s 100000`, 1192 steps) at a median of 101.6 ms per step over steps 1-40, 101.9 ms over steps
+2-1192, validation loss 5.270385 to 3.946635.
 
-CPU baseline: llm.c's `train_gpt2.c` on the Mac CPU (OpenMP through LLVM's libomp, thread count not recorded) took
-1929 ms per step at B=4 T=64. Two caveats: the machine was loaded (load average 6 rising to 16 during the measurement),
+CPU baseline: llm.c's `train_gpt2.c` on the Mac CPU (OpenMP build, thread count not recorded) took a
+median of 1929 ms per step over 40 steps (steps 1-40, counting from 0) at B=4 T=64
+(source: `~/icuda-card-logs/icuda-llmc/20261126-171847/CPU/stdout.txt`). Two caveats: the machine was loaded (load average 6 rising to 16 during the measurement),
 and the runs are not the same training: `train_gpt2_fp32.cu` defaults to a learning rate of 3e-4 and `train_gpt2.c` to
 1e-4, so step 1 matches (4.677808 against 4.677779) and later steps differ by up to 0.30.
 
@@ -129,6 +134,6 @@ and the runs are not the same training: `train_gpt2_fp32.cu` defaults to a learn
   `toolchain/llmc-host-compat.h`, which the build force-includes.
 - Only the FP32 programs are supported. The mixed-precision `train_gpt2.cu` needs cuBLASLt, NCCL and managed memory,
   which iCuda does not provide.
-- llm.c relies on `cudaMalloc` returning zeroed memory. iCuda provides that since `a8ed8a2`; before it the programs gave
-  NaN.
+- llm.c relies on `cudaMalloc` returning zeroed memory. iCuda provides that since merge `79e52ad`; before it the programs
+  gave NaN.
 - `run.sh` runs at `nice 19`. The GPU boots cold on each invocation, adding a few seconds of startup.
