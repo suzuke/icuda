@@ -29,6 +29,7 @@ examples/llama-bench/run.sh
 | `TINYNV_SOCKET` | `~/Library/Application Support/icuda/icudad.sock` | icudad socket path |
 | `TINYNV_FW_DIR` | `$ICUDA/build/firmware` | Firmware image directory |
 | `REPS` | `3` | Repetitions per test |
+| `TINYGPU_APP` | `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU` | TinyGPU binary the client may use to reach the card |
 
 All extra arguments are forwarded to `llama-bench`. For example:
 

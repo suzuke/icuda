@@ -7,6 +7,7 @@ MODEL="${MODEL:-$ICUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}"
 SOCKET="${TINYNV_SOCKET:-$HOME/Library/Application Support/icuda/icudad.sock}"
 FWDIR="${TINYNV_FW_DIR:-$ICUDA/build/firmware}"
 REPS="${REPS:-3}"
+APP="${TINYGPU_APP:-/Applications/TinyGPU.app/Contents/MacOS/TinyGPU}"
 
 if [ ! -x "$BENCH" ]; then
   echo "llama-bench not found at $BENCH" >&2
@@ -26,5 +27,5 @@ fi
 exec nice -n 19 env \
   TINYNV_SOCKET="$SOCKET" \
   TINYNV_FW_DIR="$FWDIR" \
-  TINYGPU_APP=/Applications/TinyGPU.app/Contents/MacOS/TinyGPU \
+  TINYGPU_APP="$APP" \
   "$BENCH" -m "$MODEL" -r "$REPS" "$@"
