@@ -90,7 +90,7 @@ void tinynv_va_tag_set(const char *tag) { (void)tag; }
 
 
 static int h_fail_lm;
-static uint64_t lm_at;
+static uint64_t lm_at, lm_stale;
 uint64_t tinynv_local_memory_size(const tinynv_die_t *die, uint32_t slm_per_thread, uint64_t *bytes_per_tpc) {
   (void)die;
   *bytes_per_tpc = (uint64_t)slm_per_thread * 1536;
@@ -100,6 +100,7 @@ int tinynv_cmd_local_memory(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t bytes_pe
   (void)bytes_per_tpc;
   if (h_fail_lm) { h_fail_lm = 0; return tinynv_fail("test: the local-memory method was refused (h_fail_lm)"); }
   lm_at = addr;
+  lm_stale = h_vram ? vram_stale(addr) : 0;
   return take(c, 6);
 }
 
@@ -493,6 +494,52 @@ static void arm_freshzero(void) {
   vram_off();
 }
 
+static void arm_slmzero(void) {
+  tinynv_exec_t *ex = life();
+  vram_on();
+  CHECK(!tinynv_exec_ensure_local_memory(ex, 100), "slmzero: grow: %s", tinynv_last_error());
+  uint64_t first = ex->slm.va, k = vram_stale(first);
+  CHECK(ex->slm.size && lm_at == first, "slmzero: the engine was not pointed at the new range");
+  CHECK(lm_stale == 0, "slmzero: the engine was pointed at local memory with %llu of its %llu bytes still an earlier "
+        "owner's", (unsigned long long)lm_stale, (unsigned long long)ex->slm.size);
+  CHECK(k == 0, "slmzero: %llu of %llu bytes of the new local memory hold an earlier owner's bytes",
+        (unsigned long long)k, (unsigned long long)ex->slm.size);
+  CHECK(!tinynv_exec_ensure_local_memory(ex, 200), "slmzero: second grow: %s", tinynv_last_error());
+  CHECK(ex->slm.va != first && lm_at == ex->slm.va, "slmzero: the second grow did not move the engine");
+  CHECK(lm_stale == 0, "slmzero: the grown local memory had %llu of its %llu bytes still an earlier owner's when the "
+        "engine was pointed at it", (unsigned long long)lm_stale, (unsigned long long)ex->slm.size);
+  CHECK(freed(first) && !freed_busy(), "slmzero: the old range was not given back cleanly (freed %d, busy %d)", freed(first),
+        freed_busy());
+  CHECK(vram_bad == 0 && !ex->poisoned, "slmzero: %d copies reached outside the model, poisoned %d", vram_bad, ex->poisoned);
+  vram_off();
+}
+
+static void arm_zerowait(void) {
+  tinynv_exec_t *ex = life();
+  vram_on();
+  h_retire = 1;
+  tinynv_vmap_t m;
+  int rc = tinynv_exec_alloc_zeroed(ex, 8192, &m);
+  char e[512];
+  snprintf(e, sizeof e, "%s", tinynv_last_error());
+  uint64_t va = nal ? al[nal - 1].va : 0;
+  CHECK(rc == TINYNV_EXEC_ALLOC_DIRTY && !m.size, "zerowait: a zero whose copies never landed handed out %llu bytes (rc %d)",
+        (unsigned long long)m.size, rc);
+  CHECK(!ex->poisoned, "zerowait: a wait that only ran out of time poisoned the exec");
+  CHECK(strstr(e, "waits for every launch and copy") != NULL, "zerowait: the failure does not name its cause, the wait "
+        "for the whole device: %s", e);
+  CHECK(strstr(e, "freed by the next") != NULL, "zerowait: the failure does not say what becomes of the mapping: %s", e);
+  CHECK(va && !freed(va) && !freed_busy(), "zerowait: the mapping was freed while its zero was still queued");
+  h_retire = 0;
+  h_retire_now();
+  rc = tinynv_exec_alloc_zeroed(ex, 4096, &m);
+  CHECK(rc == 0, "zerowait: an allocation once the engines caught up failed: %s", tinynv_last_error());
+  CHECK(freed(va) && !freed_busy(), "zerowait: the failed zero's mapping was not freed once the gpu was idle again, so it "
+        "is leaked");
+  if (!rc) tinynv_vmap_free(&ex->g->mm, &m);
+  vram_off();
+}
+
 static void arm_kstage(void) {
   tinynv_exec_t *ex = life();
   h_retire = 1;
@@ -596,6 +643,7 @@ int main(int argc, char **argv) {
   ARM("held") arm_held();
   ARM("zerofan") arm_zerofan();
   ARM("freshzero") arm_freshzero();
+  ARM("slmzero") arm_slmzero();
   NAMED("pace") arm_pace();
   NAMED("dlstage") arm_dlstage();
   NAMED("zerostage") arm_zerostage();
@@ -603,6 +651,7 @@ int main(int argc, char **argv) {
   NAMED("syncdl") arm_syncdl();
   NAMED("synczero") arm_synczero();
   NAMED("syncup") arm_syncup();
+  NAMED("zerowait") arm_zerowait();
   printf(fails ? "%d of %d checks failed\n" : "exec lifetimes: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
