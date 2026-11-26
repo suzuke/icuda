@@ -656,20 +656,21 @@ tinynv_status_t tinynv_malloc(tinynv_device_t d, size_t n, tinynv_devptr_t *out)
       pthread_mutex_unlock(&g_lock);
       return tinynv_fail("cudaMalloc of %zu bytes: no device has that much memory", n), TINYNV_ERR_OOM;
     }
+    if (d->torn_down) {
+      tinynv_va_tag_set(NULL);
+      pthread_mutex_unlock(&g_lock);
+      return tinynv_fail("cudaMalloc of %zu bytes: the gpu has been put down", n), TINYNV_ERR_DRIVER;
+    }
     tinynv_vmap_t map;
-    int mrc = tinynv_mm_alloc_buffer(&d->gpu.mm, want + pad, 0, 0, 0, 1, 0, &map);
+    int mrc = tinynv_exec_alloc_zeroed(&d->exec, want + pad, &map);
     tinynv_va_tag_set(NULL);
-    if (mrc) {
+    if (mrc == TINYNV_EXEC_ALLOC_NOMEM) {
       pthread_mutex_unlock(&g_lock);
       return TINYNV_ERR_OOM;
     }
-    if (d->torn_down || tinynv_exec_zero(&d->exec, map.va, map.size)) {
-      char why[200];
-      snprintf(why, sizeof why, "%s", d->torn_down ? "the gpu has been put down" : tinynv_last_error());
-      if (!d->torn_down && !tinynv_exec_idle(&d->exec)) tinynv_vmap_free(&d->gpu.mm, &map);
+    if (mrc) {
       pthread_mutex_unlock(&g_lock);
-      return tinynv_fail("cudaMalloc of %zu bytes: the new memory could not be zeroed, so it is not handed out: %s", n, why),
-             TINYNV_ERR_DRIVER;
+      return tinynv_fail("cudaMalloc of %zu bytes: %s", n, tinynv_last_error()), TINYNV_ERR_DRIVER;
     }
     tinynv_alloc_t *a = &d->allocs[d->nallocs];
     a->map = map;
@@ -743,6 +744,7 @@ tinynv_status_t tinynv_free(tinynv_device_t d, tinynv_devptr_t p) {
 
 
     if (d->booted && tinynv_exec_idle(&d->exec)) { pthread_mutex_unlock(&g_lock); return TINYNV_ERR_DRIVER; }
+    if (d->booted) tinynv_exec_release_parked(&d->exec);
     tinynv_alloc_t *a = find_alloc(d, (uint64_t)p);
     if (!a) {
       pthread_mutex_unlock(&g_lock);

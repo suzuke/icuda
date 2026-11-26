@@ -244,6 +244,35 @@ int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes) {
   return tinynv_exec_idle(ex);
 }
 
+void tinynv_exec_release_parked(tinynv_exec_t *ex) {
+  while (ex->nparked > 0) tinynv_vmap_free(&ex->g->mm, &ex->parked[--ex->nparked]);
+}
+
+int tinynv_exec_alloc_zeroed(tinynv_exec_t *ex, uint64_t bytes, tinynv_vmap_t *out) {
+  memset(out, 0, sizeof *out);
+  if (exi_refuse(ex)) return TINYNV_EXEC_ALLOC_DIRTY;
+  tinynv_vmap_t m;
+  if (tinynv_mm_alloc_buffer(&ex->g->mm, bytes, 0, 0, 0, 1, 0, &m)) return TINYNV_EXEC_ALLOC_NOMEM;
+  if (!tinynv_exec_zero(ex, m.va, m.size)) {
+    tinynv_exec_release_parked(ex);
+    *out = m;
+    return 0;
+  }
+  char why[256];
+  snprintf(why, sizeof why, "%s", tinynv_last_error());
+  const char *cause = "the new memory could not be zeroed, so it is not handed out. Zeroing waits for every launch and "
+                      "copy already queued on the gpu, up to 30 s a wait, so a kernel that runs longer ends here";
+  if (ex->nparked < TINYNV_EXEC_PARKED_MAX) {
+    ex->parked[ex->nparked++] = m;
+    tinynv_fail("%s. The %llu byte mapping stays mapped and is freed by the next cudaMalloc or cudaFree that finds the "
+                "gpu idle (%s)", cause, (unsigned long long)m.size, why);
+  } else {
+    tinynv_fail("%s. The %llu byte mapping is leaked until the process exits: %d earlier ones already wait to be freed "
+                "(%s)", cause, (unsigned long long)m.size, ex->nparked, why);
+  }
+  return TINYNV_EXEC_ALLOC_DIRTY;
+}
+
 
 int tinynv_exec_ce_route_init(tinynv_exec_t *ex) {
   const char *e = getenv("TINYNV_CE_ROUTE");

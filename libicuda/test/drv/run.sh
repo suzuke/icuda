@@ -81,6 +81,7 @@ run test_exec_life pass -- kstage
 run test_exec_life pass -- syncdl
 run test_exec_life pass -- synczero
 run test_exec_life pass -- syncup
+run test_exec_life pass -- zerowait
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass
