@@ -537,6 +537,27 @@ static void arm_zerowait(void) {
   CHECK(freed(va) && !freed_busy(), "zerowait: the failed zero's mapping was not freed once the gpu was idle again, so it "
         "is leaked");
   if (!rc) tinynv_vmap_free(&ex->g->mm, &m);
+
+  CHECK(ex->nparked == 0, "zerowait: %d mappings still parked after an idle", ex->nparked);
+  memset(ex->parked, 0, sizeof ex->parked);
+  ex->nparked = TINYNV_EXEC_PARKED_MAX;
+  h_retire = 1;
+  rc = tinynv_exec_alloc_zeroed(ex, 8192, &m);
+  snprintf(e, sizeof e, "%s", tinynv_last_error());
+  va = nal ? al[nal - 1].va : 0;
+  CHECK(rc == TINYNV_EXEC_ALLOC_DIRTY && !m.size, "zerowait full: handed out %llu bytes (rc %d)", (unsigned long long)m.size, rc);
+  CHECK(strstr(e, "leaked until the process exits") != NULL, "zerowait full: a mapping that cannot be parked is not "
+        "reported as leaked: %s", e);
+  CHECK(ex->nparked == TINYNV_EXEC_PARKED_MAX, "zerowait full: %d parked, the list holds %d", ex->nparked,
+        TINYNV_EXEC_PARKED_MAX);
+  h_retire = 0;
+  h_retire_now();
+  rc = tinynv_exec_alloc_zeroed(ex, 4096, &m);
+  CHECK(rc == 0 && ex->nparked == 0, "zerowait full: the next allocation failed or kept the list (%d): %s", ex->nparked,
+        tinynv_last_error());
+  CHECK(va && !freed(va) && !freed_busy(), "zerowait full: the leaked mapping was freed (%d) or a busy one was (%d)",
+        freed(va), freed_busy());
+  if (!rc) tinynv_vmap_free(&ex->g->mm, &m);
   vram_off();
 }
 

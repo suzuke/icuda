@@ -744,6 +744,7 @@ tinynv_status_t tinynv_free(tinynv_device_t d, tinynv_devptr_t p) {
 
 
     if (d->booted && tinynv_exec_idle(&d->exec)) { pthread_mutex_unlock(&g_lock); return TINYNV_ERR_DRIVER; }
+    if (d->booted) tinynv_exec_release_parked(&d->exec);
     tinynv_alloc_t *a = find_alloc(d, (uint64_t)p);
     if (!a) {
       pthread_mutex_unlock(&g_lock);
