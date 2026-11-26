@@ -173,7 +173,7 @@ bash toolchain/verify-driver-fixtures.sh required            # local CUDA 13.0 f
 toolchain/verify-cubins.sh --fatbins build/cuda/sm_86/fatbin                   # a fresh build: 202 of 208 (nvcc, above)
 toolchain/build-cubins.sh --arch all --twice                 # rebuild in the pinned image: 8 of 8 reproduced (53 s here)
 shellcheck -x -P SCRIPTDIR toolchain/lib.sh toolchain/tinycc toolchain/*.sh toolchain/test/*.sh test/make-clean-test.sh
-make test-toolchain                                      # the three tests below (also part of make test)
+make test-toolchain                                      # the toolchain tests (also part of make test)
 ```
 
 ### Optional/dev-only comparison
@@ -300,9 +300,10 @@ symbol they need, and links each with `libicudart.a`, `libicublas.a`, `libicuda.
 `fatbins.sha256` beside it. `ICUDA_LIB_DIR` names the library directory; `ICUDA_CUDA_HOME` can point at another
 tree's `cuda-13`. The llm.c sources are built as pinned. Two differences from llm.c's own Makefile: nvcc runs without
 `--use_fast_math` (tinycc's fixed flags), and the host compile force-includes `toolchain/llmc-host-compat.h`. That
-header adds host `int` `min`/`max`, which nvcc's headers declare `__host__ __device__` and clang's CUDA mode keeps
-device-only (`train_gpt2_fp32.cu:1030` calls `max` from host code). The data (GPT-2 124M weights, debug state,
-tokenizer, tinyshakespeare) is not fetched by any script; the programs read it from their working directory.
+header adds a host `int` `max`, which nvcc's headers declare `__host__ __device__` and clang's CUDA mode keeps
+device-only (`train_gpt2_fp32.cu:1030` calls `max` from host code; neither program calls `min` from host
+code). The data (GPT-2 124M weights, debug state, tokenizer, tinyshakespeare) is not fetched by any script; the
+programs read it from their working directory.
 
 Built 2026-11-26 (iCuda `6ae82fd`): 21 and 22 shim symbols needed, all defined. The result on the card is in
 [support.md](support.md).
