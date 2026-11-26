@@ -4,7 +4,11 @@ Benchmark llama.cpp inference through iCuda on an NVIDIA eGPU connected via Thun
 
 ## Prerequisites
 
-- iCuda built with `toolchain/pipeline.sh` (produces `build/first-model/sm_86/bin/llama-bench`)
+- llama.cpp built through iCuda for the card, as in [docs/install.zh-TW.md](../../docs/install.zh-TW.md), section 8:
+  the three iCuda libraries built with `SHIM_ARCH=sm_86` into `build/sm86`, then `toolchain/pipeline.sh --arch sm_86`
+  with `ICUDA_LIB_DIR=$PWD/build/sm86`. It produces `build/cuda/sm_86/bin/llama-bench` (`ICUDA_OUT` moves the
+  `build/cuda` part; `LLAMA_BENCH` points `run.sh` at another binary). Build the libraries from the checkout you run:
+  archives from before merge `79e52ad` do not zero fresh device memory.
 - icudad running via LaunchAgent (or manually)
 - A GGUF model file (default: `models/qwen2.5-0.5b-instruct-q8_0.gguf`)
 - GPU connected and powered on
@@ -20,6 +24,7 @@ examples/llama-bench/run.sh
 | Variable | Default | Description |
 |---|---|---|
 | `ICUDA` | repo root | iCuda checkout path |
+| `LLAMA_BENCH` | `$ICUDA/build/cuda/sm_86/bin/llama-bench` | llama-bench binary to run |
 | `MODEL` | `$ICUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf` | GGUF model to benchmark |
 | `TINYNV_SOCKET` | `~/Library/Application Support/icuda/icudad.sock` | icudad socket path |
 | `TINYNV_FW_DIR` | `$ICUDA/build/firmware` | Firmware image directory |

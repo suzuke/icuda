@@ -2,7 +2,7 @@
 set -eu
 
 ICUDA="${ICUDA:-$(cd "$(dirname "$0")/../.." && pwd)}"
-BENCH="$ICUDA/build/first-model/sm_86/bin/llama-bench"
+BENCH="${LLAMA_BENCH:-$ICUDA/build/cuda/sm_86/bin/llama-bench}"
 MODEL="${MODEL:-$ICUDA/models/qwen2.5-0.5b-instruct-q8_0.gguf}"
 SOCKET="${TINYNV_SOCKET:-$HOME/Library/Application Support/icuda/icudad.sock}"
 FWDIR="${TINYNV_FW_DIR:-$ICUDA/build/firmware}"
@@ -10,7 +10,7 @@ REPS="${REPS:-3}"
 
 if [ ! -x "$BENCH" ]; then
   echo "llama-bench not found at $BENCH" >&2
-  echo "build it first: cd $ICUDA && toolchain/pipeline.sh" >&2
+  echo "build it first: see examples/llama-bench/README.md, Prerequisites (or set LLAMA_BENCH)" >&2
   exit 1
 fi
 if [ ! -S "$SOCKET" ]; then
