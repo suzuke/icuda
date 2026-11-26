@@ -72,7 +72,7 @@ $(SB)/findings $(SB)/threads $(SB)/fuzz_e: $(SB)/%: $(SHIM_T)/%.c $(SB)/mock_tin
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_LINK)
 
 # macuda's shim tests, ported
-SHIM_NULL_TESTS := link_smoke cublas_contract splitk_dispatch batched_capture test_pick_image
+SHIM_NULL_TESTS := link_smoke cublas_contract splitk_dispatch batched_capture test_pick_image fresh_alloc
 $(addprefix $(SB)/,$(SHIM_NULL_TESTS)): $(SB)/%: $(SHIM_T)/%.c $(SHIM_LIBS) $(B)/libicuda.a
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SHIM_LIBS) $(B)/libicuda.a $(SHIM_LINK)
 shim: $(B)/libicudart.a $(B)/libicublas.a $(addprefix $(SB)/,findings threads fuzz_e $(SHIM_NULL_TESTS))
@@ -89,6 +89,8 @@ test-shim-run: verify-shim-cubins
 	$(SHIM_RUN) $(SB)/threads
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/link_smoke
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/cublas_contract
+	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/fresh_alloc reuse 1
+	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/fresh_alloc reuse 256
 	$(SHIM_RUN) $(SB)/test_pick_image "$(SHIM_CUBIN_DIR)/shim/kernels"
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 sh $(SHIM_T)/splitk_check.sh $(SB)/splitk_dispatch
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 sh $(SHIM_T)/batched_capture_check.sh $(SB)/batched_capture

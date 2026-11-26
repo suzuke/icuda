@@ -365,6 +365,66 @@ static void arm_zerostage(void) {
   h_retire_now();
 }
 
+#define FAN_VA 0x40000000ull
+static uint8_t *fan_mem;
+static uint64_t fan_bytes;
+static int fan_ncopy, fan_from_stage, fan_bad, fan_fail_after;
+static void fan_copy(uint64_t dst, uint64_t src, uint64_t n) {
+  fan_ncopy++;
+  if (fan_fail_after && fan_ncopy == fan_fail_after) h_fail_copy = 1;
+  const tinynv_vmap_t *st = &cur->stage[0];
+  const uint8_t *s;
+  if (src >= st->va && src + n <= st->va + st->size) { s = (const uint8_t *)st->dma.va + (src - st->va); fan_from_stage++; }
+  else if (src >= FAN_VA && src + n <= FAN_VA + fan_bytes) s = fan_mem + (src - FAN_VA);
+  else { fan_bad++; return; }
+  if (dst < FAN_VA || dst + n > FAN_VA + fan_bytes) { fan_bad++; return; }
+  memmove(fan_mem + (dst - FAN_VA), s, n);
+}
+static tinynv_exec_t *fan_life(void) {
+  tinynv_exec_t *ex = life();
+  memset(fan_mem, 0x5c, fan_bytes);
+  memset(ex->stage[0].dma.va, 0x77, ex->stage[0].size);
+  fan_ncopy = fan_from_stage = fan_bad = fan_fail_after = 0;
+  h_copy_mem = fan_copy;
+  return ex;
+}
+static uint64_t fan_nonzero(void) { uint64_t n = 0; for (uint64_t i = 0; i < fan_bytes; i++) n += fan_mem[i] != 0; return n; }
+
+static void arm_zerofan(void) {
+  fan_bytes = 5ull * (sizeof stage_buf / 2) + 4096 + 256;
+  fan_mem = malloc(fan_bytes);
+  if (!fan_mem) { CHECK(0, "zerofan: no memory for the model"); return; }
+
+  tinynv_exec_t *ex = fan_life();
+  uint64_t chunk = ex->stage[0].size;
+  int want = (int)(1 + (fan_bytes - chunk + chunk - 1) / chunk);
+  int rc = tinynv_exec_zero(ex, FAN_VA, fan_bytes);
+  CHECK(rc == 0, "zerofan: the zero failed: %s", tinynv_last_error());
+  CHECK(fan_nonzero() == 0, "zerofan: %llu of %llu bytes still hold the earlier bytes", (unsigned long long)fan_nonzero(),
+        (unsigned long long)fan_bytes);
+  CHECK(fan_bad == 0, "zerofan: %d copies reached outside the stage and the buffer", fan_bad);
+  CHECK(fan_ncopy == want, "zerofan: %d copies for %llu bytes in %llu byte chunks, %d expected", fan_ncopy,
+        (unsigned long long)fan_bytes, (unsigned long long)chunk, want);
+  CHECK(fan_from_stage == 1, "zerofan: %d of %d copies read host memory; only the first one should", fan_from_stage, fan_ncopy);
+  CHECK(!ex->poisoned, "zerofan: the exec was poisoned by a good zero");
+
+  ex = fan_life();
+  h_fail_copy = 1;
+  rc = tinynv_exec_zero(ex, FAN_VA, fan_bytes);
+  CHECK(rc == -1, "zerofan: a zero whose first copy was refused returned %d", rc);
+  CHECK(fan_ncopy == 0, "zerofan: after the first copy was refused, %d copies ran from memory never zeroed", fan_ncopy);
+
+  ex = fan_life();
+  fan_fail_after = 2;
+  rc = tinynv_exec_zero(ex, FAN_VA, fan_bytes);
+  CHECK(rc == -1, "zerofan: a zero whose third copy was refused returned %d", rc);
+  CHECK(fan_ncopy == 2, "zerofan: %d copies ran after the third was refused", fan_ncopy - 2);
+
+  h_copy_mem = NULL;
+  free(fan_mem);
+  fan_mem = NULL;
+}
+
 static void arm_kstage(void) {
   tinynv_exec_t *ex = life();
   h_retire = 1;
@@ -466,6 +526,7 @@ int main(int argc, char **argv) {
   ARM("qmd") arm_qmd();
   ARM("putdown") arm_putdown();
   ARM("held") arm_held();
+  ARM("zerofan") arm_zerofan();
   NAMED("pace") arm_pace();
   NAMED("dlstage") arm_dlstage();
   NAMED("zerostage") arm_zerostage();

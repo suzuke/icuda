@@ -38,6 +38,11 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   run. Removing it needs the dext or server fix reported upstream (tinygpu_releases#3).
 - One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
   icudad. Do not run macuda programs or a second TinyGPU server alongside it.
+- `cudaMalloc` memory reads zero. libicuda clears the whole new mapping on the card with the copy engine before the
+  call returns, so a program does not see what an earlier client, a crashed one included, or an earlier allocation
+  left in VRAM. The cuBLAS split-K workspace takes the same path. Not cleared: kernel local memory (the driver's
+  per-launch local-memory buffer) and the driver's own buffers. This protects programs that go through libicuda,
+  not against a client: every client is its own driver and reaches the whole card through the socket.
 - The pinned Qwen2.5-0.5B-Instruct q8_0 model is fetched into `models/` by `toolchain/fetch-model.sh`; it is
   apache-2.0 and is verified by size and SHA-256 before use. Firmware comes from `toolchain/fetch-firmware.sh`, and
   llama.cpp from `toolchain/fetch-llama.sh`.
