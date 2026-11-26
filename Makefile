@@ -337,6 +337,7 @@ test: verify-driver-fixtures all
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
 	$(DRIVER_FIXTURE_ENV) bash $(DRV_T)/run.sh $(B)
+	bash libicuda/test/alloc_path.sh $(B)/obj/libicuda/src/drv/tinynv.o
 	bash test/record-roundtrip.sh $(B)
 	$(MAKE) --no-print-directory test-toolchain
 	$(MAKE) --no-print-directory test-shim
