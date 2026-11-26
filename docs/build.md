@@ -305,6 +305,8 @@ device-only (`train_gpt2_fp32.cu:1030` calls `max` from host code; neither progr
 code). The data (GPT-2 124M weights, debug state, tokenizer, tinyshakespeare) is not fetched by any script; the
 programs read it from their working directory.
 
+[examples/llm-c](../examples/llm-c/README.md) has the data download and a `run.sh` for both programs.
+
 Built 2026-11-26 (iCuda `6ae82fd`): 21 and 22 shim symbols needed, all defined. The result on the card is in
 [support.md](support.md).
 
