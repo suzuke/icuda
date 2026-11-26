@@ -234,11 +234,14 @@ int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes) {
   uint64_t chunk = ex->stage[0].size < bytes ? ex->stage[0].size : bytes;
   if (stage_claim(ex, 0)) return -1;
   memset(ex->stage[0].dma.va, 0, (size_t)chunk);
-  for (uint64_t off = 0; off < bytes; off += chunk) {
+  if (tinynv_exec_copy(ex, va, ex->stage[0].va, chunk)) { ex->stage_pend[0] = ex->reserved; return -1; }
+  if (tinynv_exec_stage_idle(ex)) return -1;
+  if (bytes == chunk) return 0;
+  for (uint64_t off = chunk; off < bytes; off += chunk) {
     uint64_t n = bytes - off < chunk ? bytes - off : chunk;
-    if (tinynv_exec_copy(ex, va + off, ex->stage[0].va, n)) { ex->stage_pend[0] = ex->reserved; return -1; }
+    if (tinynv_exec_copy(ex, va + off, va, n)) return -1;
   }
-  return tinynv_exec_stage_idle(ex);
+  return tinynv_exec_idle(ex);
 }
 
 
