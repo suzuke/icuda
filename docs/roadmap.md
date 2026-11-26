@@ -135,8 +135,8 @@ macuda checkout runs a model.
   (iCuda `6ae82fd`, ~/icuda-card-logs/icuda-llmc/20261126-171847) the test ran cleanly (rc 0, preflight, pids and
   kernel lines clean) but every logit, loss and gradient was NaN: FAIL. Inferred cause, not shown on the card: its
   attention reads the never-written upper triangle of `att`, so it relies on `cudaMalloc` returning zeroed memory
-  (upstream memsets for this reason in `train_gpt2.cu`), and iCuda's `cudaMalloc` returns VRAM with earlier clients'
-  bytes. The trainer was not run on the card. Open: whether `cudaMalloc` should zero, as NVIDIA's driver does in
+  (upstream memsets for this reason in `train_gpt2.cu`), and iCuda's `cudaMalloc` does not zero (code reading; stale
+  contents inferred). The trainer was not run on the card. Open: whether `cudaMalloc` should zero, as NVIDIA's driver does in
   practice.
 
 ### Phase 4 — beyond TinyGPU's limits
