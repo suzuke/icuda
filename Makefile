@@ -352,6 +352,8 @@ test-toolchain:
 	bash toolchain/test/fetch-firmware-test.sh
 	bash toolchain/test/fetch-llama-test.sh
 	bash toolchain/test/fetch-model-test.sh
+	bash toolchain/test/fetch-llmc-test.sh
+	bash toolchain/test/build-llmc-test.sh
 
 
 gate:
