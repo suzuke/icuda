@@ -134,6 +134,23 @@ macuda checkout runs a model.
   the simple setup is the whole model on the card with `--cache-ram` as a large KV store in Mac RAM; splitting prefill
   (card) from decode (Mac) is recommended against for now (2026-11-26, not an owner decision). Not measured: other
   models, `-ctk/-ctv` quantised caches, `--slot-save-path` to disk, and loading a CUDA-saved state into Metal.
+- llm.c FP32 (karpathy/llm.c `f1e2ace6`, the first non-ggml CUDA program), 2026-11-26: `test_gpt2_fp32.cu` and
+  `train_gpt2_fp32.cu` build unmodified (`toolchain/build-llmc.sh`) and link with no API missing. On the card
+  (iCuda `6ae82fd`, ~/icuda-card-logs/icuda-llmc/20261126-171847) the test ran cleanly (rc 0, preflight, pids and
+  kernel lines clean) but every logit, loss and gradient was NaN: FAIL. Inferred cause, not shown on the card: its
+  attention reads the never-written upper triangle of `att`, so it relies on `cudaMalloc` returning zeroed memory
+  (upstream memsets for this reason in `train_gpt2.cu`), and iCuda's `cudaMalloc` does not zero (code reading; stale
+  contents inferred). The trainer was not run on the card. Open: whether `cudaMalloc` should zero, as NVIDIA's driver does in
+  practice.
+  Resolved the same day (fix/alloc-zero, merged here as `84bb384`; ~/icuda-card-logs/icuda-llmc/20261126-180315):
+  `cudaMalloc` memory is now zeroed on the card before it is handed out. The leak itself was shown first: a client
+  filled 256 MiB with 0x5c and exited, and a second client on the old driver read all of it back as 0x5c (on the new
+  one, 0 non-zero bytes). With the same device code (both fatbins byte-identical to the NaN run's), the test PASSES:
+  logits, loss, every gradient and all ten steps match, no NaN. The trainer ran its default epoch (B=4 T=1024, 74
+  steps): train loss 4.287 to 3.383, val 4.514 to 3.492, median 1105.7 ms per step, with a coherent sample. At the CPU
+  baseline's B=4 T=64: median 101.6 ms per step over steps 1-40, against 1929 ms on the Mac CPU (measured under
+  load); step 1's loss matches the CPU run to 3e-5; later steps differ (up to 0.30), as expected: the CUDA trainer's
+  default learning rate is 3e-4 and `train_gpt2.c` uses 1e-4.
 
 ### Phase 4 — beyond TinyGPU's limits
 
