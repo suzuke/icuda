@@ -42,13 +42,26 @@ Hardware: Mac15,9 (M3 Max) + RTX 3060 (GA106) + Razer Core X V2, Thunderbolt 4 x
 
 ### Qwen2.5-0.5B-Instruct Q8_0 (638.7 MiB, 630M params)
 
-| Test | Tokens/s |
-|---|---|
-| pp512 (prompt processing) | 12,398 ± 876 |
-| tg128 (text generation) | 294 ± 3 |
+| Test | Run 1 | Run 2 |
+|---|---|---|
+| pp512 (prompt processing) | 16,559 ± 1,279 | 18,799 ± 431 |
+| tg128 (text generation) | 128.2 ± 11.2 | 235.7 ± 10.6 |
 
-Measured 2026-11-25 at commit aa99288, 3 repetitions. The tg128 figure aligns with the
-18-hour soak test median of 254.8 t/s (end-to-end including prompt processing).
+Measured 2026-11-27 at iCuda a73f0a8 (clean tree; the binary and `libicuda.a` carry `icuda a73f0a8d6171`), through the
+resident LaunchAgent, with `examples/llama-bench/run.sh` and no arguments: 3 repetitions per test (`REPS=3`), 2 runs
+back to back, each a fresh process. The "±" is llama-bench's standard deviation over the 3 repetitions of one run.
+The machine was shared and busy: load average 10.4 to 12.2 at the start and end of both runs (about 11 throughout),
+against the under 2 of the quiet-machine measurements in [docs/support.md](../../docs/support.md). The two runs differ
+by 14% in pp512 and by 84% in tg128, far more than the "±" within either run, so read these as a range, not as a point. Logs, verdict rules and the harness: `~/icuda-card-logs/icuda-llamabench/20261127-005933/`
+(B1, B2). `libggml-cuda.a` was reused from the build at 3bcd545: no toolchain or header input of it changed since.
+
+For comparison, the earlier reference, measured 2026-11-25 at commit aa99288 with 3 repetitions, one run, machine
+load not recorded: pp512 12,398 ± 876, tg128 294 ± 3. The new numbers do not isolate any one change between the two
+commits (including the zeroed `cudaMalloc` of `79e52ad`; llama-bench's timing excludes allocation), and the load differs.
+
+For the soak of 2026-11-23, see [docs/roadmap.md](../../docs/roadmap.md): 90 minutes, macuda's `llama-simple`
+clients, a median of 254.8 t/s for this model, end to end including prompt processing. That is a different client and a
+different measure from tg128 here.
 
 ## Notes
 
