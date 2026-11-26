@@ -138,6 +138,14 @@ macuda checkout runs a model.
   (upstream memsets for this reason in `train_gpt2.cu`), and iCuda's `cudaMalloc` does not zero (code reading; stale
   contents inferred). The trainer was not run on the card. Open: whether `cudaMalloc` should zero, as NVIDIA's driver does in
   practice.
+  Resolved the same day (fix/alloc-zero, merged here as `84bb384`; ~/icuda-card-logs/icuda-llmc/20261126-180315):
+  `cudaMalloc` memory is now zeroed on the card before it is handed out. The leak itself was shown first: a client
+  filled 256 MiB with 0x5c and exited, and a second client on the old driver read all of it back as 0x5c (on the new
+  one, 0 non-zero bytes). With the same device code (both fatbins byte-identical to the NaN run's), the test PASSES:
+  logits, loss, every gradient and all ten steps match, no NaN. The trainer ran its default epoch (B=4 T=1024, 74
+  steps): train loss 4.287 to 3.383, val 4.514 to 3.492, median 1105.7 ms per step, with a coherent sample. At the CPU
+  baseline's B=4 T=64: median 101.6 ms per step over steps 1-40, against 1929 ms on the Mac CPU (measured under
+  load); step 1's loss matches the CPU run to 3e-5, later steps differ (up to 0.30; TF32 is on for the card).
 
 ### Phase 4 — beyond TinyGPU's limits
 
