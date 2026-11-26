@@ -290,6 +290,23 @@ The output is linked to a temporary name and renamed on success.
 | install.sh | fix | **not ported**: an installer, not the build. Its M18 fix (TinyGPU.app sha256, codesign and Team ID, staging, trap) and H6's `image pull` belong to phase 3's `icuda install`; the pull line becomes the digest command above |
 | tools/pick-bin.sh | keep | **obsolete**: design.zh-TW.md ships one multi-arch binary set, with no `bin`/`bin-<arch>` split to choose between |
 
+## llm.c (FP32 CUDA programs)
+
+`toolchain/fetch-llmc.sh` clones karpathy/llm.c into `third_party/llm.c` at `ICUDA_LLMC_COMMIT` (pins.env) and
+refuses a dirty or differently pinned checkout. `toolchain/build-llmc.sh --arch sm_86` compiles
+`test_gpt2_fp32.cu` and `train_gpt2_fp32.cu` with `tinycc`, checks that the shim defines every `cuda*`/`cublas*`
+symbol they need, and links each with `libicudart.a`, `libicublas.a`, `libicuda.a` and `libLLVMDemangle.a` into
+`<ICUDA_OUT>/<arch>/bin/{test_gpt2fp32cu,train_gpt2fp32cu}` (refusing non-system dylibs), with `build-info.txt` and
+`fatbins.sha256` beside it. `ICUDA_LIB_DIR` names the library directory; `ICUDA_CUDA_HOME` can point at another
+tree's `cuda-13`. The llm.c sources are built as pinned. Two differences from llm.c's own Makefile: nvcc runs without
+`--use_fast_math` (tinycc's fixed flags), and the host compile force-includes `toolchain/llmc-host-compat.h`. That
+header adds host `int` `min`/`max`, which nvcc's headers declare `__host__ __device__` and clang's CUDA mode keeps
+device-only (`train_gpt2_fp32.cu:1030` calls `max` from host code). The data (GPT-2 124M weights, debug state,
+tokenizer, tinyshakespeare) is not fetched by any script; the programs read it from their working directory.
+
+Built 2026-11-26 (iCuda `6ae82fd`): 21 and 22 shim symbols needed, all defined. The result on the card is in
+[support.md](support.md).
+
 ## Not run, or untested
 
 Updated 2026-11-25. This list was first written before libicuda and the shim archives existed. Items that have run
