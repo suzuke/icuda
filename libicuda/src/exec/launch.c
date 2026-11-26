@@ -28,7 +28,7 @@ int tinynv_exec_ensure_local_memory(tinynv_exec_t *ex, uint32_t per_thread) {
   uint64_t per_tpc = 0, total = tinynv_local_memory_size(&die, (uint32_t)want, &per_tpc);
 
   tinynv_vmap_t slm;
-  if (tinynv_mm_alloc_buffer(&ex->g->mm, total, 0, 0, 0, 1, 0, &slm)) return -1;
+  if (tinynv_exec_alloc_zeroed(ex, total, &slm)) return -1;
 
   if (tinynv_exec_idle(ex)) { tinynv_vmap_free(&ex->g->mm, &slm); return -1; }
 

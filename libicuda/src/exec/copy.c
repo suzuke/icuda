@@ -234,11 +234,43 @@ int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes) {
   uint64_t chunk = ex->stage[0].size < bytes ? ex->stage[0].size : bytes;
   if (stage_claim(ex, 0)) return -1;
   memset(ex->stage[0].dma.va, 0, (size_t)chunk);
-  for (uint64_t off = 0; off < bytes; off += chunk) {
+  if (tinynv_exec_copy(ex, va, ex->stage[0].va, chunk)) { ex->stage_pend[0] = ex->reserved; return -1; }
+  if (tinynv_exec_stage_idle(ex)) return -1;
+  if (bytes == chunk) return 0;
+  for (uint64_t off = chunk; off < bytes; off += chunk) {
     uint64_t n = bytes - off < chunk ? bytes - off : chunk;
-    if (tinynv_exec_copy(ex, va + off, ex->stage[0].va, n)) { ex->stage_pend[0] = ex->reserved; return -1; }
+    if (tinynv_exec_copy(ex, va + off, va, n)) return -1;
   }
-  return tinynv_exec_stage_idle(ex);
+  return tinynv_exec_idle(ex);
+}
+
+void tinynv_exec_release_parked(tinynv_exec_t *ex) {
+  while (ex->nparked > 0) tinynv_vmap_free(&ex->g->mm, &ex->parked[--ex->nparked]);
+}
+
+int tinynv_exec_alloc_zeroed(tinynv_exec_t *ex, uint64_t bytes, tinynv_vmap_t *out) {
+  memset(out, 0, sizeof *out);
+  if (exi_refuse(ex)) return TINYNV_EXEC_ALLOC_DIRTY;
+  tinynv_vmap_t m;
+  if (tinynv_mm_alloc_buffer(&ex->g->mm, bytes, 0, 0, 0, 1, 0, &m)) return TINYNV_EXEC_ALLOC_NOMEM;
+  if (!tinynv_exec_zero(ex, m.va, m.size)) {
+    tinynv_exec_release_parked(ex);
+    *out = m;
+    return 0;
+  }
+  char why[256];
+  snprintf(why, sizeof why, "%s", tinynv_last_error());
+  const char *cause = "the new memory could not be zeroed, so it is not handed out. Zeroing waits for every launch and "
+                      "copy already queued on the gpu, up to 30 s a wait, so a kernel that runs longer ends here";
+  if (ex->nparked < TINYNV_EXEC_PARKED_MAX) {
+    ex->parked[ex->nparked++] = m;
+    tinynv_fail("%s. The %llu byte mapping stays mapped and is freed by the next cudaMalloc or cudaFree that finds the "
+                "gpu idle (%s)", cause, (unsigned long long)m.size, why);
+  } else {
+    tinynv_fail("%s. The %llu byte mapping is leaked until the process exits: %d earlier ones already wait to be freed "
+                "(%s)", cause, (unsigned long long)m.size, ex->nparked, why);
+  }
+  return TINYNV_EXEC_ALLOC_DIRTY;
 }
 
 

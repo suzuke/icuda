@@ -42,9 +42,11 @@ int tinynv_cmd_memory_barrier(tinynv_cmdbuf_t *c) { rec(EV_BARRIER, 0, 0); retur
 int tinynv_cmd_release(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t value) { rec(EV_RELEASE, (addr - sem_base) / 128, value); return take(c, 8); }
 int tinynv_cmd_release_clocked(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t value) { return tinynv_cmd_release(c, addr, value); }
 int tinynv_cmd_copy_release(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t value) { rec(EV_RELEASE, (addr - sem_base) / 128, value); return take(c, 6); }
+static void (*h_copy_mem)(uint64_t dst, uint64_t src, uint64_t bytes);
 int tinynv_cmd_copy(tinynv_cmdbuf_t *c, uint64_t dst, uint64_t src, uint64_t bytes) {
   if (h_fail_copy) { h_fail_copy = 0; return tinynv_fail("test: the copy method was refused (h_fail_copy)"); }
-  (void)src; rec(EV_COPY, dst, bytes);
+  if (h_copy_mem) h_copy_mem(dst, src, bytes);
+  rec(EV_COPY, dst, bytes);
   return take(c, 9u * (uint32_t)((bytes + (1ull << 31) - 1) >> 31));
 }
 int tinynv_cmd_timestamp(tinynv_cmdbuf_t *c, uint64_t addr, uint64_t value) { (void)addr; (void)value; return take(c, 6); }
@@ -159,7 +161,7 @@ static tinynv_exec_t *fresh(void) {
   ex.inline_max = 4096;
   nev = 0; batch = 0; nplaced = 0; cur = &ex;
   h_fail_cmd = h_fail_submit = h_retire = h_fail_launch = h_fail_copy = h_fail_ring = h_gsp_fault = 0;
-  h_enter_want = 0; h_place_wrap = 0;
+  h_enter_want = 0; h_place_wrap = 0; h_copy_mem = NULL;
   memset(h_owed, 0, sizeof h_owed);
   return &ex;
 }

@@ -38,6 +38,19 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   run. Removing it needs the dext or server fix reported upstream (tinygpu_releases#3).
 - One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
   icudad. Do not run macuda programs or a second TinyGPU server alongside it.
+- `cudaMalloc` memory reads zero. libicuda clears the whole new mapping on the card with the copy engine before the
+  call returns, so a program does not see what an earlier client or an earlier allocation left in VRAM (a crashed
+  client's leftovers too, by the same path; only a client that exited normally was tested). The cuBLAS split-K
+  workspace takes the same path, and so does kernel local memory (the region the driver gives the engine, zeroed
+  when it is first set up and each time it grows; since 2026-11-26). Not cleared: the driver's own buffers. When the
+  zero cannot finish, because it waits for every launch and copy already queued (up to 30 s a wait), `cudaMalloc`
+  fails with one `[icudart] cudaMalloc failed:` line naming that cause, and hands nothing out (docs/audit/D-status.md,
+  M6). This protects programs that go through libicuda, not against a client: every client is its own driver and
+  reaches the whole card through the socket. On the card on 2026-11-26
+  (logs `~/icuda-card-logs/icuda-llmc/20261126-180315`, one run each), with `shim/test/fresh_alloc`: a client filled
+  256 MiB with 0x5c and exited; a second client on the old driver read back all 268435456 bytes as 0x5c, and on the
+  new one 0 non-zero bytes. `cudaMalloc` took 2.4 ms for 1 GiB and 13.4 ms for 8 GiB before, 31.5 ms and 203.1 ms
+  after.
 - The pinned Qwen2.5-0.5B-Instruct q8_0 model is fetched into `models/` by `toolchain/fetch-model.sh`; it is
   apache-2.0 and is verified by size and SHA-256 before use. Firmware comes from `toolchain/fetch-firmware.sh`, and
   llama.cpp from `toolchain/fetch-llama.sh`.

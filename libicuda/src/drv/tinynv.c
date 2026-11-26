@@ -641,9 +641,6 @@ tinynv_status_t tinynv_malloc(tinynv_device_t d, size_t n, tinynv_devptr_t *out)
       d->allocs = a;
       d->cap_allocs = cap;
     }
-    tinynv_alloc_t *a = &d->allocs[d->nallocs];
-
-
     char tg[56];
     snprintf(tg, sizeof(tg), "cudaMalloc %zu bytes", n);
     tinynv_va_tag_set(tg);
@@ -659,12 +656,24 @@ tinynv_status_t tinynv_malloc(tinynv_device_t d, size_t n, tinynv_devptr_t *out)
       pthread_mutex_unlock(&g_lock);
       return tinynv_fail("cudaMalloc of %zu bytes: no device has that much memory", n), TINYNV_ERR_OOM;
     }
-    int mrc = tinynv_mm_alloc_buffer(&d->gpu.mm, want + pad, 0, 0, 0, 1, 0, &a->map);
+    if (d->torn_down) {
+      tinynv_va_tag_set(NULL);
+      pthread_mutex_unlock(&g_lock);
+      return tinynv_fail("cudaMalloc of %zu bytes: the gpu has been put down", n), TINYNV_ERR_DRIVER;
+    }
+    tinynv_vmap_t map;
+    int mrc = tinynv_exec_alloc_zeroed(&d->exec, want + pad, &map);
     tinynv_va_tag_set(NULL);
-    if (mrc) {
+    if (mrc == TINYNV_EXEC_ALLOC_NOMEM) {
       pthread_mutex_unlock(&g_lock);
       return TINYNV_ERR_OOM;
     }
+    if (mrc) {
+      pthread_mutex_unlock(&g_lock);
+      return tinynv_fail("cudaMalloc of %zu bytes: %s", n, tinynv_last_error()), TINYNV_ERR_DRIVER;
+    }
+    tinynv_alloc_t *a = &d->allocs[d->nallocs];
+    a->map = map;
     a->va = a->map.va;
     a->size = n ? n : 1;
     d->nallocs++;
@@ -678,6 +687,7 @@ tinynv_status_t tinynv_malloc(tinynv_device_t d, size_t n, tinynv_devptr_t *out)
   if (posix_memalign(&p, TINYNV_DEVPTR_ALIGN, n ? n : 1)) p = NULL;
   *out = 0;
   if (!p) return TINYNV_ERR_OOM;
+  memset(p, 0, n ? n : 1);
 
 
   pthread_mutex_lock(&g_lock);
@@ -734,6 +744,7 @@ tinynv_status_t tinynv_free(tinynv_device_t d, tinynv_devptr_t p) {
 
 
     if (d->booted && tinynv_exec_idle(&d->exec)) { pthread_mutex_unlock(&g_lock); return TINYNV_ERR_DRIVER; }
+    if (d->booted) tinynv_exec_release_parked(&d->exec);
     tinynv_alloc_t *a = find_alloc(d, (uint64_t)p);
     if (!a) {
       pthread_mutex_unlock(&g_lock);
