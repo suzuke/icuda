@@ -29,6 +29,16 @@ run() {   # run NAME KIND [ID] -- ARGS...
   elif [ $rc -eq 0 ]; then npass=$((npass + 1)); echo "drv: pass $name $* | $(tail -1 "$log" | cut -c1-110)"
   else nfail=$((nfail + 1)); echo "drv: FAIL $name $* (rc $rc), last lines of $log:"; tail -15 "$log" | sed 's/^/    /'; fi
 }
+guard() {   # guard NAME -- COMMAND...
+  local name=$1 log rc
+  shift
+  [ "${1:-}" = -- ] && shift
+  log=$logs/$name.$((npass + nxfail + nfail)).log
+  "$@" >"$log" 2>&1
+  rc=$?
+  if [ $rc -eq 0 ]; then npass=$((npass + 1)); echo "drv: pass $name | $(tail -1 "$log" | cut -c1-110)"
+  else nfail=$((nfail + 1)); echo "drv: FAIL $name (rc $rc), last lines of $log:"; tail -15 "$log" | sed 's/^/    /'; fi
+}
 skip() { nskip=$((nskip + 1)); skips="$skips $1"; echo "drv: SKIP $1: $2"; }
 resolve_optional() {
   local rc
@@ -81,6 +91,7 @@ run test_exec_life pass -- kstage
 run test_exec_life pass -- syncdl
 run test_exec_life pass -- synczero
 run test_exec_life pass -- syncup
+guard alloc_path -- bash libicuda/test/alloc_path.sh "$b/obj/libicuda/src/drv/tinynv.o"
 run test_tlsf_bounds pass
 run test_launch_geometry pass -- "$s/vecadd.sm86.cubin"
 run test_exec_threads pass

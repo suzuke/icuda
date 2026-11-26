@@ -244,6 +244,21 @@ int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes) {
   return tinynv_exec_idle(ex);
 }
 
+int tinynv_exec_alloc_zeroed(tinynv_exec_t *ex, uint64_t bytes, tinynv_vmap_t *out) {
+  memset(out, 0, sizeof *out);
+  tinynv_vmap_t m;
+  if (tinynv_mm_alloc_buffer(&ex->g->mm, bytes, 0, 0, 0, 1, 0, &m)) return TINYNV_EXEC_ALLOC_NOMEM;
+  if (tinynv_exec_zero(ex, m.va, m.size)) {
+    char why[200];
+    snprintf(why, sizeof why, "%s", tinynv_last_error());
+    if (!tinynv_exec_idle(ex)) tinynv_vmap_free(&ex->g->mm, &m);
+    tinynv_fail("the new memory could not be zeroed, so it is not handed out: %s", why);
+    return TINYNV_EXEC_ALLOC_DIRTY;
+  }
+  *out = m;
+  return 0;
+}
+
 
 int tinynv_exec_ce_route_init(tinynv_exec_t *ex) {
   const char *e = getenv("TINYNV_CE_ROUTE");

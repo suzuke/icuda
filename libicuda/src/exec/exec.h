@@ -489,6 +489,9 @@ int tinynv_exec_flush(tinynv_exec_t *ex);
 
 int tinynv_exec_copy(tinynv_exec_t *ex, uint64_t dst_va, uint64_t src_va, uint64_t bytes);
 int tinynv_exec_zero(tinynv_exec_t *ex, uint64_t va, uint64_t bytes);
+#define TINYNV_EXEC_ALLOC_NOMEM (-1)
+#define TINYNV_EXEC_ALLOC_DIRTY (-2)
+int tinynv_exec_alloc_zeroed(tinynv_exec_t *ex, uint64_t bytes, tinynv_vmap_t *out);
 int tinynv_exec_upload(tinynv_exec_t *ex, uint64_t dst_va, const void *src, size_t n);
 int tinynv_exec_download(tinynv_exec_t *ex, void *dst, uint64_t src_va, size_t n);
 
