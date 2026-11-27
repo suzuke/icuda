@@ -26,8 +26,8 @@ must come at once.
   installer's default), icudad also exits 0 only when a helper exited 0 since the last session; otherwise a stop
   ends in its verified clear and exit 4 ("NOT confirmed cold"), the supervisor clears once more and exits 1, and
   launchd starts the pair again unless the job is being unloaded. The new icudad runs the helper before any client.
-  Exception: under server ownership after an integrity failure the supervisor attempts no second clear on a non-zero
-  exit; it leaves the server running and exits 3 for attention (server_owner.inc).
+  Under server ownership exit 4 counts as icudad's verified clear, like exit 0: the supervisor stops its server as
+  after exit 0 (by SIGKILL after an integrity failure) and exits 1, or 3 after an integrity failure.
 - If the child cannot be reaped after an exit notification, the supervisor still attempts the bounded clear, reports
   whether it verified, and exits 3 for attention. A helper queued behind a live session writes nothing before service.
 - **The clear first.** The supervisor runs and verifies the clear before starting icudad; if it fails, no child starts.

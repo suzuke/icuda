@@ -553,6 +553,10 @@ watch_daemon:
   o.daemon = 0;
   if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
     say("icudad exited 0: its own verified clear"); unverified = 0; result = integrity_failed ? 3 : 0;
+  } else if (WIFEXITED(st) && WEXITSTATUS(st) == 4) {
+    say("icudad exited 4: its own verified clear, but the card was NOT confirmed cold (its cold helper did not exit 0); exiting %d",
+        integrity_failed ? 3 : 1);
+    unverified = 0; result = integrity_failed ? 3 : 1;
   } else if (!integrity_failed) {
     char d[96]; describe(st, d, sizeof(d)); say("icudad %s", d);
     int c = owner_clear(&o, "after icudad exit");
