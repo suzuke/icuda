@@ -18,7 +18,7 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 - Fast-clear and its mock rehearsal are merged ([fast-clear.md](fast-clear.md)); its three must-fix and one should-fix review findings are fixed and merged. The null-open failure and concurrent recorder publication tests from the earlier review are merged.
 - The owner validated the plist opt-ins and the 100-second stop grace on the card on 2026-11-23: boot, model, client kill and service stop passed (details below). Supervisor-owned server mode and the cold helper were then validated on the card the same afternoon, and stage 3 (icudad SIGKILLed mid-decode) was run twice: no panic either time; the second run passed a reading rule written for it, but the repo rule in test/card/kill-client.sh would still fail it (details below).
 - Optional supervisor-owned server mode uses a per-user cooperative lock and checks for foreign servers and socket replacement. With that job active, do not run macuda programs directly or `tools/tinygpu-server.sh`; use icudad. An uncooperative starter can still race the checks: a private mock reproduced two live servers after both checked first. The owner accepted this limitation on 2026-11-23; see [launchd/README.md](../launchd/README.md).
-- An opt-in cold helper resets resident firmware after each client and verifies WPR2 down, with a second icudad clear; it is off by default. On the card (2026-11-23) it reset resident firmware in 0.41 s with bus mastering off throughout, and the owner reported the fans back to normal; since 68a62cd it also runs once at start, which brought the card cold after stage 3 killed icudad together with its client ([launchd/README.md](../launchd/README.md)).
+- The cold helper resets resident firmware after each client and verifies WPR2 down, with a second icudad clear. It was an opt-in until fix/cold-gate; the installer now enables it by default (`--no-cold-helper` opts out) and icudad fails closed on its verdict (the open item on scrubbing VRAM, below). On the card (2026-11-23) it reset resident firmware in 0.41 s with bus mastering off throughout, and the owner reported the fans back to normal; since 68a62cd it also runs once at start, which brought the card cold after stage 3 killed icudad together with its client ([launchd/README.md](../launchd/README.md)).
 - Exit: every CUDA program goes through icudad; client or icudad death cannot panic the machine. Mock evidence alone does not establish this exit condition: a stuck server, competing session or dead supervisor can still prevent a timely clear.
 
 ### Phase 2 — public alpha
@@ -91,6 +91,17 @@ macuda checkout runs a model.
   (`cudaMalloc` and kernel local memory, fix/alloc-zero, 2026-11-26), but a client that bypasses libicuda reads
   whatever the previous session left in VRAM. icudad clearing VRAM when a session ends is the only defence against a
   client that bypasses libicuda.
+  - Step 1, a fail-closed handover, is done (fix/cold-gate, offline tests only, not run on the card). With
+    `--cold-helper`, only a helper that was reaped, not killed and exited 0 lets icudad accept the next client; any
+    other outcome refuses clients and retries the helper with backoff. Every icudad start runs the helper before the
+    first client (`--cold-helper` implies `--confirm-start`). A stop that finds the card not confirmed cold exits 4,
+    not 0. The installer enables the helper by default. Tests: `test/cold-integration.py` (modes crash, signal, hang,
+    nostart, stuck, pre_stuck, term_fail, dirty_term, start_fail, start_implied, supervised), `test/cold-reap-test.c`,
+    `test/install-test.sh`.
+  - Still open: the scrub itself. Today's helper only verifies WPR2 down and touches no VRAM, and its WPR2 == 0
+    shortcut must not gate a scrub. Two exposures stay outside the gate: the forced recycle at
+    `ICUDAD_RECYCLE_DEFER_MAX` can let another process be served by TinyGPU before the helper runs, and a same-uid
+    process can reach TinyGPU's socket directly while icudad is not holding it.
 - **Inputs to the two owner decisions above.** Rewriting the author-email history changes every hash: the Makefile
   pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
   about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot

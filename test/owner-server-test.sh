@@ -39,7 +39,7 @@ start_sup() {
   env ICUDA_OWNER_TEST_LOCK="$D/$name.lock" ICUDA_OWNER_TEST_IOREG="$D/ioreg" "$@" \
     "$SUP" --server "$B/FakeTinyGPU" --snapshot-dir "$D/$name" --server-wait-ms 800 \
     --bmclear "${OWNER_CLEAR:-$B/icuda-bmclear}" --sock "$D/$name/server.sock" --grace-s 2 --clear-deadline-ms 1200 -- \
-    "$B/icudad" --confirm-start --listen "$D/$name/icudad.sock" 2>"$D/$name.log" & SPID=$!; PIDS+=("$SPID")
+    "$B/icudad" --confirm-start --listen "$D/$name/icudad.sock" ${ICUDAD_EXTRA:-} 2>"$D/$name.log" & SPID=$!; PIDS+=("$SPID")
 }
 cat > "$D/ioreg" <<'IOREG'
 #!/bin/sh
@@ -269,6 +269,27 @@ wait_exit "$SPID" 200
 check '[ "$ST" = 3 ] && grep -q "ALERT: expected exactly owned server" "$D/duplicate.log" && grep -q "clear: PCI_COMMAND read 0x0006" "$D/duplicate.log" && grep -q "icudad exited 0: its own verified clear" "$D/duplicate.log" && kill -0 "$F" 2>/dev/null' 'duplicate detection clears an active mastering client and leaves the foreign server alive'
 kill -TERM "$F"; wait "$F" 2>/dev/null || :
 
+fi
+
+if want dirty-duplicate; then
+ICUDAD_EXTRA="--cold-helper $B/cold-fake" start_sup dirty-duplicate COLD_FAKE_MODE=crash
+wait_log "$D/dirty-duplicate.log" 'icudad: NOT COLD'
+S1=$(server_pid "$D/dirty-duplicate.log")
+"$B/FakeTinyGPU" server "$D/dirty-duplicate-foreign.sock" >"$D/dirty-duplicate-foreign.log" 2>&1 & F=$!; PIDS+=("$F")
+wait_exit "$SPID" 400
+check '[ "$ST" = 3 ] && [ -n "$S1" ] && grep -q "ALERT: expected exactly owned server" "$D/dirty-duplicate.log" && grep -q "icudad exited 4: its own verified clear, but the card was NOT confirmed cold" "$D/dirty-duplicate.log" && grep -q "owned server stopped after a verified clear" "$D/dirty-duplicate.log" && ! kill -0 "$S1" 2>/dev/null && kill -0 "$F" 2>/dev/null' 'an integrity failure while the card is not confirmed cold still stops the owned server and leaves the foreign one alive'
+check '! grep -q "client 1 connected" "$D/dirty-duplicate.log"' 'no client is served while the card is not confirmed cold'
+kill -TERM "$F"; wait "$F" 2>/dev/null || :
+[ -n "$S1" ] && stop_private_server "$S1" "$D/dirty-duplicate/server.sock"
+fi
+
+if want dirty-stop; then
+ICUDAD_EXTRA="--cold-helper $B/cold-fake" start_sup dirty-stop COLD_FAKE_MODE=crash
+wait_log "$D/dirty-stop.log" 'icudad: NOT COLD'
+S1=$(server_pid "$D/dirty-stop.log")
+kill -TERM "$SPID"; wait_exit "$SPID" 400
+check '[ "$ST" = 1 ] && [ -n "$S1" ] && grep -q "icudad exited 4: its own verified clear, but the card was NOT confirmed cold" "$D/dirty-stop.log" && grep -q "owned server stopped after a verified clear" "$D/dirty-stop.log" && ! kill -0 "$S1" 2>/dev/null && ! grep -q "client 1 connected" "$D/dirty-stop.log"' 'a stop while the card is not confirmed cold stops the owned server and exits 1'
+[ -n "$S1" ] && stop_private_server "$S1" "$D/dirty-stop/server.sock"
 fi
 
 if want inode-stop; then
