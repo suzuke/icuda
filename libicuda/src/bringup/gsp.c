@@ -1043,6 +1043,7 @@ int tinynv_gsp_open_client(tinynv_gpu_t *g) {
   gsp->max_sm_per_tpc = il[TINYNV_GR_INFO_NUM_SM_PER_TPC].data;
   gsp->max_warps_per_sm = il[TINYNV_GR_INFO_MAX_WARPS_PER_SM].data;
   gsp->sm_version = il[TINYNV_GR_INFO_SM_VERSION].data;
+  gsp->num_tpcs = il[TINYNV_GR_INFO_NUM_TPCS].data;
   free(info);
 
 

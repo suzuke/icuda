@@ -483,7 +483,10 @@ tinynv_status_t tinynv_device_props(tinynv_device_t d, tinynv_device_props_t *p)
   p->total_mem = d->gpu.mm.pa.size;
 
 
-  p->sm_count = (int)(gsp->max_gpcs * gsp->max_tpc_per_gpc * gsp->max_sm_per_tpc);
+  if (!gsp->num_tpcs || gsp->num_tpcs > gsp->max_gpcs * gsp->max_tpc_per_gpc)
+    return tinynv_fail("the GPU reports %u enabled TPCs on a die of %u partitions of %u", gsp->num_tpcs, gsp->max_gpcs,
+                       gsp->max_tpc_per_gpc), TINYNV_ERR_DRIVER;
+  p->sm_count = (int)(gsp->num_tpcs * gsp->max_sm_per_tpc);
   return TINYNV_OK;
 }
 

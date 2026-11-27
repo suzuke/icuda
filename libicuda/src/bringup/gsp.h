@@ -95,7 +95,7 @@ typedef struct {
   uint32_t copy_ctxshare;
 
 
-  uint32_t max_gpcs, max_tpc_per_gpc, max_sm_per_tpc, max_warps_per_sm, sm_version;
+  uint32_t max_gpcs, max_tpc_per_gpc, max_sm_per_tpc, max_warps_per_sm, sm_version, num_tpcs;
 
   tinynv_vmap_t scratch;
   tinynv_vmap_t staging;

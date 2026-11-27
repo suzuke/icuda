@@ -255,8 +255,9 @@ int main(int argc, char **argv) {
                    g.gsp.user_root, g.gsp.user_device, g.gsp.user_subdevice, g.gsp.user_virtmem, g.gsp.user_vaspace,
                    g.gsp.user_group, g.gsp.user_ctxshare),
          printf("die: up to %u partitions of %u groups of %u cores (%u at most, not the number enabled), %u warps each,"
-                " instruction set %#x\n", g.gsp.max_gpcs, g.gsp.max_tpc_per_gpc, g.gsp.max_sm_per_tpc,
-                g.gsp.max_gpcs * g.gsp.max_tpc_per_gpc * g.gsp.max_sm_per_tpc, g.gsp.max_warps_per_sm, g.gsp.sm_version);
+                " instruction set %#x; %u groups enabled (%u cores)\n", g.gsp.max_gpcs, g.gsp.max_tpc_per_gpc,
+                g.gsp.max_sm_per_tpc, g.gsp.max_gpcs * g.gsp.max_tpc_per_gpc * g.gsp.max_sm_per_tpc, g.gsp.max_warps_per_sm,
+                g.gsp.sm_version, g.gsp.num_tpcs, g.gsp.num_tpcs * g.gsp.max_sm_per_tpc);
   else if (!grc) printf("client: %s\n", tinynv_last_error());
 
   int q = cli ? 1 : tinynv_gsp_init_queues(&g);
