@@ -6,7 +6,7 @@ die() { echo "install: $*" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OK=0 OWN_SERVER=0 PREFIX= AGENTS="$HOME/Library/LaunchAgents" LISTEN="$HOME/Library/Application Support/icuda/icudad.sock"
 LOG="$HOME/Library/Logs/icuda/icudad.log" BUILD="$HERE/build" LABEL=local.icuda.icudad
-COLD=0
+COLD=1
 while [ $# -gt 0 ]; do
   case $1 in
   --i-understand-this-writes-a-launch-agent) OK=1 ;;
@@ -18,6 +18,7 @@ while [ $# -gt 0 ]; do
   --build) BUILD=${2-}; shift ;;
   --label) LABEL=${2-}; shift ;;
   --enable-cold-helper) COLD=1 ;;
+  --no-cold-helper) COLD=0 ;;
   *) die "unknown argument $1 (see the header of $0)" ;;
   esac
   shift
@@ -35,7 +36,7 @@ done
 REAL_TMP=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
 [ -n "$REAL_TMP" ] && [ "${LISTEN%/*}/" = "${REAL_TMP%/}/" ] && [ "${LISTEN##*/}" = tinygpu.sock ] && die "--listen is the TinyGPU server's own socket"
 for x in icudad icuda-supervise icuda-bmclear; do [ -x "$BUILD/$x" ] || die "$BUILD/$x is missing (run make first)"; done
-[ "$COLD" = 0 ] || [ -x "$BUILD/icuda-cold" ] || die "$BUILD/icuda-cold is missing (run make first)"
+[ "$COLD" = 0 ] || [ -x "$BUILD/icuda-cold" ] || die "$BUILD/icuda-cold is missing (run make first; --no-cold-helper installs without it)"
 PLIST=$AGENTS/$LABEL.plist
 [ ! -e "$PLIST" ] || die "$PLIST exists already (it may be loaded): launchctl bootout gui/$(id -u)/$LABEL, remove it, then run this again"
 DEST=$PREFIX/libexec/icuda
