@@ -258,6 +258,8 @@ int main(int argc, char **argv) {
                 " instruction set %#x; %u groups enabled (%u cores)\n", g.gsp.max_gpcs, g.gsp.max_tpc_per_gpc,
                 g.gsp.max_sm_per_tpc, g.gsp.max_gpcs * g.gsp.max_tpc_per_gpc * g.gsp.max_sm_per_tpc, g.gsp.max_warps_per_sm,
                 g.gsp.sm_version, g.gsp.num_tpcs, g.gsp.num_tpcs * g.gsp.max_sm_per_tpc);
+  if (!cli) CHECK(g.gsp.num_tpcs && g.gsp.max_sm_per_tpc && g.gsp.num_tpcs <= g.gsp.max_gpcs * g.gsp.max_tpc_per_gpc,
+                  "the enabled count %u is not within the die's %u", g.gsp.num_tpcs, g.gsp.max_gpcs * g.gsp.max_tpc_per_gpc);
   else if (!grc) printf("client: %s\n", tinynv_last_error());
 
   int q = cli ? 1 : tinynv_gsp_init_queues(&g);
