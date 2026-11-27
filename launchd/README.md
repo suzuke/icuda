@@ -4,7 +4,7 @@ This resident service is the recommended everyday mode. `icuda-supervise` owns t
 `icudad` listening at `~/Library/Application Support/icuda/icudad.sock`; clients use that socket instead of opening
 the card owner directly.
 
-Files: `icudad.plist.in` (the job, a template), `install.sh` (writes it and copies four binaries, three with `--no-cold-helper`; it never
+Files: `icudad.plist.in` (the job, a template), `install.sh` (writes it and copies three binaries; it never
 loads anything), the supervisor `icudad/supervise.c` (`icuda-supervise`), the clear `icudad/bmclear.c`
 (`icuda-bmclear`). Tests: `make test-install` (fake prefix only), `make test-own-crash` (mocks only).
 
@@ -22,24 +22,17 @@ must come at once.
   starts 0 ms after the watcher observes the death, and the whole clear takes about 7 ms. This dispatch figure excludes
   any delay before observation; the stage-3 kill-to-verified-clear upper bound includes it.
 - One rule, fail-safe: clear after every exit but 0. icudad exits 0 only after its own verified clear (or in
-  `--readonly`, which maps no DMA). No list of exit codes has to be kept in step. With the cold helper (the
-  installer's default), icudad also exits 0 only when a helper exited 0 since the last session; otherwise a stop
-  ends in its verified clear and exit 4 ("NOT confirmed cold"), the supervisor clears once more and exits 1, and
-  launchd starts the pair again unless the job is being unloaded. The new icudad runs the helper before any client.
-  Under server ownership exit 4 counts as icudad's verified clear, like exit 0: the supervisor stops its server as
-  after exit 0 (by SIGKILL after an integrity failure) and exits 1, or 3 after an integrity failure.
+  `--readonly`, which maps no DMA). No list of exit codes has to be kept in step.
 - If the child cannot be reaped after an exit notification, the supervisor still attempts the bounded clear, reports
   whether it verified, and exits 3 for attention. A helper queued behind a live session writes nothing before service.
 - **The clear first.** The supervisor runs and verifies the clear before starting icudad; if it fails, no child starts.
   Supervised icudad watches its parent and, if it dies, stops and attempts to clear its current session. If both die or
   the orphan wedges, the next startup clear is recovery, not a guarantee of a timely clear.
-- **The stop grace.** A stop is passed on to icudad. If icudad still runs `--grace-s` (240 s with the cold helper,
-  the default; 100 s with `--no-cold-helper`) after the first
+- **The stop grace.** A stop is passed on to icudad. If icudad still runs `--grace-s` (100 s) after the first
   stop (WEDGED, with the server not answering), the supervisor SIGKILLs it and runs the clear. This is icudad's
   documented operator choice (b), made automatically, because the alternative is worse: launchd's SIGKILL after
   `ExitTimeOut` takes the whole group, and then nobody clears.
-- **The timing contract.** grace (240 s, or 100 s without the helper) + the clear's hard bound (34.5 s) <
-  `ExitTimeOut` (300 s, or 150 s without the helper). The grace is
+- **The timing contract.** grace (100 s) + the clear's hard bound (34.5 s) < `ExitTimeOut` (150 s). The grace is
   also longer than icudad's worst stop with its default deadlines (75 s). `test/install-test.sh` checks both on
   the plist the installer writes.
 
@@ -58,12 +51,12 @@ must come at once.
 
 | Key | Value | Why |
 |---|---|---|
-| `ProgramArguments` | supervise `--real`, grace 240 (100 with `--no-cold-helper`), clear deadline 20000, then `icudad --card --confirm-start --listen PATH --cold-helper PATH` (no helper with `--no-cold-helper`) | The supervisor adds `--upstream` itself, so icudad and the clear can never name two different servers. It refuses an icudad argv that names one. |
+| `ProgramArguments` | supervise `--real`, grace 100, clear deadline 20000, then `icudad --card --confirm-start --listen PATH` | The supervisor adds `--upstream` itself, so icudad and the clear can never name two different servers. It refuses an icudad argv that names one. |
 | `EnvironmentVariables` | `ICUDAD_REAL_CARD_OK=1`, `ICUDA_BMCLEAR_REAL_OK=1` | The two real-socket opt-ins. **The owner's decision**: installing this plist is consenting to them. |
 | `KeepAlive` | `{SuccessfulExit = false}` | Restarted after any exit but 0. A stop (exit 0) leaves it stopped. |
 | `RunAtLoad` | true | |
 | `ThrottleInterval` | 10 | launchd's default, stated. |
-| `ExitTimeOut` | 300 by default; 410 with server ownership; 150 and 270 with `--no-cold-helper` | Covers the stop paths described below. |
+| `ExitTimeOut` | 150 by default; 270 with server ownership | Covers the stop paths described below. |
 | `ProcessType` | Interactive | |
 | `LimitLoadToSessionType` | Aqua | The GUI session the server lives in. |
 | `StandardInPath`, `StandardOutPath`, `StandardErrorPath` | /dev/null, the log | The supervisor and icudad time-stamp their own lines. |
@@ -188,7 +181,7 @@ server death exits nonzero. launchd can restart a failed job at its configured t
 do not prove a clear if the device or server is unavailable. If the server's state or a clear helper's reap is unknown,
 the supervisor refuses to start another session and exits nonzero; icudad's parent watch attempts its own clear if it is
 still alive. On an ordinary stop, icudad clears first, then the server
-is stopped and reaped. With ownership, ExitTimeOut is 410 s with the cold helper's 240 s grace (the default), 270 s with `--no-cold-helper`. The stop
+is stopped and reaped. With ownership, ExitTimeOut is 270 s (410 s with the cold helper's 240 s grace). The stop
 test budgets the grace, two 34.5 s clears, a 10 s restart wait, 4 s for two child reaps, 32 s for process scans,
 4 s for the lsof check, 4 s for logger startup/reap, 7 s for server TERM/KILL, 13 s for snapshots and at least 10 s margin. It covers server
 death during a stop as well as the normal path. The cold helper's teardown is inside its longer grace.
@@ -204,12 +197,10 @@ A SIGKILL of the idle owned server gave a restart, a clear and a confirmed sessi
 run found that TinyGPU leaves its socket file on SIGTERM; 281a664 added the removal of the supervisor's own stale socket after a verified stop, described in "Optional server ownership" above. The owner accepted the
 uncooperative-starter race the same day.
 
-## Cold helper (on by default; validated on the card 2026-11-23)
+## Optional cold helper (offline-tested; validated on the card 2026-11-23)
 
-The installer copies `icuda-cold` and passes `--cold-helper PATH` to icudad unless it is given `--no-cold-helper` (`--enable-cold-helper`, the old opt-in, is still accepted and changes nothing). It was off by default until fix/cold-gate, which made icudad fail closed on its verdict (below). The owner validated it on the card on 2026-11-23 (docs/roadmap.md, same note as above): after a client SIGKILL it reset resident firmware in 0.41 s with bus mastering off throughout, and the owner reported the fans back to normal. In the 2026-11-23 soak it ran after each of 846 clients and exited 0 each time (the card was already cold each time). After each client, icudad first drains and verifies bus mastering off, then serves the helper on a private socketpair before the next client, then drains and verifies the clear again. `--cold-helper` implies `--confirm-start`, and the helper also runs at start, on the session just confirmed and before the first client: icudad keeps no state across restarts, so every start is treated as following an unknown session (an icudad that died together with its client, stage 3 on the card, 2026-11-23, otherwise leaves the firmware resident, and the fans loud, until the next client). Clients that arrive during the helper receive a retry message. The helper does not start another helper.
-
-The handover is fail-closed. Only a helper that was reaped, was not killed and exited 0 lets icudad accept the next client. Any other outcome (a non-zero exit, death by a signal, the deadline's SIGKILL, a helper that could not be started or whose monitor could not start, a previous helper still unreaped) leaves icudad "NOT COLD": every client is refused with a message saying the card was not confirmed cold, and the helper is retried with the WEDGED backoff (`ICUDAD_RETRY_MS`, doubling up to `ICUDAD_RETRY_MAX_MS`) until one exits 0. A stop while NOT COLD, or a stop whose helper fails, ends in icudad's verified clear and exit 4, never 0. What the helper confirms is WPR2 down; it does not clear VRAM (docs/roadmap.md, the open item on scrubbing).
+The installer accepts `--enable-cold-helper`, which copies `icuda-cold` and passes `--cold-helper PATH` to icudad. It is off by default. The owner validated it on the card on 2026-11-23 (docs/roadmap.md, same note as above): after a client SIGKILL it reset resident firmware in 0.41 s with bus mastering off throughout, and the owner reported the fans back to normal. In the 2026-11-23 soak it ran after each of 846 clients and exited 0 each time (the card was already cold each time). Enabling it remains the operator's choice. After each client, icudad first drains and verifies bus mastering off, then serves the helper on a private socketpair before the next client, then drains and verifies the clear again. With `--confirm-start` (always set by the installer) the helper also runs once at start, on the session just confirmed and before the first client: an icudad that died together with its client (stage 3 on the card, 2026-11-23) otherwise leaves the firmware resident, and the fans loud, until the next client. Clients that arrive during the helper receive a retry message. The helper does not start another helper.
 
 The helper checks the chip and WPR2 register without booting GSP-RM. A genuine zero exits immediately; a resident region uses `tinynv_dev_reset_cold_no_master` (libicuda/src/bringup/dev.c), which resets the function, restores its configuration, waits for the power-on firmware and checks that WPR2 is zero. It keeps bus mastering off and verifies that before and after reset: a failed reset must not re-enable a potentially resident firmware's DMA after the old mappings have been released. This is cheaper than booting and unloading GSP-RM. An unreadable register or failed readback is failure, not a cold verdict. WPR2 down is the driver's cold criterion. On the card (2026-11-23) the reset took 0.41 s in the owned-server run, with the fans back to normal by the owner's report, and 0.41 s again in the start run after the second stage 3; the roadmap records no other reset of resident firmware by the helper.
 
-The private helper has a 45-second hard deadline (`ICUDAD_COLD_MS`, 1–60000 ms); on expiry icudad SIGKILLs it and waits at most 1.5 seconds for a reap before draining and clearing. If a killed child is still unreaped, a detached reaper waits for it and new helpers are skipped until it is reaped; icudad stays NOT COLD and refuses clients until then and until a later helper exits 0. An upstream call already in progress can take its existing 30-second deadline before the 30-second drain and three 5-second clear calls; if the upstream cannot be drained or cleared, the existing WEDGED policy holds the session instead of claiming safety. A stop during a client or helper is retained through the helper's teardown. With the helper (the default) the installer sets the supervisor's grace to 240 s and launchd's `ExitTimeOut` to 300 s (410 s with server ownership); use equivalent bounds for any manually supervised installation. Changing default call, drain or clear deadlines requires reviewing those bounds.
+The private helper has a 45-second hard deadline (`ICUDAD_COLD_MS`, 1–60000 ms); on expiry icudad SIGKILLs it and waits at most 1.5 seconds for a reap before draining and clearing. If a killed child is still unreaped, a detached reaper waits for it and new helpers are skipped until it is reaped; the cold result remains unconfirmed. An upstream call already in progress can take its existing 30-second deadline before the 30-second drain and three 5-second clear calls; if the upstream cannot be drained or cleared, the existing WEDGED policy holds the session instead of claiming safety. A stop during a client or helper is retained through the helper's teardown. With this option the installer sets the supervisor's grace to 240 s and launchd's `ExitTimeOut` to 300 s (410 s with server ownership); use equivalent bounds for any manually supervised installation. Changing default call, drain or clear deadlines requires reviewing those bounds.

@@ -67,7 +67,6 @@ static unsigned long g_defer_max = 64;
 static int g_confirm_start;
 static int g_confirming;
 static int g_wedged;
-static int g_dirty;
 
 static unsigned long g_n_req, g_n_posted, g_n_cmdreg, g_n_map, g_n_mapfd, g_n_dropped, g_n_cut, g_n_refused, g_n_unknown;
 static unsigned long g_n_burst;
@@ -366,10 +365,6 @@ static const char QUEUED_MSG[] =
     "a time and is serving another process, or is stuck). icudad retries; see icudad's log.";
 _Static_assert(sizeof(QUEUED_MSG) - 1 <= TG_MAX_ERRMSG, "a client's tg_resp_check takes messages up to TG_MAX_ERRMSG");
 static const char COLD_MSG[] = "icudad is running its bounded cold helper after the previous client; retry shortly";
-static const char DIRTY_MSG[] =
-    "icudad is not serving: its cold helper did not confirm the card cold after the last session (it failed, crashed, timed "
-    "out or could not start), so the next client could see what that session left. icudad retries the helper; see icudad's log.";
-_Static_assert(sizeof(DIRTY_MSG) - 1 <= TG_MAX_ERRMSG, "a client's tg_resp_check takes messages up to TG_MAX_ERRMSG");
 static void refuse_client(int cfd) {
   client_socket(cfd);
   if (wait_client(cfd, POLLIN, tg_deadline_ms(1000), 0, g_wake[0]) == 1) {
@@ -377,15 +372,14 @@ static void refuse_client(int cfd) {
     (void)!recv(cfd, h, sizeof(h), 0);
   }
   int queued = g_confirming && !g_sess_confirmed;
-  int dirty = g_dirty && !g_wedged;
-  const char *msg = g_cold_active ? COLD_MSG : queued ? QUEUED_MSG : dirty ? DIRTY_MSG : WEDGED_MSG;
+  const char *msg = g_cold_active ? COLD_MSG : queued ? QUEUED_MSG : WEDGED_MSG;
   size_t len = strlen(msg);
   tg_resp_t r = {.status = 1, .resp0 = len, .resp1 = 0};
   uint64_t dl = tg_deadline_ms(1000);
   if (cl_send_x(cfd, &r, sizeof(r), -1, dl, 0, g_wake[0]) == 0) (void)cl_send_x(cfd, msg, len, -1, dl, 0, g_wake[0]);
   close(cfd);
   say("%s: refused a client (server.c's refusal shape, with icudad's message)",
-      g_cold_active ? "cold helper running" : queued ? "WEDGED, session not served yet" : dirty ? "card not confirmed cold" : "WEDGED");
+      g_cold_active ? "cold helper running" : queued ? "WEDGED, session not served yet" : "WEDGED");
 }
 
 
@@ -1050,13 +1044,6 @@ static int settle(char *why, size_t n, int *retry) {
 
 static void finish_term(void) __attribute__((noreturn));
 static void finish_term(void) {
-  if (g_dirty) {
-    say("%s: bus master off and read back, but the card was NOT confirmed cold: no cold helper has exited 0 since the last "
-        "session (or since icudad started); closing the upstream and exiting 4", signame(g_term));
-    if (g_listen_path) unlink(g_listen_path);
-    close(g_up_fd);
-    exit(4);
-  }
   say("%s: %s; closing the upstream and exiting 0", signame(g_term),
       g_readonly ? "readonly: nothing was written, no DMA can be mapped, so closing is safe" : "bus master off and read back");
   if (g_listen_path) unlink(g_listen_path);
@@ -1238,7 +1225,7 @@ static void teardown(const char *who) {
   if (settle(why, sizeof(why), &retry)) wedged(why, retry);
   else after_clear();
   say("teardown of %s done in %.1f ms; %s", who, ms_since(t0),
-      g_cold_due ? "running the cold helper before the next client" : g_dirty ? "the card is not confirmed cold, so no client yet" : "accepting the next client");
+      g_cold_due ? "running the cold helper before the next client" : "accepting the next client");
 }
 
 
@@ -1298,7 +1285,7 @@ static void *watch_cold(void *arg) {
   }
 }
 extern char **environ;
-static int cold_after_client(void) {
+static void cold_after_client(void) {
   int previous = atomic_load(&g_cold_unreaped);
   if (previous > 0) {
     int st; pid_t r = waitpid(previous, &st, WNOHANG);
@@ -1306,24 +1293,24 @@ static int cold_after_client(void) {
   }
   if (atomic_load(&g_cold_unreaped)) {
     say("previous cold helper is still unreaped; no new helper, card cold not confirmed");
-    return -1;
+    return;
   }
   int sp[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) { say("cold helper: socketpair: %s", strerror(errno)); return -1; }
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp)) { say("cold helper: socketpair: %s", strerror(errno)); return; }
 
   int a = fcntl(sp[0], F_DUPFD_CLOEXEC, 11);
   int b = a >= 0 ? fcntl(sp[1], F_DUPFD_CLOEXEC, 11) : -1;
   int fd_err = errno;
   close(sp[0]); close(sp[1]);
-  if (a < 0 || b < 0) { if (a >= 0) close(a); say("cold helper: duplicating socketpair: %s", strerror(fd_err)); return -1; }
+  if (a < 0 || b < 0) { if (a >= 0) close(a); say("cold helper: duplicating socketpair: %s", strerror(fd_err)); return; }
   sp[0] = a; sp[1] = b;
 
   posix_spawn_file_actions_t fa;
   posix_spawnattr_t attr;
   int err = posix_spawn_file_actions_init(&fa);
-  if (err) { close(sp[0]); close(sp[1]); say("cold helper spawn actions: %s", strerror(err)); return -1; }
+  if (err) { close(sp[0]); close(sp[1]); say("cold helper spawn actions: %s", strerror(err)); return; }
   err = posix_spawnattr_init(&attr);
-  if (err) { posix_spawn_file_actions_destroy(&fa); close(sp[0]); close(sp[1]); say("cold helper spawn attributes: %s", strerror(err)); return -1; }
+  if (err) { posix_spawn_file_actions_destroy(&fa); close(sp[0]); close(sp[1]); say("cold helper spawn attributes: %s", strerror(err)); return; }
   err = posix_spawn_file_actions_addclose(&fa, sp[0]);
   if (!err) err = posix_spawn_file_actions_adddup2(&fa, sp[1], 10);
   if (!err) err = posix_spawn_file_actions_addclose(&fa, sp[1]);
@@ -1339,7 +1326,7 @@ static int cold_after_client(void) {
   if (!err) err = posix_spawn(&pid, g_cold_helper, &fa, &attr, args, environ);
   posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&attr);
   close(sp[1]);
-  if (err) { close(sp[0]); say("cold helper could not start: %s", strerror(err)); return -1; }
+  if (err) { close(sp[0]); say("cold helper could not start: %s", strerror(err)); return; }
   say("cold helper %d started on its private session; deadline %llu ms", (int)pid, (unsigned long long)g_cold_ms);
   g_cold_active = 1;
   struct cold_watch w = {.pid = pid, .fd = sp[0], .deadline = tg_deadline_ms(g_cold_ms)};
@@ -1374,51 +1361,14 @@ static int cold_after_client(void) {
     if (rc) { atomic_store(&g_cold_unreaped, (int)pid); say("cold helper deferred reaper: %s", strerror(rc)); }
     else pthread_detach(reaper);
   }
-  int cold = w.reaped && !w.killed && WIFEXITED(w.status) && WEXITSTATUS(w.status) == 0;
-  if (cold)
+  if (w.reaped && !w.killed && WIFEXITED(w.status) && WEXITSTATUS(w.status) == 0)
     say("cold helper exited 0: card reported cold");
   else if (w.reaped && WIFSIGNALED(w.status))
     say("cold helper failed or timed out (signal %d); card cold not confirmed", WTERMSIG(w.status));
   else say("cold helper failed or timed out; card cold not confirmed");
-  if (cold) g_dirty = 0;
   g_cold_active = 0;
   g_cold_due = 0;
   teardown("the cold helper");
-  return cold ? 0 : -1;
-}
-
-static void cold_wait(uint64_t ms) {
-  uint64_t deadline = tg_deadline_ms(ms);
-  while (!g_term) {
-    uint64_t now = tg_now_ns();
-    if (now >= deadline) return;
-    uint64_t left = (deadline - now + 999999u) / 1000000u;
-    struct pollfd pf[2] = {{.fd = g_lis, .events = POLLIN}, {.fd = g_wake[0], .events = POLLIN}};
-    int n = poll(pf, 2, left > 600000 ? 600000 : (int)left);
-    if (n <= 0) continue;
-    if (pf[1].revents) wake_clear();
-    if (pf[0].revents) {
-      int cfd = accept(g_lis, NULL, NULL);
-      if (cfd >= 0) refuse_client(cfd);
-      else if (errno != EINTR && errno != ECONNABORTED) usleep(100000);
-    }
-  }
-}
-
-static void cold_gate(void) {
-  uint64_t t0 = tg_now_ns(), delay = g_retry_ms;
-  for (unsigned attempt = 1;; attempt++) {
-    if (cold_after_client() == 0) {
-      if (attempt > 1) say("NOT COLD -> cold on attempt %u after %.1f s: accepting clients again", attempt, ms_since(t0) / 1000.0);
-      return;
-    }
-    if (g_term) return;
-    say("NOT COLD: the cold helper did not confirm the card cold (attempt %u, for %.0f s). New clients are refused until a "
-        "helper exits 0. Retrying it in %llu ms", attempt, ms_since(t0) / 1000.0, (unsigned long long)delay);
-    cold_wait(delay);
-    if (g_term) return;
-    delay = delay * 2 > g_retry_max_ms ? g_retry_max_ms : delay * 2;
-  }
 }
 
 
@@ -1440,8 +1390,7 @@ static void usage(void) {
                   "  deadlines (ms, from the environment): ICUDAD_UP_TIMEOUT_MS ICUDAD_DRAIN_MS ICUDAD_CLEAR_MS ICUDAD_CLIENT_MS\n"
                   "  ICUDAD_RETRY_MS ICUDAD_RETRY_MAX_MS ICUDAD_RECONNECT_MS ICUDAD_CONFIRM_MS; ICUDAD_RECYCLE_DEFER_MAX (a count)\n"
                   "  --confirm-start: the first session is confirmed by a clear before any client (as after a recycle)\n"
-                  "  --cold-helper PATH: at start (it implies --confirm-start) and after each client, run this helper; until one exits 0,\n"
-                  "    clients are refused and it is retried with backoff (ICUDAD_RETRY_MS, ICUDAD_RETRY_MAX_MS); a stop meanwhile exits 4\n"
+                  "  --cold-helper PATH: after each client (and once at start with --confirm-start), run this helper before serving another (default off)\n"
                   "  ICUDAD_COLD_MS: helper deadline in ms (default 45000, maximum 60000)\n"
                   "  ICUDAD_STATS=1: a statistics line per client (requests by command, reply times); ICUDAD_STATS_MS=N: also per N ms\n");
   exit(2);
@@ -1475,8 +1424,6 @@ int main(int argc, char **argv) {
   if (g_cold_helper) {
     g_cold_ms = env_ms("ICUDAD_COLD_MS", g_cold_ms);
     if (g_cold_ms > 60000) { say("ICUDAD_COLD_MS must not exceed 60000"); return 2; }
-    g_confirm_start = 1;
-    g_dirty = 1;
   }
   g_up_ms = env_ms("ICUDAD_UP_TIMEOUT_MS", g_up_ms);
   g_drain_ms = env_ms("ICUDAD_DRAIN_MS", g_drain_ms);
@@ -1538,18 +1485,19 @@ int main(int argc, char **argv) {
   say("listening on %s, upstream %s%s; deadlines: call %llu ms, drain %llu ms, clear %llu ms, client %llu ms", lpath, upath,
       g_readonly ? " (readonly: CFG_READ, MAP_BAR, MMIO_READ only)" : "", (unsigned long long)g_up_ms, (unsigned long long)g_drain_ms,
       (unsigned long long)g_clear_ms, (unsigned long long)g_client_ms);
-  if (g_confirm_start) confirm_session(g_cold_helper ? "at start, --confirm-start (implied by --cold-helper)" : "at start, --confirm-start");
-  if (g_dirty) say("running the cold helper at start, before the first client: icudad cannot know what the card holds");
+  if (g_confirm_start) confirm_session("at start, --confirm-start");
+
+
+  if (g_cold_helper && g_confirm_start && !g_term) {
+    say("running the cold helper once at start, before the first client");
+    cold_after_client();
+  }
 
   for (;;) {
     if (g_term) {
       if (g_readonly) finish_term();
       say("%s with no client connected: clearing bus mastering before exiting", signame(g_term));
       teardown("the last session");
-      continue;
-    }
-    if (g_dirty) {
-      cold_gate();
       continue;
     }
     struct pollfd pf[3] = {{.fd = g_lis, .events = POLLIN}, {.fd = g_wake[0], .events = POLLIN}, {.fd = g_up_fd, .events = POLLIN}};
@@ -1570,7 +1518,6 @@ int main(int argc, char **argv) {
     client_socket(cfd);
     tg_sockbuf(cfd);
     g_session++;
-    if (g_cold_helper) g_dirty = 1;
     g_n_req = g_n_posted = g_n_cmdreg = g_n_map = g_n_mapfd = g_n_dropped = g_n_cut = g_n_refused = g_n_unknown = g_n_burst = 0;
     say("client %u connected", g_session);
     uint64_t t0 = tg_now_ns();
@@ -1596,7 +1543,7 @@ int main(int argc, char **argv) {
     snprintf(who, sizeof(who), "client %u", g_session);
     g_cold_due = g_cold_helper != NULL;
     teardown(who);
-    if (g_cold_helper) cold_gate();
+    if (g_cold_helper) cold_after_client();
     g_cold_due = 0;
     if (g_term) finish_term();
   }
