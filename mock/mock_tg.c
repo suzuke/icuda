@@ -279,7 +279,9 @@ static void serve(int fd) {
       if (q.arg0 > UINT64_MAX - q.arg1) { fprintf(stderr, "mock: DANGER offset+length wraps: server.c validate_bar would pass it\n"); rc = -1; break; }
       if (q.cmd == CMD_MMIO_READ) {
         if (!bar_ok(q.bar, q.arg0, q.arg1)) { rc = send_resp(fd, 1, 0, 0, -1); break; }
-        if (g_cold_pre_stuck_once && q.bar == 0 && q.arg0 == 0x001fa828) {
+        uint32_t wpr2 = 0;
+        if (q.bar == 0 && q.arg0 == 0x001fa828) memcpy(&wpr2, g_bar[0] + 0x001fa828, sizeof(wpr2));
+        if (g_cold_pre_stuck_once && wpr2) {
           g_cold_pre_armed = 1; g_cold_pre_stuck_once = 0;
         }
         const uint8_t *src = g_bar[q.bar] + q.arg0;

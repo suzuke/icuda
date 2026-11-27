@@ -47,7 +47,8 @@ check '[ "$(x ProgramArguments.0)" = "$P/libexec/icuda/icuda-supervise" ] && [ "
   "the job is the supervisor, with the clear and icudad from the prefix"
 check '[ "$(x ProgramArguments.3)" = --real ]' "the socket is --real (confstr's DARWIN_USER_TEMP_DIR, not a TMPDIR baked in)"
 check '[ "$(x ProgramArguments.10)" = --card ] && [ "$(x ProgramArguments.11)" = --confirm-start ] && [ "$(x ProgramArguments.13)" = "$L" ]' "icudad --card --confirm-start --listen PATH"
-check '! plutil -p "$PL" | grep -q -- "--cold-helper"' "cold helper is off by default"
+check '[ "$(x ProgramArguments.14)" = --cold-helper ] && [ "$(x ProgramArguments.15)" = "$P/libexec/icuda/icuda-cold" ] && cmp -s "$B/icuda-cold" "$P/libexec/icuda/icuda-cold"' "the cold helper is on by default: copied, and an explicit icudad argument"
+check '[ "$(x ProgramArguments.5)" = 240 ] && [ "$(x ExitTimeOut)" = 300 ]' "the default stop grace and launchd timeout cover the helper's bound"
 check '! plutil -p "$PL" | grep -q -- "--upstream"' "no --upstream in the plist (the supervisor adds it)"
 check '[ "$(x KeepAlive.SuccessfulExit)" = false ] && [ "$(x RunAtLoad)" = true ]' "KeepAlive SuccessfulExit=false, RunAtLoad"
 check '[ "$(x LimitLoadToSessionType)" = Aqua ] && [ "$(x ProcessType)" = Interactive ]' "a GUI-session agent, Interactive"
@@ -100,18 +101,28 @@ OWN_EXTRA=$(( 2 * HARD_MS + 10000 + 2 * 2000 + 32000 + 4000 + 4000 + 7000 + 1300
 check '[ $(( GRACE * 1000 + OWN_EXTRA )) -le $(( ETO * 1000 )) ]' "death during stop: grace, two clears, restart, scans, reaps and snapshots fit with margin"
 check 'grep -q "#define OWNER_SERVER_STOP_MS 5000" "$HERE/icudad/server_owner.inc" && grep -q "#define OWNER_REAP_MS 2000" "$HERE/icudad/server_owner.inc" && grep -q "now_ms() + 11000" "$HERE/icudad/server_owner.inc"' "the checked server and snapshot budgets match the implementation"
 check '[ ! -e "$D/launchctl.calls" ]' "own-server installation does not invoke launchctl"
+inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --own-server --no-cold-helper --label local.icuda.ownnocold; rc=$?
+PL=$A/local.icuda.ownnocold.plist
+check '[ "$rc" = 0 ] && plutil -lint "$PL" >/dev/null && ! plutil -p "$PL" | grep -q -- "--cold-helper" && [ "$(x ProgramArguments.5)" = 100 ] && [ "$(x ExitTimeOut)" = 270 ]' "own-server without the helper keeps its shorter grace and timeout"
 
-echo "9: cold helper opt-in, in a fake prefix only"
+echo "9: cold helper opt-out, and the old opt-in flag, in a fake prefix only"
+inst --i-understand-this-writes-a-launch-agent --prefix "$D/nocold-prefix" --agents-dir "$A" --listen "$L" --log "$G" --build "$B" --label local.icuda.nocold --no-cold-helper; rc=$?
+PL=$A/local.icuda.nocold.plist
+check '[ $rc = 0 ] && plutil -lint "$PL" >/dev/null && [ -x "$D/nocold-prefix/libexec/icuda/icudad" ] && [ ! -e "$D/nocold-prefix/libexec/icuda/icuda-cold" ]' "--no-cold-helper writes a valid plist and copies no helper"
+check '! plutil -p "$PL" | grep -q -- "--cold-helper"' "--no-cold-helper passes no helper to icudad"
+check '[ "$(x ProgramArguments.5)" = 100 ] && [ "$(x ExitTimeOut)" = 150 ]' "without the helper, the shorter stop grace and launchd timeout"
 inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --label local.icuda.cold --enable-cold-helper; rc=$?
 PL=$A/local.icuda.cold.plist
-check '[ $rc = 0 ] && plutil -lint "$PL" >/dev/null && cmp -s "$B/icuda-cold" "$P/libexec/icuda/icuda-cold"' "opt-in copies helper and writes a valid plist"
+check '[ $rc = 0 ] && plutil -lint "$PL" >/dev/null && cmp -s "$B/icuda-cold" "$P/libexec/icuda/icuda-cold"' "--enable-cold-helper is still accepted: helper copied, valid plist"
 check '[ "$(x ProgramArguments.14)" = --cold-helper ] && [ "$(x ProgramArguments.15)" = "$P/libexec/icuda/icuda-cold" ]' "the helper is an explicit icudad argument"
 check '[ "$(x ProgramArguments.5)" = 240 ] && [ "$(x ExitTimeOut)" = 300 ]' "helper stop grace and launchd timeout cover its bound"
-check '[ ! -e "$D/launchctl.calls" ]' "opt-in never invokes launchctl"
+check '[ ! -e "$D/launchctl.calls" ]' "the helper never invokes launchctl"
 mkdir "$D/nohelper-build"
 for f in icudad icuda-supervise icuda-bmclear; do cp "$B/$f" "$D/nohelper-build/$f"; done
-inst --i-understand-this-writes-a-launch-agent --prefix "$D/nohelper-prefix" --agents-dir "$D/nohelper-agents" --listen "$D/nohelper.sock" --log "$D/nohelper.log" --build "$D/nohelper-build" --enable-cold-helper; rc=$?
-check '[ $rc = 2 ] && [ ! -e "$D/nohelper-prefix" ] && [ ! -e "$D/nohelper-agents" ]' "missing helper refused before any installation writes"
+inst --i-understand-this-writes-a-launch-agent --prefix "$D/nohelper-prefix" --agents-dir "$D/nohelper-agents" --listen "$D/nohelper.sock" --log "$D/nohelper.log" --build "$D/nohelper-build"; rc=$?
+check '[ $rc = 2 ] && [ ! -e "$D/nohelper-prefix" ] && [ ! -e "$D/nohelper-agents" ]' "by default a missing helper is refused before any installation writes"
+inst --i-understand-this-writes-a-launch-agent --prefix "$D/nohelper-prefix" --agents-dir "$D/nohelper-agents" --listen "$D/nohelper.sock" --log "$D/nohelper.log" --build "$D/nohelper-build" --no-cold-helper; rc=$?
+check '[ $rc = 0 ] && [ ! -e "$D/nohelper-prefix/libexec/icuda/icuda-cold" ]' "with --no-cold-helper a build without the helper installs"
 
 echo "10: combined server ownership and cold helper stop budget"
 inst --i-understand-this-writes-a-launch-agent "${COMMON[@]}" --label local.icuda.both --own-server --enable-cold-helper; rc=$?
