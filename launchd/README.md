@@ -4,7 +4,7 @@ This resident service is the recommended everyday mode. `icuda-supervise` owns t
 `icudad` listening at `~/Library/Application Support/icuda/icudad.sock`; clients use that socket instead of opening
 the card owner directly.
 
-Files: `icudad.plist.in` (the job, a template), `install.sh` (writes it and copies three binaries; it never
+Files: `icudad.plist.in` (the job, a template), `install.sh` (writes it and copies four binaries, three with `--no-cold-helper`; it never
 loads anything), the supervisor `icudad/supervise.c` (`icuda-supervise`), the clear `icudad/bmclear.c`
 (`icuda-bmclear`). Tests: `make test-install` (fake prefix only), `make test-own-crash` (mocks only).
 
@@ -26,6 +26,8 @@ must come at once.
   installer's default), icudad also exits 0 only when a helper exited 0 since the last session; otherwise a stop
   ends in its verified clear and exit 4 ("NOT confirmed cold"), the supervisor clears once more and exits 1, and
   launchd starts the pair again unless the job is being unloaded. The new icudad runs the helper before any client.
+  Exception: under server ownership after an integrity failure the supervisor attempts no second clear on a non-zero
+  exit; it leaves the server running and exits 3 for attention (server_owner.inc).
 - If the child cannot be reaped after an exit notification, the supervisor still attempts the bounded clear, reports
   whether it verified, and exits 3 for attention. A helper queued behind a live session writes nothing before service.
 - **The clear first.** The supervisor runs and verifies the clear before starting icudad; if it fails, no child starts.
