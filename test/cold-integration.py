@@ -74,7 +74,7 @@ def stop(p):
 REAL = ('cold', 'resident', 'stuck', 'pre_stuck', 'start_resident')
 FAKE_FAIL = ('crash', 'signal', 'hang', 'nostart')
 FAILING = FAKE_FAIL + ('stuck', 'pre_stuck')
-FAKE_MODE = {'start_term': 'hang', 'start_fail': 'crash', 'start_implied': 'ok', 'term_fail': 'crash', 'dirty_term': 'crash', 'nostart': 'ok'}
+FAKE_MODE = {'supervised': 'crash', 'start_term': 'hang', 'start_fail': 'crash', 'start_implied': 'ok', 'term_fail': 'crash', 'dirty_term': 'crash', 'nostart': 'ok'}
 RETRY_MS = {'crash': '3000', 'stuck': '1500', 'pre_stuck': '1500'}
 
 def case(mode):
@@ -101,11 +101,27 @@ def case(mode):
                 shutil.copy2(build/'cold-fake', helper)
             if mode != 'start_implied': args += ['--confirm-start']
             if mode not in ('off', 'start_off'): args += ['--cold-helper', str(helper)]
-            if not at_start: heal.touch()
+            if not at_start and mode != 'supervised': heal.touch()
             if mode == 'start_resident': preset(upstream, 0x1234, mode)
             elif real_helper: preset(upstream, 0, mode)
+            if mode == 'supervised':
+                args = [str(build/'icuda-supervise'), '--bmclear', str(build/'icuda-bmclear'), '--sock', str(upstream), '--grace-s', '30', '--',
+                        str(build/'icudad'), '--card', '--confirm-start', '--listen', str(listen), '--cold-helper', str(helper)]
             ip = subprocess.Popen(args, stdout=io, stderr=subprocess.STDOUT, env=env)
             if not wait_for(listen.exists): raise RuntimeError('icudad did not start')
+            if mode == 'supervised':
+                failed = wait_for(lambda: 'failed or timed out' in read(ilog))
+                check(failed, 'supervised: the start helper failed')
+                if not failed: return
+                check(refused(listen), 'supervised: a client is refused while the card is not confirmed cold')
+                ip.terminate()
+                check(wait_for(lambda: ip.poll() is not None, 20), 'supervised: the supervisor exits in time')
+                log = read(ilog)
+                gone = log.find('exited 4')
+                check(ip.returncode == 1 and 0 <= gone < log.find('one-shot clear exited 0', gone) and 'read bus master back off: exiting 1' in log,
+                      'supervised: icudad exits 4, the supervisor runs its one-shot clear and exits 1 (launchd restarts the pair)')
+                check('client 1 connected' not in log, 'supervised: no client was served')
+                return
             if at_start:
                 confirmed = wait_for(lambda: 'upstream session 1 confirmed' in read(ilog))
                 check(confirmed, mode+': start confirm')
@@ -261,7 +277,7 @@ def case(mode):
             stop(ip); stop(mp)
 
 ALL = ('off', 'ok', 'crash', 'signal', 'hang', 'nostart', 'cold', 'resident', 'stuck', 'pre_stuck', 'term', 'term_fail', 'dirty_term',
-       'start_ok', 'start_resident', 'start_off', 'start_term', 'start_fail', 'start_implied')
+       'start_ok', 'start_resident', 'start_off', 'start_term', 'start_fail', 'start_implied', 'supervised')
 for mode in (sys.argv[2:] or ALL): case(mode)
 print('cold-integration: %d checks run, %d failed (logs in %s)' % (checks, fails, root), flush=True)
 sys.exit(1 if fails or not checks else 0)
