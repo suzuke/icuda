@@ -87,10 +87,13 @@ macuda checkout runs a model.
 - **Branches.** Cleaned up 2026-11-25 with the owner's go: `origin/feat/ownership` and `origin/feat/boot-trace`
   deleted (every commit not matched by `git cherry` has a same-titled commit in main) and the local
   `fix/kill-client-private-var` deleted (superseded by `b85ca96`). `examples/llama-bench` stays, unmerged.
-- **Open (security): icudad scrubbing VRAM at session end.** Not built. libicuda zeroes the memory it hands out
-  (`cudaMalloc` and kernel local memory, fix/alloc-zero, 2026-11-26), but a client that bypasses libicuda reads
-  whatever the previous session left in VRAM. icudad clearing VRAM when a session ends is the only defence against a
-  client that bypasses libicuda.
+- **Not planned: icudad scrubbing VRAM at session end.** Owner decision, 2026-11-27: the threat model covers clients
+  that go through libicuda, and libicuda zeroes the memory it hands out (`cudaMalloc` and kernel local memory,
+  fix/alloc-zero, 2026-11-26). A client that bypasses libicuda can still read what the previous session left in VRAM;
+  that is out of scope. The fail-closed cold-helper handover (fix/cold-gate, abf45b1) was reverted for the same reason.
+  Measured for the record (~/icuda-card-logs/icuda-pramin/20261127-212711, probe on the unmerged feat/pramin-probe):
+  on the cold card the BAR0 PRAMIN window reaches all of VRAM, BAR1 is 256 MiB, writes run at about 71 MB/s and
+  reads at about 1 MB/s.
 - **Inputs to the two owner decisions above.** Rewriting the author-email history changes every hash: the Makefile
   pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
   about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot
