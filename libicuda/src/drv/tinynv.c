@@ -26,6 +26,7 @@
 #include <sys/time.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <limits.h>
 
 
 typedef struct { uint64_t va, size; tinynv_vmap_t map; } tinynv_alloc_t;
@@ -483,7 +484,11 @@ tinynv_status_t tinynv_device_props(tinynv_device_t d, tinynv_device_props_t *p)
   p->total_mem = d->gpu.mm.pa.size;
 
 
-  p->sm_count = (int)(gsp->max_gpcs * gsp->max_tpc_per_gpc * gsp->max_sm_per_tpc);
+  uint64_t sms = (uint64_t)gsp->num_tpcs * gsp->max_sm_per_tpc;
+  if (!sms || sms > INT_MAX || gsp->num_tpcs > (uint64_t)gsp->max_gpcs * gsp->max_tpc_per_gpc)
+    return tinynv_fail("the GPU reports %u enabled TPCs of %u SMs on a die of %u partitions of %u", gsp->num_tpcs,
+                       gsp->max_sm_per_tpc, gsp->max_gpcs, gsp->max_tpc_per_gpc), TINYNV_ERR_DRIVER;
+  p->sm_count = (int)sms;
   return TINYNV_OK;
 }
 
