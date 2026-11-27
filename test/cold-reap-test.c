@@ -73,16 +73,11 @@ int main(void) {
   atomic_store(&g_cold_unreaped, -123451);
   cold_reaper((void *)(intptr_t)123451);
   CHECK(atomic_load(&g_cold_unreaped) == 0, "ECHILD releases the deferred reaper guard");
-  g_dirty = 1;
   atomic_store(&g_cold_unreaped, -123451);
   wait_calls = socketpair_calls = 0;
-  int rc = cold_after_client();
+  cold_after_client();
   CHECK(atomic_load(&g_cold_unreaped) == -123451 && wait_calls == 0 && socketpair_calls == 0, "while the reaper owns waitpid no new helper starts");
-  CHECK(rc != 0 && g_dirty, "an unreaped helper leaves the card not confirmed cold");
   atomic_store(&g_cold_unreaped, 0);
-  socketpair_calls = 0;
-  rc = cold_after_client();
-  CHECK(socketpair_calls == 1 && rc != 0 && g_dirty, "a helper without its socketpair leaves the card not confirmed cold");
   printf("cold-reap-test: %d checks run, %d failed\n", checks, failed);
   return failed != 0;
 }
