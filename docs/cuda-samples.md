@@ -20,7 +20,7 @@ those of 63cdedafd547.
 | A: compile error | 6 |
 | A: link error | 24 |
 | Built, null-device run: exit 0 | 22 |
-| Built, null-device run: exit 1 or 255 (failed self-check or a refused call, expected on the null device) | 37 (34 exit 1; `simpleOccupancy`, `LargeKernelParameter` and `StreamPriorities` exit 255). `interval` and `newdelete` stop at a `cudaDeviceSetLimit` the shim refuses, on the card too |
+| Built, null-device run: exit 1 or 255 (failed self-check or a refused call, expected on the null device) | 37 (34 exit 1; `simpleOccupancy`, `LargeKernelParameter` and `StreamPriorities` exit 255). `interval` and `newdelete` stop at a `cudaDeviceSetLimit` the shim refuses; the refusal does not depend on the device |
 | Built, null-device run: exit 2 (EXIT_WAIVED) | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
 | Built, device code references `vprintf`, `__assertfail`, `malloc` or `free` | 4 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`; `newdelete`: `malloc` and `free`) |
 | Built by 8d6b5b57b92d, not yet run on the card | 8 (`asyncAPI`, `matrixMul`, `topologyQuery`, `interval`, `newdelete`, `StreamPriorities`, `simpleCUBLAS`, `cudaGraphsPerfScaling`). Two are not to be run there: `newdelete` (device `malloc`/`free`) and `cudaGraphsPerfScaling` (its kernels write to host memory the GPU cannot reach); see their rows |
@@ -263,11 +263,14 @@ Each row of the table gives the specific reason.
    - `cudaDeviceSetLimit` refuses every limit with `cudaErrorUnsupportedLimit`, the header's code for a limit the device
      does not support, logged once per limit. For `cudaLimitStackSize` the reason is the driver: it gives each launch
      the minimum stack its cubin records (`EIATTR_MIN_STACK_SIZE`) plus 0x240 bytes a thread
-     (`libicuda/src/exec/launch.c`, `tinynv_exec_run_inner`) and takes no request for more. A recursive kernel such as
-     `interval`'s needs the larger stack it asks for, so accepting the call would hide an overrun. There is no device
+     (`libicuda/src/exec/launch.c`, `tinynv_exec_run_inner`) and takes no request for more. `interval`'s kernel
+     records 2072 bytes, so it would get 2648 bytes a thread, against the 8192 the sample asks for "for the non-inlined
+     and recursive function calls" (its comment); whether its default path fits in 2648 was not measured. Accepting the
+     call would claim a stack the driver does not give. There is no device
      `printf` FIFO, `malloc` heap or device runtime to size, and the L2 hints are not provided. So `interval` stops at
      `cudaDeviceSetLimit(cudaLimitStackSize, 8192)` and `newdelete` at `cudaDeviceSetLimit(cudaLimitMallocHeapSize,
-     128 MiB)`, before any launch, on the null device and on the card alike. `interval` prints the code as
+     128 MiB)`, before any launch, on the null device. The refusal does not depend on the device, so on the card they
+     are expected to stop at the same call (not yet run). `interval` prints the code as
      `unrecognized error code (err#215)`: the shim's `cudaGetErrorString` has no string for 215
      (`cudaGetErrorName` has the name).
    - `cudaFuncSetCacheConfig` is a preference, which the header lets the runtime ignore; the shim checks that the
@@ -501,7 +504,7 @@ Runtime features:
 | imageDenoising | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | inlinePTX | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test Successful.` | `bin/inlinePTX` | passed its own check, rc 0 |
 | inlinePTX_nvrtc | 2_Concepts_and_Techniques | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
-| interval | 2_Concepts_and_Techniques | A | runtime, event-timing, func-attrs | built | - | exit 1 (0 launches); `cudaDeviceSetLimit(0, 8192)` refused | none | exit 0 if the GPU's intervals and counts match the CPU (Boost) reference (`checkAgainstHost`). Here it cannot get that far: `CHECKED_CALL(cudaDeviceSetLimit(cudaLimitStackSize, 8192))` gets `cudaErrorUnsupportedLimit` (printed as `unrecognized error code (err#215)`) and it exits 1 before any launch; it would on the card too | `bin/interval` | not yet run (stops at `cudaDeviceSetLimit`) |
+| interval | 2_Concepts_and_Techniques | A | runtime, event-timing, func-attrs | built | - | exit 1 (0 launches); `cudaDeviceSetLimit(0, 8192)` refused | none | exit 0 if the GPU's intervals and counts match the CPU (Boost) reference (`checkAgainstHost`). Here it cannot get that far: `CHECKED_CALL(cudaDeviceSetLimit(cudaLimitStackSize, 8192))` gets `cudaErrorUnsupportedLimit` (printed as `unrecognized error code (err#215)`) and it exits 1 before any launch; the refusal does not depend on the device, so the card run is expected to stop there too | `bin/interval` | not yet run (stops at `cudaDeviceSetLimit`) |
 | MC_EstimatePiInlineP | 2_Concepts_and_Techniques | A | runtime, curand-device | built | - | exit 0 (2 launches) | none | no `computed result ... does not match expected result` line; it exits 0 on a mismatch too | `bin/MC_EstimatePiInlineP` | passed its own check, rc 0 (no PASSED line; pi 3.140440, relative error 3.7e-4) |
 | MC_EstimatePiInlineQ | 2_Concepts_and_Techniques | B: cuRAND host library (curandGetDirectionVectors32) | curand | out of scope | - | not run | - | - | - | not run |
 | MC_EstimatePiP | 2_Concepts_and_Techniques | B: cuRAND host library (curandCreateGenerator) | curand | out of scope | - | not run | - | - | - | not run |
@@ -616,7 +619,7 @@ Runtime features:
 | volumeRender | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | vulkanImageCUDA | 5_Domain_Specific | B: Vulkan window | vulkan, glfw, driver-api | out of scope | - | not run | - | - | - | not run |
 | alignedTypes | 6_Performance | A | runtime | built | - | exit 1 (384 launches) | none | exit 0 and `Test passed` | `bin/alignedTypes` | passed its own check, rc 0 |
-| cudaGraphsPerfScaling | 6_Performance | A | runtime, graphs, event-timing | built | - | exit 0 (213 launches) | none | no check: it prints one CSV line of timings (graph of length 20, width 1) and returns 0; it checks no return code. Its `upload_*` columns time a `cudaGraphUpload` that does nothing here | `bin/cudaGraphsPerfScaling` | not yet run; not to be run: its kernels store into `cudaMallocHost` memory the GPU cannot reach (see "Card run") |
+| cudaGraphsPerfScaling | 6_Performance | A | runtime, graphs, event-timing | built | - | exit 0 (213 launches) | none | no check: it prints one CSV line of timings (graph of length 20, width 1), then `Test passed` unconditionally (`cudaGraphPerfScaling.cu:437`), and returns 0; it checks no return code and compares no result. Its `upload_*` columns time a `cudaGraphUpload` that does nothing here | `bin/cudaGraphsPerfScaling` | not yet run; not to be run: its kernels store into `cudaMallocHost` memory the GPU cannot reach (see "Card run") |
 | LargeKernelParameter | 6_Performance | A | runtime, symbols | built | - | exit 255 (1 launch) | none | exit 0 and `Test passed!` if both kernels (a 4 KB parameter list, the excess copied with `cudaMemcpyToSymbol`, and a 32,764-byte one) return the expected sum. Its `assert(copied_params)` is compiled out (`-DNDEBUG`) | `bin/LargeKernelParameter` | passed its own check, rc 0 (`Test passed!`) |
 | transpose | 6_Performance | A | runtime, event-timing | built | - | exit 1 (808 launches) | none | exit 0 and `Test passed` (each kernel's output is compared with a host transpose; `*** ... kernel FAILED ***` otherwise) | `bin/transpose` | passed its own check, rc 0 (`Test passed`) |
 | UnifiedMemoryPerf | 6_Performance | A | runtime, managed, mapped-host | link error | missing: `cudaMemPrefetchAsync`, `cudaStreamAttachMemAsync` | not run | - | - | - | not run |
