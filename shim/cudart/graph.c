@@ -307,11 +307,23 @@ cudaError_t cudaGraphInstantiate(cudaGraphExec_t *pExec, cudaGraph_t graph, unsi
   *pExec = (cudaGraphExec_t)x;
   return cudaSuccess;
 }
+cudaError_t cudaGraphInstantiateWithFlags(cudaGraphExec_t *pExec, cudaGraph_t graph, unsigned long long flags) {
+  return cudaGraphInstantiate(pExec, graph, flags);
+}
 static int exec_ok(const void *x) {
   pthread_mutex_lock(&g_glock);
   int r = x && reg_has(&g_execs, x);
   pthread_mutex_unlock(&g_glock);
   return r;
+}
+cudaError_t cudaGraphUpload(cudaGraphExec_t exec, cudaStream_t h) {
+  cudaError_t e = icudart_enter();
+  icudart_stream_t *s;
+  if (e || (e = icudart_stream(h, &s))) return e;
+  if (!exec_ok(exec)) return icudart_err(cudaErrorInvalidValue);
+  static _Atomic int said;
+  if (!atomic_exchange(&said, 1)) icudart_log("cudaGraphUpload: nothing is uploaded ahead of cudaGraphLaunch; the first launch prepares the graph");
+  return cudaSuccess;
 }
 static void drop_resident(struct CUgraphExec_st *x) {
   if (x->drv) { tinynv_graph_free(x->drv_stream, x->drv); x->drv = NULL; }

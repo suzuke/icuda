@@ -22,8 +22,9 @@ audit `docs/audit/E-F-shim-build.md`. Each source file names its origin and its 
 - `make` builds `build/libicudart.a` and `build/libicublas.a` (the names `toolchain/link-llama.sh` reads), and the tests.
   `SHIM_ARCH=sm_86|sm_120|multi` picks the embedded cubins (default sm_120).
 - `make test` runs `test-shim`: `test/makefile-guard.sh`, `findings` (one or more cases per finding, on the recording driver
-  `test/mock_tinynv.c`), `threads`, macuda's ported tests on libicuda's null device (`ICUDA_NULL_DEVICE=1`), and
-  `tools/coverage.sh --check`.
+  `test/mock_tinynv.c`), `threads`, `sample_apis` (the entry points added for NVIDIA's cuda-samples, each case failing
+  against a body that only returns success), macuda's ported tests on libicuda's null device (`ICUDA_NULL_DEVICE=1`),
+  and `tools/coverage.sh --check`.
 - `make test-asan` runs the same with ASan and UBSan; `make test-tsan` runs `threads` under ThreadSanitizer.
 - `make fuzz-e` runs `test/fuzz_e.c` (ASan + UBSan, fixed seed): GEMM arguments against a cuBLAS-contract oracle, and
   mutated fatbins through the parser. `FUZZ_E_ITERS=n` changes the count (default 20000 of each).
@@ -87,7 +88,9 @@ unless noted.
 | Verifier: GemmEx accepted combinations cuBLAS rejects | fixed: cuBLAS's table, `gemm-types.md` | `gemm_types_table` |
 
 Unsupported entry points fail with `cudaErrorNotSupported` / `CUBLAS_STATUS_NOT_SUPPORTED` and log once each
-(`stubs_fail_loud`). The status of every exported entry point is in `api-coverage.md`, generated from `api-status`.
+(`stubs_fail_loud`). `cudaDeviceSetLimit` is the exception: it refuses every limit with `cudaErrorUnsupportedLimit`, the
+code its header gives for a limit the device does not support, logged once per limit (`sample_apis`
+`limits_are_refused`). The status of every exported entry point is in `api-coverage.md`, generated from `api-status`.
 
 ## Changes to macuda's tests, on purpose
 

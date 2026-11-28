@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <cuda_profiler_api.h>
 #include "icudart.h"
 
 
@@ -107,6 +108,17 @@ cudaError_t cudaStreamCreateWithFlags(cudaStream_t *out, unsigned flags) {
   return cudaSuccess;
 }
 cudaError_t cudaStreamCreate(cudaStream_t *out) { return cudaStreamCreateWithFlags(out, cudaStreamDefault); }
+cudaError_t cudaStreamCreateWithPriority(cudaStream_t *out, unsigned flags, int priority) {
+  (void)priority;
+  return cudaStreamCreateWithFlags(out, flags);
+}
+cudaError_t cudaDeviceGetStreamPriorityRange(int *least, int *greatest) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  if (least) *least = 0;
+  if (greatest) *greatest = 0;
+  return cudaSuccess;
+}
 cudaError_t cudaStreamDestroy(cudaStream_t h) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -225,6 +237,16 @@ cudaError_t cudaEventSynchronize(cudaEvent_t h) {
   icudart_count_sync();
   ICUDART_TRACE("eventSynchronize %p", (void *)h);
   return icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventSynchronize");
+}
+cudaError_t cudaEventQuery(cudaEvent_t h) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  event_t *ev = event_get(h);
+  if (!ev) return icudart_err(cudaErrorInvalidResourceHandle);
+  if (icudart_capture_active(ev->cap)) return icudart_err(cudaErrorCapturedEvent);
+  int done = 0;
+  if ((e = icudart_status(tinynv_event_query(ev->nv, &done), 1, "cudaEventQuery"))) return e;
+  return done ? cudaSuccess : cudaErrorNotReady;
 }
 cudaError_t cudaEventElapsedTime(float *ms, cudaEvent_t start, cudaEvent_t end) {
   cudaError_t e = icudart_enter();
@@ -627,6 +649,13 @@ cudaError_t cudaDeviceCanAccessPeer(int *can, int a, int b) {
   *can = 0;
   return cudaSuccess;
 }
+cudaError_t cudaDeviceGetP2PAttribute(int *v, enum cudaDeviceP2PAttr a, int src, int dst) {
+  (void)src; (void)dst;
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  if (!v || a < cudaDevP2PAttrPerformanceRank || a > cudaDevP2PAttrOnlyPartialNativeAtomicSupported) return icudart_err(cudaErrorInvalidValue);
+  return icudart_err(cudaErrorInvalidDevice);
+}
 cudaError_t cudaDeviceEnablePeerAccess(int dev, unsigned flags) {
   (void)dev; (void)flags;
   cudaError_t e = icudart_enter();
@@ -717,6 +746,22 @@ cudaError_t cudaFuncSetAttribute(const void *fn, enum cudaFuncAttribute a, int v
   g_fattr[g_nfattr++] = (fattr_t){ fn, value };
   pthread_mutex_unlock(&g_falock);
   return cudaSuccess;
+}
+cudaError_t cudaFuncSetCacheConfig(const void *fn, enum cudaFuncCache c) {
+  (void)c;
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  const char *name;
+  return icudart_kernel_for(fn, &name) ? cudaSuccess : icudart_err(cudaErrorInvalidDeviceFunction);
+}
+cudaError_t cudaDeviceSetLimit(enum cudaLimit l, size_t v) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  static _Atomic unsigned char said[8];
+  if ((unsigned)l < 8 && !atomic_exchange(&said[(unsigned)l], 1))
+    icudart_log("cudaDeviceSetLimit(%d, %zu) is not supported by iCuda: %s; returning cudaErrorUnsupportedLimit", (int)l, v,
+                l == cudaLimitStackSize ? "the driver sizes each kernel's stack from its cubin and takes no larger request" : "iCuda provides no control of this limit");
+  return icudart_err(cudaErrorUnsupportedLimit);
 }
 cudaError_t cudaFuncGetAttributes(struct cudaFuncAttributes *a, const void *fn) {
   cudaError_t e = icudart_enter();
@@ -845,3 +890,5 @@ cudaError_t cudaLaunchCooperativeKernel(const void *fn, dim3 g, dim3 b, void **a
   cudaError_t e = icudart_enter();
   return e ? e : icudart_unsupported("cudaLaunchCooperativeKernel", "no grid-wide synchronisation (cudaDevAttrCooperativeLaunch is 0)");
 }
+cudaError_t cudaProfilerStart(void) { return icudart_enter(); }
+cudaError_t cudaProfilerStop(void) { return icudart_enter(); }

@@ -38,6 +38,20 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   run. Removing it needs the dext or server fix reported upstream (tinygpu_releases#3).
 - One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
   icudad. Do not run macuda programs or a second TinyGPU server alongside it.
+- **A kernel cannot use host memory.** Memory from `cudaMallocHost`, `malloc` or the stack is not mapped for the
+  GPU: `cudaMallocHost` memory comes from `posix_memalign` (`libicuda/src/drv/tinynv.c:1053`), and the runtime
+  reports `cudaDevAttrUnifiedAddressing` and `cudaDevAttrCanMapHostMemory` as 0 (`shim/cudart/cudart_api.c:568`).
+  Only the copy calls reach host memory. The runtime does not check a kernel's pointer arguments: the shim copies
+  their bytes as given (`shim/cudart/cudart_api.c:850`) and libicuda writes them into the launch's constant buffer
+  (`libicuda/src/exec/launch.c:299`). A kernel given a host address therefore uses it as a GPU virtual address. If
+  nothing is mapped there, the GPU should fault; from the code, the fault would surface as a sticky
+  `cudaErrorLaunchFailure`, either at a later submit that polls the GSP (`libicuda/src/exec/flush.c:316`,
+  `libicuda/src/exec/graph.c:121`) or when the wait for the work gives up after 30 s
+  (`libicuda/src/exec/timeline.c:358`, `:506`). If the address falls inside a mapped range of the process's GPU
+  address space (placed from 0x1000000000 over 2^44 bytes, `libicuda/src/bringup/mmu.c:241`; the program's
+  allocations, and libicuda's own kernel images and rings, come from it), the kernel reads or writes that memory
+  without any error. None of this was measured on the card. With NVIDIA's runtime a kernel may use page-locked
+  memory from `cudaMallocHost` directly; here it may not. This is an iCuda limit.
 - `cudaMalloc` memory reads zero. libicuda clears the whole new mapping on the card with the copy engine before the
   call returns, so a program does not see what an earlier client or an earlier allocation left in VRAM (a crashed
   client's leftovers too, by the same path; only a client that exited normally was tested). The cuBLAS split-K
