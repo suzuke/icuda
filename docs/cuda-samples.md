@@ -1,10 +1,9 @@
 # NVIDIA cuda-samples on iCuda: offline build triage
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
-offline, with no GPU, and then what the built ones did on the card. The offline counts and the binaries are from build
-a393c9335820, except the null-device runs of `clock` and `simpleHyperQ`, which are from build 63cdedafd547 (the other
-52 null-device results were the same in that build). The card results come from two batches on 2026-11-28, each
-sample run once per batch; which result comes from which batch is under "Card run".
+offline, with no GPU, and then what the built ones did on the card. The offline counts, the binaries, the null-device
+runs and the card results are all from build 63cdedafd547. The card results come from one batch on 2026-11-28, each
+sample run once; the batch is under "Card run".
 
 ## Result
 
@@ -21,11 +20,11 @@ sample run once per batch; which result comes from which batch is under "Card ru
 | Built, null-device run: exit 2 (EXIT_WAIVED) | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
 | Built, device code references `vprintf` or `__assertfail` | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
 | Run on the card | 51 of the 54, each with a clean run (preflight, pids, kernel log, no error lines) |
-| Card: passed the sample's own check, rc 0 | 37. The checks are the samples' own and differ in strength: `deviceQuery` runs no kernel, `radixSortThrust` checks only that the keys are sorted, `fp16ScalarProduct` compares two GPU results with each other. Each row states its check |
-| Card: ran, rc 0, the sample has no check of its result | 7 (`binaryPartitionCG`, `template`, and the five TensorCoreGemm samples) |
+| Card: passed the sample's own check, rc 0 | 38. The checks are the samples' own and differ in strength: `deviceQuery` runs no kernel, `radixSortThrust` checks only that the keys are sorted, `fp16ScalarProduct` compares two GPU results with each other. Each row states its check |
+| Card: ran, rc 0, the sample has no check of its result | 8 (`binaryPartitionCG`, `clock`, `template`, and the five TensorCoreGemm samples) |
 | Card: waived by the sample, rc 2 | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
-| Card: rc 0 without doing its work | 2 (`clock`: the launch failed; `simpleZeroCopy`: no launch) |
-| Card: failed the sample's own check | 2 (`simpleHyperQ`: its kernels do not resolve; `simpleOccupancy`: an overflow in its host check) |
+| Card: rc 0 without doing its work | 1 (`simpleZeroCopy`: no launch) |
+| Card: failed the sample's own check | 1 (`simpleOccupancy`: an overflow in its host check) |
 | Card: not run, deliberately | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
 
 So 54 of 197 samples, and 54 of the 92 candidates, build unmodified. Before the shim exported `cudaGetErrorName` the
@@ -73,10 +72,9 @@ Things the null-device runs show that matter for the card:
   `clock_t` as `unsigned long` too (under "Differences from upstream's CMake build" below), so the device symbols are
   `_Z14timedReductionPKfPfPm` and `_Z8kernel_APmm` and the shim's lookup finds them unchanged. On the null device
   `clock` now launches its 1 kernel and `simpleHyperQ` all 65 of its launches (3 kernels), with the same exit codes
-  as before, since kernels do not execute there. Their card result columns are still those of a393c9335820. The
-  only other device kernel name that changed among the 82 samples whose device code compiles is
-  `graphMemoryFootprint`'s `clockBlock(clock_t)` (`_Z10clockBlockl` to `_Z10clockBlockm`); that sample does not
-  link.
+  as before, since kernels do not execute there. On the card both now run their kernels (rows below). The only
+  other device kernel name that changed among the 82 samples whose device code compiles is `graphMemoryFootprint`'s
+  `clockBlock(clock_t)` (`_Z10clockBlockl` to `_Z10clockBlockm`); that sample does not link.
 - **Four samples waive by design, and did on the card too.** The shim reports `cudaDevAttrCooperativeLaunch` 0, so
   `simpleAWBarrier` and `reductionMultiBlockCG` exit 2. It reports no managed memory, so
   `conjugateGradientMultiBlockCG` prints `Unified Memory not supported on this device` and exits 2. It reports
@@ -319,20 +317,15 @@ PASSED`; log `~/icuda-card-logs/icuda-samples/20261128-140810`, run V1. `simpleC
 run on the card, because its kernel always calls device `printf` and the loader leaves `vprintf` unpatched. The same
 holds for `simplePrintf`.
 
-The "card result" column comes from two batches, logs under `~/icuda-card-logs/icuda-samples/`:
-
-- `20261128-145413`, build c454a3bca902: the 28 samples built then (classification in its `RESULT.md`).
-- `20261128-175215`, build a393c9335820 (the binaries this page describes): the 23 newly built samples, then the 28
-  again as a regression of the shim change. The first 14 of those (`alignedTypes` to `mergeSort`) ran clean and
-  gave the same verdict as in the first batch. 13 printed the same output apart from the binary's path and the timing lines; `fp16ScalarProduct` seeds its input from the clock, so its two results differ between runs and agree with each other in both. The batch then
-  stopped at `reduction`: the post-run check of the kernel log matched a DART line that the Mac's video encoder driver
-  (AppleAVE2) logged for one of its own buffers, and the batch's rule is to stop on any such line. `reduction` itself
-  exited 0 with `Test passed`, but that run does not count.
-- So 14 results are from c454a3bca902 only: `reduction`, `reductionMultiBlockCG`, `scalarProd`, `scan`,
-  `simpleAtomicIntrinsics`, `simpleAWBarrier`, `simpleTemplates`, `simpleVoteIntrinsics`, `simpleZeroCopy`,
-  `SobolQRNG`, `sortingNetworks`, `template`, `vectorAdd` and `warpAggregatedAtomicsCG`.
-  Between the two builds only files under `shim/` changed (`git diff --name-only c454a3bca902 a393c9335820`, docs
-  aside).
+The "card result" column comes from one batch, `~/icuda-card-logs/icuda-samples/20261128-222544`, build
+63cdedafd547: all 51 samples, each run once, the batch ran to its end and every post-run check was clean (preflight,
+pids, kernel log, no error lines). Its kernel-log rule excludes lines from the Mac's video encoder driver (AppleAVE2),
+as it already excluded the Neural Engine's, by the owner's decision of 2026-11-28; three runs had one such line
+(`immaTensorCoreGemm`, `fp16ScalarProduct`, `histogram`). For the 49 other samples the verdict is the one recorded
+before, from `20261128-145413` (build c454a3bca902) for 14 of them and from `20261128-175215` (build a393c9335820,
+which stopped at `reduction` on an AppleAVE2 line) for 35: their output differs only in the build id, addresses and
+timing lines, and in `fp16ScalarProduct`'s two results, which it seeds from the clock and which agree with each other
+in every run. `clock` and `simpleHyperQ` changed: in a393c9335820 their kernels did not resolve.
 
 Times, bandwidths and FLOPS that samples print are single runs, and a timed event here measures host time (see
 "Differences from upstream" above). They are not performance results, and this page makes no performance claim.
@@ -380,7 +373,7 @@ Runtime features:
 | sample | category | bucket | needs | offline build | first error | null device | device printf/assert | pass criterion on hardware | card command | card result |
 |---|---|---|---|---|---|---|---|---|---|---|
 | asyncAPI | 0_Introduction | A | runtime, event-timing | link error | missing: `cudaEventQuery`, `cudaProfilerStart`, `cudaProfilerStop` | not run | - | - | - | not run |
-| clock | 0_Introduction | A | runtime | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `Average clocks/block = ...`. The host registers `_ZL14timedReductionPKfPfPm` (`clock_t` is `unsigned long` on macOS). From build 63cdedafd547 the device symbol is `_Z14timedReductionPKfPfPm` too, because the device compile defines `clock_t` the same way; in a393c9335820 it was `...Pl` (glibc's `long`), the launch failed and the sample, which checks no launch error, still exited 0 | `bin/clock` | rc 0 but the launch failed (`has no device code in this process`); `Average clocks/block = 0.000000` |
+| clock | 0_Introduction | A | runtime | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `Average clocks/block = ...`. The host registers `_ZL14timedReductionPKfPfPm` (`clock_t` is `unsigned long` on macOS). From build 63cdedafd547 the device symbol is `_Z14timedReductionPKfPfPm` too, because the device compile defines `clock_t` the same way; in a393c9335820 it was `...Pl` (glibc's `long`), the launch failed and the sample, which checks no launch error, still exited 0. It returns `EXIT_SUCCESS` unconditionally and compares nothing: the reduction's output is never read back | `bin/clock` | ran, rc 0; the sample does not check its result (`Average clocks/block = 2413.937500` is a figure, not a check; its 1 kernel resolved) |
 | clock_nvrtc | 0_Introduction | B: NVRTC and the driver API (cuModuleLoadData, cuLaunchKernel) | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | cudaOpenMP | 0_Introduction | B: OpenMP host runtime (not part of the toolchain) | runtime, openmp | out of scope | - | not run | - | - | - | not run |
 | fp16ScalarProduct | 0_Introduction | A | runtime, fp16 | built | - | exit 0 (2 launches) | none | exit 0 and `&&&& fp16ScalarProduct PASSED` (the native and intrinsic results agree; on the null device both are 0, so PASSED there means nothing) | `bin/fp16ScalarProduct` | passed its own check, rc 0 |
@@ -400,7 +393,7 @@ Runtime features:
 | simpleCubemapTexture | 0_Introduction | A | runtime, texture, 3d-memcpy | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMalloc3DArray`, `cudaMemcpy3D` | not run | - | - | - | not run |
 | simpleCUDA2GL | 0_Introduction | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | simpleDrvRuntime | 0_Introduction | B: driver API (cuModuleLoadData, cuLaunchKernel) | driver-api, runtime | out of scope | - | not run | - | - | - | not run |
-| simpleHyperQ | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (65 launches) | none | exit 0 only if `a[0] >= total_clocks`: the `sum` kernel adds up the clocks that 32 `kernel_A`/`kernel_B` launches spun. All three kernels take `clock_t`. The host registers `_Z3sumPmi`, `_Z8kernel_APmm` and `_Z8kernel_BPmm`; from build 63cdedafd547 the device symbols are the same (in a393c9335820 they were `_Z3sumPli`, `_Z8kernel_APll` and `_Z8kernel_BPll`, and none resolved) | `bin/simpleHyperQ` | failed, rc 1: no kernel ran (`has no device code in this process` for all 65 launches), so the sum stays 0; `Measured time for sample = 0.000s` |
+| simpleHyperQ | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (65 launches) | none | exit 0 only if `a[0] >= total_clocks`: the `sum` kernel adds up the clocks that 32 `kernel_A`/`kernel_B` launches spun. All three kernels take `clock_t`. The host registers `_Z3sumPmi`, `_Z8kernel_APmm` and `_Z8kernel_BPmm`; from build 63cdedafd547 the device symbols are the same (in a393c9335820 they were `_Z3sumPli`, `_Z8kernel_APll` and `_Z8kernel_BPll`, and none resolved). On this arm64 host each kernel spins `kernel_time * (clockRate / 100)` clocks (the `__aarch64__` branch), 177,700 at the shim's 1,777,000 kHz, so `total_clocks` is 11,372,800. The printed times are not checked | `bin/simpleHyperQ` | passed its own check, rc 0 (all 3 kernels resolved; `Measured time for sample = 0.019s` is host time and not checked, so it says nothing about concurrency) |
 | simpleIPC | 0_Introduction | B: cudaIpc* between forked processes (Linux/Windows only) | ipc, multi-process | out of scope | - | not run | - | - | - | not run |
 | simpleLayeredTexture | 0_Introduction | A | runtime, texture, 3d-memcpy | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMalloc3DArray`, `cudaMemcpy3D` | not run | - | - | - | not run |
 | simpleMPI | 0_Introduction | B: MPI | mpi | out of scope | - | not run | - | - | - | not run |
@@ -526,7 +519,7 @@ Runtime features:
 | BlackScholes_nvrtc | 5_Domain_Specific | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | convolutionFFT2D | 5_Domain_Specific | B: cuFFT | cufft | out of scope | - | not run | - | - | - | not run |
 | dwtHaar1D | 5_Domain_Specific | A | runtime | built | - | exit 0 (3 launches) | none | `Test success!`; it exits 0 after `Test failure!` too | `bin/dwtHaar1D` | passed its own check, rc 0 |
-| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The sample never copies to its `__constant__ kColorMetric` from the host; the null-device log of a393c9335820 has no `__cudaRegisterVar` line (the variable is registered, not stubbed) | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), in both batches (c454a3bca902, which still logged `kColorMetric` as a stub, and a393c9335820, which registers it) |
+| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The sample never copies to its `__constant__ kColorMetric` from the host; the null-device log of 63cdedafd547 has no `__cudaRegisterVar` line (the variable is registered, not stubbed) | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), as in the earlier batches (c454a3bca902, which still logged `kColorMetric` as a stub, and a393c9335820) |
 | fastWalshTransform | 5_Domain_Specific | A | runtime | built | - | exit 0 (22 launches) | none | `Test passed`; it exits 0 after `Test failed!` too | `bin/fastWalshTransform` | passed its own check, rc 0 |
 | FDTD3d | 5_Domain_Specific | A | runtime, symbols, event-timing | built | - | exit 1 (5 launches) | none | exit 0 if every point of the GPU result is within 0.0001 of the CPU reference (`compareData` prints `Data error at point ...` and fails otherwise); no pass line | `bin/FDTD3d` | passed its own check, rc 0 (`CompareData (tolerance 0.000100)...` and no `Data error` line) |
 | fluidsGL | 5_Domain_Specific | B: cuFFT and OpenGL/GLUT | cufft, opengl, glut | out of scope | - | not run | - | - | - | not run |

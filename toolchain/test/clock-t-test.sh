@@ -1,7 +1,7 @@
 #!/bin/bash
 # New file (no macuda origin).
 set -u
-R=$(cd "$(dirname "$0")/../.." && pwd)
+R=$(cd "$(dirname "$0")/../.." && pwd -P)
 nvcc_too=0; [ "${1:-}" = --nvcc ] && nvcc_too=1
 T=$(mktemp -d "/private/tmp/clock-t-test.XXXXXX") || exit 2
 trap 'rm -rf -- "$T"' EXIT

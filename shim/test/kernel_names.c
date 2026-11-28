@@ -119,6 +119,24 @@ static int sign_not_guessed(void) {
   REFUSED(&k2, "nor for a static kernel");
   return 0;
 }
+static int static_exact_before_demangled(void) {
+  const char *dev[] = { "_Z3k_sPx", "_Z3k_sPl" };
+  void **h = load(dev, 2);
+  reg(h, &k1, "_ZL3k_sPx");
+  reg(h, &k2, "_ZL3k_sPl");
+  __cudaRegisterFatBinaryEnd(h);
+  LANDS(&k1, "_Z3k_sPx", "static k_s(long long *) by its _Z name, not by demangled name");
+  LANDS(&k2, "_Z3k_sPl", "static k_s(long *) by its _Z name, not by demangled name");
+  return 0;
+}
+static int two_matches_refused(void) {
+  const char *dev[] = { "_Z3k_aPlx", "_Z3k_aPxl" };
+  void **h = load(dev, 2);
+  reg(h, &k1, "_Z3k_aPxx");
+  __cudaRegisterFatBinaryEnd(h);
+  REFUSED(&k1, "k_a(int64_t *, int64_t) against k_a(long *, long long) and k_a(long long *, long)");
+  return 0;
+}
 static int exact_still_first(void) {
   const char *dev[] = { "_Z3k_xPl", "_Z3k_xPm", "_Z3k_xPx", "_Z3k_xPy" };
   void **h = load(dev, 4);
@@ -139,6 +157,8 @@ static const shim_case_t cases[] = {
   { "template_four_ways", "names", GREEN, template_four_ways },
   { "int64_keeps_sign", "names", GREEN, int64_keeps_sign },
   { "sign_not_guessed", "names", GREEN, sign_not_guessed },
+  { "static_exact_before_demangled", "names", GREEN, static_exact_before_demangled },
+  { "two_matches_refused", "names", GREEN, two_matches_refused },
   { "exact_still_first", "names", GREEN, exact_still_first },
 };
 int main(int argc, char **argv) {
