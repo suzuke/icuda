@@ -56,6 +56,7 @@ cudaDeviceEnablePeerAccess|stub|one device
 cudaGetLastError|complete|per thread, cleared on read; sticky errors stay (H1)
 cudaPeekAtLastError|complete|per thread (H1)
 cudaGetErrorString|complete|CUDA's strings for every code (L5)
+cudaGetErrorName|complete|the enumerator's name for every cudaError of the CUDA 13.0 headers; any other value is "unrecognized error code"
 cudaRuntimeGetVersion|complete|CUDART_VERSION of the headers built against
 cudaStreamBeginCapture|partial|any created stream, several at once, Global/ThreadLocal/Relaxed (M5); the legacy stream is not capturable
 cudaStreamEndCapture|complete|Unmatched, WrongThread and Invalidated as CUDA reports them
