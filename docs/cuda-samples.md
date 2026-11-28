@@ -438,10 +438,11 @@ Two were deliberately not run:
   reports `cudaDevAttrCanMapHostMemory` and `cudaDevAttrUnifiedAddressing` 0. Nothing checks a kernel's pointer
   arguments: the shim copies their bytes (`launch_args`, `shim/cudart/cudart_api.c`) and libicuda writes them into the
   launch's constant buffer (`libicuda/src/exec/launch.c`). On the card those stores would go to whatever the host
-  address means as a GPU virtual address. Unmapped, that is an MMU fault, reported when the wait gives up
-  (`libicuda/src/exec/timeline.c`). Inside one of the process's GPU allocations, which the address allocator places
-  from 0x1000000000 over 2^44 bytes (`libicuda/src/bringup/mmu.c`), it is a silent store into that allocation. Which
-  of the two would happen was not determined.
+  address means as a GPU virtual address. Unmapped, that should be an MMU fault, which from the code would
+  surface at a later submit that polls the GSP or when the wait gives up (`libicuda/src/exec/timeline.c`). Inside a
+  mapped range of the process's GPU address space, which the address allocator places from 0x1000000000 over 2^44
+  bytes (`libicuda/src/bringup/mmu.c`) and which also holds libicuda's own kernel images and rings, it is a silent
+  store into that memory. Which of the two would happen was not determined, and neither was measured.
 
 For each built sample:
 
@@ -549,7 +550,7 @@ Runtime features:
 | reductionMultiBlockCG | 2_Concepts_and_Techniques | A | runtime, coop-launch, occupancy | built | - | exit 2 (0 launches) | none | waives, as simpleAWBarrier: `Waiving the run`, exit 2, on the card too | `bin/reductionMultiBlockCG` | waived by the sample, rc 2 (no cooperative launch) |
 | scalarProd | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test passed` | `bin/scalarProd` | passed its own check, rc 0 |
 | scan | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (3300 launches) | none | exit 0 and every `...Results Match` (`DON'T Match` on a failure) | `bin/scan` | passed its own check, rc 0 |
-| segmentationTreeThrust | 2_Concepts_and_Techniques | A | runtime, thrust, event-timing | built | - | exit 1 (38 launches) | none | exit 0 if `level_00.ppm` and `level_09.ppm` match `data/ref_00.ppm` and `data/ref_09.ppm` (`sdkComparePPM`, epsilon 5, threshold 0.15); no pass line | `bin/segmentationTreeThrust` | passed its own check, rc 0 (no pass line); the two images the run wrote are byte-identical to the references |
+| segmentationTreeThrust | 2_Concepts_and_Techniques | A | runtime, thrust, event-timing | built | - | exit 1 (38 launches) | none | exit 0 if `level_00.ppm` and `level_09.ppm` match `data/ref_00.ppm` and `data/ref_09.ppm` (`sdkComparePPM`, epsilon 5, threshold 0.15); no pass line | `bin/segmentationTreeThrust` | passed its own check, rc 0 (no pass line); the two of the images the run wrote are byte-identical to the references |
 | shfl_scan | 2_Concepts_and_Techniques | A | runtime, event-timing | built | - | exit 1 (5 launches) | none | exit 0 if the scan's CPU check finds no difference and the integral image's last element is w*h | `bin/shfl_scan` | passed its own check, rc 0 (`CPU verify result diff (GPUvsCPU) = 0`, `CheckSum: 2073600, (expect 1920x1080=2073600)`) |
 | sortingNetworks | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (290 launches) | none | exit 0 and `OK` lines (`***corrupted!!!***` on a failure) | `bin/sortingNetworks` | passed its own check, rc 0 |
 | streamOrderedAllocation | 2_Concepts_and_Techniques | A | runtime, mempool, event-timing | link error | missing: `cudaDeviceGetDefaultMemPool`, `cudaFreeAsync`, `cudaMallocAsync`, `cudaMemPoolSetAttribute` | not run | - | - | - | not run |
