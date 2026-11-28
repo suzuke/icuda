@@ -162,6 +162,13 @@ Each row of the table gives the specific reason.
      nvcc does not get `-DNDEBUG`.
    - the host `min`/`max` of `toolchain/cuda-samples-host-compat.h` are plain comparisons, not CUDA's `fmin`/`fmax`
      forms, so they differ for NaN inputs.
+
+   Differences from upstream in what the runtime answers (the shim, not NVIDIA's libcudart):
+   - `cudaDriverGetVersion` reports `CUDART_VERSION` of the headers the shim was built against (13000), the same
+     number as `cudaRuntimeGetVersion`. There is no NVIDIA driver: libicuda is linked into the same binary as the
+     runtime, so the CUDA version the "driver" serves is the runtime's. It is not a capability claim beyond what the
+     shim implements: `graphMemoryNodes`, `graphMemoryFootprint` and `graphConditionalNodes` compare it with 11040 or
+     12030 to decide whether to run, and pass that gate here although the shim has none of their graph entry points.
 3. **Null-device run.** The script runs each built sample once in a fresh copy of its sample directory, never inside
    the checkout, under `env -i PATH=/usr/bin:/bin ICUDA_NULL_DEVICE=1`. So `TINYNV_SOCKET` is unset and nothing
    reaches a GPU or icudad. stdin is `/dev/null` and there is a 60 s alarm. It records:

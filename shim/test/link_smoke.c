@@ -139,6 +139,8 @@ int main(void) {
     CHECK(cudaGraphExecDestroy(ge) == cudaSuccess && cudaStreamDestroy(cst) == cudaSuccess, "graph exec destroys"); }
   { int rv = 0; CHECK(cudaRuntimeGetVersion(&rv) == cudaSuccess && rv == CUDART_VERSION && rv >= 11080, "runtime version %d (headers %d)", rv, CUDART_VERSION);
     CHECK(cudaRuntimeGetVersion(NULL) == cudaErrorInvalidValue, "runtime version without a pointer"); (void)cudaGetLastError(); }
+  { int dv = 0; CHECK(cudaDriverGetVersion(&dv) == cudaSuccess && dv == CUDART_VERSION, "driver version %d (headers %d)", dv, CUDART_VERSION);
+    CHECK(cudaDriverGetVersion(NULL) == cudaErrorInvalidValue, "driver version without a pointer"); (void)cudaGetLastError(); }
   CHECK(cudaGetLastError() == cudaSuccess && cudaPeekAtLastError() == cudaSuccess, "error state clean");
   printf("runtime surface: streams, events, async copies, fills, props, attrs exercised on the null device\n");
   icudart_hostpool_stats(&st);

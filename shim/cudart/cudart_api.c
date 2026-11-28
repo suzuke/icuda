@@ -580,6 +580,11 @@ cudaError_t cudaRuntimeGetVersion(int *v) {
   *v = CUDART_VERSION;
   return cudaSuccess;
 }
+cudaError_t cudaDriverGetVersion(int *v) {
+  if (!v) return icudart_err(cudaErrorInvalidValue);
+  *v = CUDART_VERSION;
+  return cudaSuccess;
+}
 
 
 cudaError_t cudaMemGetInfo(size_t *free_, size_t *total) {
