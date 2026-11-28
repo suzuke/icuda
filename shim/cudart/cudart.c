@@ -204,14 +204,13 @@ static char *canon(const char *mangled, int loose) {
       const char *q = p; while (*q && (isalnum((unsigned char)*q) || *q == '_')) q++;
       if (q[0] == ':' && q[1] == ':') { p = q + 2; continue; }
     }
-    if (loose && !strncmp(p, "unsigned long", 13) && !ident(p[13]) && (o == out || !ident(o[-1]))) { p += 9; continue; }
+    if (loose && !strncmp(p, "unsigned long", 13) && strncmp(p + 13, " long", 5)) { p += 9; continue; }
     if (!strncmp(p, "long long", 9)) { memcpy(o, "long", 4); o += 4; p += 9; continue; }
     if (isdigit((unsigned char)*p)) {
+      int literal = p == d || !ident(p[-1]);
       while (isdigit((unsigned char)*p)) *o++ = *p++;
-      if (p[0] == 'u') {
-        if (!loose || p[1] != 'l' || (ident(p[2]) && (p[2] != 'l' || ident(p[3])))) *o++ = *p;
-        p++;
-      }
+      if (loose && literal && p[0] == 'u' && p[1] == 'l' && !ident(p[2])) p++;
+      if (p[0] == 'u') *o++ = *p++;
       if (p[0] == 'l' && p[1] == 'l' && !isalnum((unsigned char)p[2]) && p[2] != '_') { *o++ = 'l'; p += 2; }
       continue;
     }
@@ -223,7 +222,7 @@ static char *canon(const char *mangled, int loose) {
 }
 
 
-typedef struct { tinynv_module_t mod; int kernels, resolved, renamed, matched, nnames; const char **names; char **canon; const void **owner; } fatbin_handle_t;
+typedef struct { tinynv_module_t mod; int kernels, resolved, renamed, matched, nnames; const char **names; char **canon; } fatbin_handle_t;
 static _Atomic int g_modules, g_kernels_total, g_resolved_total;
 
 
@@ -289,9 +288,8 @@ void **__cudaRegisterFatBinary(void *fatCubin) {
   if (!quiet()) icudart_log("loaded module: cubin %zu bytes", len);
   h->nnames = tinynv_module_kernel_count(h->mod);
   if (h->nnames < 0) h->nnames = 0;
-  if (h->nnames && (!(h->names = calloc((size_t)h->nnames, sizeof(char *))) || !(h->canon = calloc((size_t)h->nnames, sizeof(char *))) ||
-                    !(h->owner = calloc((size_t)h->nnames, sizeof(void *))))) {
-    free(h->names); free(h->canon); free(h->owner); h->names = NULL; h->canon = NULL; h->owner = NULL; h->nnames = 0;
+  if (h->nnames && (!(h->names = calloc((size_t)h->nnames, sizeof(char *))) || !(h->canon = calloc((size_t)h->nnames, sizeof(char *))))) {
+    free(h->names); h->names = NULL; h->nnames = 0;
   }
   for (int i = 0; i < h->nnames; i++) { h->names[i] = tinynv_module_kernel_name(h->mod, i); h->canon[i] = h->names[i] ? canon(h->names[i], 0) : NULL; }
   return (void **)h;
@@ -315,39 +313,16 @@ void __cudaUnregisterFatBinary(void **hh) {
   pthread_mutex_unlock(&g_vlock);
   for (int i = 0; h->canon && i < h->nnames; i++) free(h->canon[i]);
   free(h->canon);
-  free(h->owner);
   free(h->names);
   if (h->mod) tinynv_module_unload(h->mod);
   free(h);
 }
 
 
-static int dev_index(const fatbin_handle_t *h, const char *dev) {
-  for (int i = 0; i < h->nnames; i++) if (h->names[i] && !strcmp(h->names[i], dev)) return i;
-  return -1;
-}
-static int match(const fatbin_handle_t *h, const char *name, const char *c, int loose) {
-  int hit = -1, other = -1, hits = 0;
-  for (int i = 0; i < h->nnames; i++) {
-    if (!h->canon[i]) continue;
-    char *u = loose ? canon(h->names[i], 1) : NULL;
-    int eq = loose ? u && !strcmp(u, c) : !strcmp(h->canon[i], c);
-    free(u);
-    if (!eq) continue;
-    if (hit < 0) hit = i; else if (other < 0) other = i;
-    hits++;
-  }
-  if (hits > 1) {
-    icudart_log("kernel '%s' matches %d kernels in its module by demangled name%s ('%s', '%s'%s); refusing to guess", name, hits,
-                loose ? " with the sign of 64-bit integers ignored" : "", h->names[hit], h->names[other], hits > 2 ? ", ..." : "");
-    return -2;
-  }
-  return hit;
-}
-static tinynv_kernel_t resolve(fatbin_handle_t *h, const char *name, int *how, int *idx) {
+static tinynv_kernel_t resolve(fatbin_handle_t *h, const char *name, int *how) {
   tinynv_kernel_t k = NULL;
   *how = 0;
-  if (tinynv_get_kernel(h->mod, name, &k) == TINYNV_OK && k) { *idx = dev_index(h, name); return k; }
+  if (tinynv_get_kernel(h->mod, name, &k) == TINYNV_OK && k) return k;
   if (!strncmp(name, "_ZL", 3)) {
     size_t n = strlen(name);
     char *alt = malloc(n);
@@ -355,52 +330,48 @@ static tinynv_kernel_t resolve(fatbin_handle_t *h, const char *name, int *how, i
       memcpy(alt, "_Z", 2); memcpy(alt + 2, name + 3, n - 2);
       k = NULL;
       int ok = tinynv_get_kernel(h->mod, alt, &k) == TINYNV_OK && k;
-      if (ok) *idx = dev_index(h, alt);
       free(alt);
       if (ok) { *how = 1; return k; }
     }
   }
   char *c = canon(name, 0);
   if (!c) return NULL;
-  int i = match(h, name, c, 0);
-  *how = 2;
-  if (i == -1) {
-    char *u = canon(name, 1);
-    i = u ? match(h, name, u, 1) : -1;
-    free(u);
-    *how = 3;
-  }
+  int hit = -1, hits = 0;
+  for (int i = 0; i < h->nnames; i++) if (h->canon[i] && !strcmp(h->canon[i], c)) { if (hit < 0) hit = i; hits++; }
   free(c);
+  if (hits > 1) { icudart_log("kernel '%s' matches %d kernels in its module by demangled name; refusing to guess", name, hits); return NULL; }
+  if (hit < 0 && (c = canon(name, 1))) {
+    int other = -1;
+    for (int i = 0; i < h->nnames; i++) {
+      char *u = h->canon[i] ? canon(h->names[i], 1) : NULL;
+      if (u && !strcmp(u, c)) { if (hit < 0) hit = i; else if (other < 0) other = i; hits++; }
+      free(u);
+    }
+    free(c);
+    if (hits > 1) {
+      icudart_log("kernel '%s' matches %d kernels in its module with unsigned long read as long ('%s', '%s'%s); refusing to guess", name, hits,
+                  h->names[hit], h->names[other], hits > 2 ? ", ..." : "");
+      return NULL;
+    }
+  }
   k = NULL;
-  if (i >= 0 && tinynv_get_kernel(h->mod, h->names[i], &k) == TINYNV_OK && k) { *idx = i; return k; }
-  *how = 0;
+  if (hit >= 0 && tinynv_get_kernel(h->mod, h->names[hit], &k) == TINYNV_OK && k) { *how = 2; return k; }
   return NULL;
 }
 void __cudaRegisterFunction(void **hh, const char *hostFun, char *devFun, const char *name, int tl, void *a, void *b,
                             void *c, void *d, int *e) {
   (void)devFun; (void)tl; (void)a; (void)b; (void)c; (void)d; (void)e;
   fatbin_handle_t *h = (fatbin_handle_t *)hh;
-  int how = 0, idx = -1;
-  tinynv_kernel_t k = h && h->mod && name ? resolve(h, name, &how, &idx) : NULL;
-  char *nm = strdup(name ? name : "(unnamed)");
-  pthread_rwlock_wrlock(&g_flock);
-  if (k && idx >= 0 && h->owner) {
-    static const char shared;
-    const void *prev = h->owner[idx];
-    if (prev && prev != hostFun) {
-      func_t *f = prev == &shared ? NULL : flookup(prev);
-      icudart_log("kernels '%s' and '%s' both resolve to device kernel '%s'; refusing both", f ? f->name : "(another)", name, h->names[idx]);
-      if (f && f->h == h && f->k) { f->k = NULL; h->resolved--; atomic_fetch_sub(&g_resolved_total, 1); }
-      h->owner[idx] = &shared;
-      k = NULL;
-    } else h->owner[idx] = hostFun;
-  }
-  int rc = nm ? finsert(hostFun, k, nm, h) : -1;
-  pthread_rwlock_unlock(&g_flock);
-  if (h) { h->kernels++; if (k) { h->resolved++; h->renamed += how == 1; h->matched += how >= 2; } }
+  int how = 0;
+  tinynv_kernel_t k = h && h->mod && name ? resolve(h, name, &how) : NULL;
+  if (h) { h->kernels++; if (k) { h->resolved++; h->renamed += how == 1; h->matched += how == 2; } }
   atomic_fetch_add(&g_kernels_total, 1);
   if (k) atomic_fetch_add(&g_resolved_total, 1);
   if (!k && !quiet()) icudart_log("kernel '%s' not in its module (fails only if launched)", name ? name : "(null)");
+  char *nm = strdup(name ? name : "(unnamed)");
+  pthread_rwlock_wrlock(&g_flock);
+  int rc = nm ? finsert(hostFun, k, nm, h) : -1;
+  pthread_rwlock_unlock(&g_flock);
   if (rc) { free(nm); icudart_log("kernel '%s': out of memory registering it; it will not launch", name ? name : "(null)"); }
 }
 

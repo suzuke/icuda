@@ -113,6 +113,18 @@ static int clock_t_static(void) {
   LANDS(&k1, "_Z14timedReductionPKfPfPl", "the clock sample's internal-linkage kernel");
   return 0;
 }
+static int static_kernels(void) {
+  const char *dev[] = { "_Z7acc_f32PKfS0_Pfll", "_Z3fooPf", "_Z3barPKfPm" };
+  void **h = load(dev, 3);
+  reg(h, &k1, "_ZL7acc_f32PKfS0_Pfxx");
+  reg(h, &k2, "_ZL3fooPf");
+  reg(h, &k3, "_ZL3barPKfPy");
+  __cudaRegisterFatBinaryEnd(h);
+  LANDS(&k1, "_Z7acc_f32PKfS0_Pfll", "ggml's static acc_f32 with int64_t arguments");
+  LANDS(&k2, "_Z3fooPf", "a static kernel by its _Z name");
+  LANDS(&k3, "_Z3barPKfPm", "a static kernel with a uint64_t pointer");
+  return 0;
+}
 static int clock_t_template_value(void) {
   const char *dev[] = { "_Z5k_tplIlTnT_Ll7EEvPS0_", "_Z5k_tplIlTnT_Ll5EEvPS0_" };
   void **h = load(dev, 2);
@@ -121,6 +133,20 @@ static int clock_t_template_value(void) {
   __cudaRegisterFatBinaryEnd(h);
   LANDS(&k1, "_Z5k_tplIlTnT_Ll7EEvPS0_", "k_tpl<clock_t, 7>");
   LANDS(&k2, "_Z5k_tplIlTnT_Ll5EEvPS0_", "k_tpl<int64_t, 5>");
+  return 0;
+}
+static int template_four_ways(void) {
+  const char *dev[] = { "_Z5k_tplIlEvPT_", "_Z5k_tplImEvPT_" };
+  void **h = load(dev, 2);
+  reg(h, &k1, "_Z5k_tplIlEvPT_");
+  reg(h, &k2, "_Z5k_tplImEvPT_");
+  reg(h, &k3, "_Z5k_tplIxEvPT_");
+  reg(h, &k4, "_Z5k_tplIyEvPT_");
+  __cudaRegisterFatBinaryEnd(h);
+  LANDS(&k1, "_Z5k_tplIlEvPT_", "k_tpl<long>");
+  LANDS(&k2, "_Z5k_tplImEvPT_", "k_tpl<size_t>");
+  LANDS(&k3, "_Z5k_tplIlEvPT_", "k_tpl<int64_t>, the same device kernel as k_tpl<long>");
+  LANDS(&k4, "_Z5k_tplImEvPT_", "k_tpl<uint64_t>, the same device kernel as k_tpl<size_t>");
   return 0;
 }
 static int int64_keeps_sign(void) {
@@ -143,23 +169,30 @@ static int sign_ambiguous_refused(void) {
   const void *fns[] = { &k1, &k2 };
   said_load(dev, 2, host, fns, 2);
   LANDS(&k1, "_Z4k_llPx", "k_ll(long long *)");
-  REFUSED(&k2, "k_ll(clock_t *) has two sign-insensitive candidates");
+  REFUSED(&k2, "k_ll(clock_t *) has two candidates with unsigned long read as long");
   CHECK(strstr(g_said, "_Z4k_llPm") && strstr(g_said, "_Z4k_llPl") && strstr(g_said, "_Z4k_llPx"), "the log names the kernel and both candidates:\n%s", g_said);
   return 0;
 }
-static int shared_device_kernel_refused(void) {
-  const char *dev[] = { "_Z4k_ovPm", "_Z4k_ovPl" };
-  const char *host[] = { "_Z4k_ovPm", "_Z4k_ovPy" };
-  const void *fns[] = { &k1, &k2 };
-  said_load(dev, 2, host, fns, 2);
-  REFUSED(&k1, "k_ov(clock_t *), whose host name is the device name of k_ov(uint64_t *)");
-  REFUSED(&k2, "k_ov(uint64_t *)");
-  CHECK(strstr(g_said, "_Z4k_ovPm") && strstr(g_said, "_Z4k_ovPy"), "the log names both host kernels:\n%s", g_said);
-  const char *host2[] = { "_Z4k_ovPy", "_Z4k_ovPm" };
-  const void *fns2[] = { &k3, &k4 };
-  said_load(dev, 2, host2, fns2, 2);
-  REFUSED(&k3, "in the other registration order too");
-  REFUSED(&k4, "both of them");
+static int identifier_digits(void) {
+  const char *dev[] = { "_Z4k3ulPl", "_Z3k3lPl", "_Z2k7ILl3EEvPm" };
+  void **h = load(dev, 3);
+  reg(h, &k1, "_Z4k3ulPm");
+  reg(h, &k2, "_Z2k7ILm3EEvPm");
+  __cudaRegisterFatBinaryEnd(h);
+  LANDS(&k1, "_Z4k3ulPl", "k3ul(clock_t *): the ul of k3ul is part of the name, not a literal suffix");
+  LANDS(&k2, "_Z2k7ILl3EEvPm", "k7<(clock_t)3>(unsigned long *): the literal 3ul read as 3l");
+  return 0;
+}
+static int unsigned_long_long_not_loose(void) {
+  const char *dev[] = { "_Z3k_uPl", "_Z5k_tplIlTnT_Ll9EEvPS0_", "_Z2k8ILl3EEvPl" };
+  void **h = load(dev, 3);
+  reg(h, &k1, "_Z3k_uPy");
+  reg(h, &k2, "_Z5k_tplIyTnT_Ly9EEvPS0_");
+  reg(h, &k3, "_Z2k8ILy3EEvPl");
+  __cudaRegisterFatBinaryEnd(h);
+  REFUSED(&k1, "unsigned long long is not read as long");
+  REFUSED(&k2, "nor in a template argument");
+  REFUSED(&k3, "nor is the literal 3ull read as 3l");
   return 0;
 }
 static int size_mismatch_refused(void) {
@@ -198,10 +231,13 @@ static int exact_still_first(void) {
 static const shim_case_t cases[] = {
   { "clock_t_param", "names", RED, clock_t_param },
   { "clock_t_static", "names", RED, clock_t_static },
+  { "static_kernels", "names", GREEN, static_kernels },
   { "clock_t_template_value", "names", RED, clock_t_template_value },
+  { "template_four_ways", "names", GREEN, template_four_ways },
   { "int64_keeps_sign", "names", GREEN, int64_keeps_sign },
   { "sign_ambiguous_refused", "names", RED, sign_ambiguous_refused },
-  { "shared_device_kernel_refused", "names", RED, shared_device_kernel_refused },
+  { "identifier_digits", "names", RED, identifier_digits },
+  { "unsigned_long_long_not_loose", "names", GREEN, unsigned_long_long_not_loose },
   { "size_mismatch_refused", "names", RED, size_mismatch_refused },
   { "exact_still_first", "names", GREEN, exact_still_first },
 };
