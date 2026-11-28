@@ -4,7 +4,7 @@ iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner 
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
 checked.
 
-Last updated 2026-11-25.
+Last updated 2026-11-28.
 
 ## Tested
 

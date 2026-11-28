@@ -2,7 +2,7 @@
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
 offline, with no GPU, and then what the built ones did on the card. The offline counts, the binaries, the null-device
-runs and the card results are all from build 63cdedafd547. The card results come from one batch on 2026-11-28, each
+runs and the card results are all from build 63cdedafd547 (the build's own record says `63cdeda-dirty`: a docs edit was uncommitted when it ran; `clock` and `simpleHyperQ` rebuilt from the committed tree are byte-identical). The card results come from one batch on 2026-11-28, each
 sample run once; the batch is under "Card run".
 
 ## Result
@@ -321,9 +321,9 @@ The "card result" column comes from one batch, `~/icuda-card-logs/icuda-samples/
 63cdedafd547: all 51 samples, each run once, the batch ran to its end and every post-run check was clean (preflight,
 pids, kernel log, no error lines). Its kernel-log rule excludes lines from the Mac's video encoder driver (AppleAVE2),
 as it already excluded the Neural Engine's, by the owner's decision of 2026-11-28; three runs had one such line
-(`immaTensorCoreGemm`, `fp16ScalarProduct`, `histogram`). For the 49 other samples the verdict is the one recorded
+(`immaTensorCoreGemm`, `fp16ScalarProduct`, `histogram`). Each run's kernel-log window starts at the run's start and ends at its post check, so the few seconds between two runs are in no window. For the 49 samples other than `clock` and `simpleHyperQ` the verdict is the one recorded
 before, from `20261128-145413` (build c454a3bca902) for 14 of them and from `20261128-175215` (build a393c9335820,
-which stopped at `reduction` on an AppleAVE2 line) for 35: their output differs only in the build id, addresses and
+which stopped at `reduction` on an AppleAVE2 line) for 35: their output differs only in the build id, the binary's path, addresses and
 timing lines, and in `fp16ScalarProduct`'s two results, which it seeds from the clock and which agree with each other
 in every run. `clock` and `simpleHyperQ` changed: in a393c9335820 their kernels did not resolve.
 
