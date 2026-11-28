@@ -1,23 +1,68 @@
 # iCuda
 
-**Run CUDA on Apple Silicon with an NVIDIA eGPU.**
+**Your CUDA programs, unmodified, on your Mac.**
 
-iCuda runs unmodified CUDA programs on an NVIDIA card in a Thunderbolt enclosure attached to an Apple Silicon Mac.
-llama.cpp (`llama-simple`, `llama-bench`) is what has run on the card so far ([docs/support.md](docs/support.md));
-stable-diffusion.cpp is not ported yet. It talks to the card through [TinyGPU](https://github.com/tinygrad/tinygpu_releases),
-tinygrad's signed DriverKit extension, for now; the transport is built so that an own DriverKit extension can replace it.
+![A Mandelbrot set computed on the card; each tile is coloured by the GPU core group that computed it](examples/hello-cuda/sm_map.png)
 
-It is the successor to [macuda](https://github.com/suzuke/macuda). macuda proved the stack; iCuda redesigns it around
-one rule macuda learned the hard way: **while the card has bus mastering on, exactly one long-lived owner must be
-responsible for it.** When a TinyGPU session ends with bus mastering still on, the card keeps doing DMA into unmapped
-memory and macOS panics in `AppleT8110DART`.
+- An NVIDIA card in a Thunderbolt box, plugged into an Apple Silicon Mac.
+- Your CUDA source code is not changed.
+- The GPU driver is iCuda's own. There is no NVIDIA driver for macOS.
 
-Status: pre-alpha, but card-validated with iCuda's own client on 2026-11-24. `llama-simple` produced the same bytes as
-the CPU reference, and the `icudad` instance started by `kill-client.sh` against a standalone TinyGPU server
-cleared bus mastering after a SIGKILL during decode. `llama-bench` was within
-measurement noise of the optional macuda comparison: tg128 298.4±6.4 versus 297.0±6.9 t/s, pp256 16172±458 versus
-15859±602 t/s. The recommended everyday mode is the resident LaunchAgent described in
-[launchd/README.md](launchd/README.md); card fault tests temporarily use a standalone server instead.
+## Does it work?
+
+| Program | Status |
+|---|---|
+| llama.cpp | Runs. Same output bytes as the CPU. Its own test suite passes all 20588 cases the CUDA backend supports. |
+| Karpathy's llm.c (FP32 programs) | Runs. Fine-tunes GPT-2 124M from the unmodified source. [Example](examples/llm-c/README.md) |
+| Your own `.cu` file | Runs. A 40-line example, and the 90-line program that drew the picture above: [hello-cuda](examples/hello-cuda/README.md) |
+| stable-diffusion.cpp | Not ported yet. |
+| whisper.cpp | Not tried yet. |
+| PyTorch | Not planned for now. |
+
+## Is it fast?
+
+Reading a long prompt: **about 3 to 5 times faster than the Mac's own GPU** in these runs.
+
+| Prompt length (7B model) | RTX 3060 through iCuda | M3 Max (Metal) |
+|---|---|---|
+| 2,048 tokens | about 2,300 tokens/s | 470 to 800 tokens/s |
+| 8,192 tokens | about 2,000 tokens/s | 410 to 610 tokens/s |
+| 16,384 tokens | about 1,700 tokens/s | 310 to 400 tokens/s |
+
+- Not a controlled comparison: the machine was busy, and busier during the Metal runs. [Details](docs/bench-results.md)
+- A quiet-machine pair is still to be measured.
+- Generating text: no fair comparison yet. Do not expect it to be faster.
+
+## Is it safe?
+
+- A small daemon, `icudad`, owns the card.
+- Tested: `kill -9` on a program in the middle of decoding. `icudad` shut the card's memory access off. No panic.
+- 90-minute soak through `icudad`, with the predecessor's client programs: 846 runs, 0 kernel faults.
+- Not covered by the soak: crashes under load, a stuck server. [Details](docs/roadmap.md)
+
+## Limits
+
+- Pre-alpha.
+- One program at a time. Do not run macuda programs or a second TinyGPU server next to it.
+- Tested on one Mac (M3 Max, macOS 15.5), one card (RTX 3060), one enclosure. [Support matrix](docs/support.md)
+- Needs [TinyGPU](https://github.com/tinygrad/tinygpu_releases), tinygrad's signed driver extension, to reach the card.
+  The transport is built so that an own extension can replace it.
+- If `icudad` itself dies, the kernel logs one DART fault before the card is shut off. No panic followed in the tests.
+
+## Try it
+
+1. Install: [guide (Traditional Chinese)](docs/install.zh-TW.md)
+2. Smallest example: [hello-cuda](examples/hello-cuda/README.md)
+3. A real model: [llama-bench](examples/llama-bench/README.md)
+
+## Why a daemon
+
+iCuda is the successor to [macuda](https://github.com/suzuke/macuda). It is built around one rule macuda learned the
+hard way: **while the card has bus mastering on, exactly one long-lived owner must be responsible for it.** If a session
+ends with bus mastering still on, the card keeps writing into unmapped memory and macOS panics. The everyday mode is the
+resident LaunchAgent in [launchd/README.md](launchd/README.md).
+
+## More
 
 - Install guide (Traditional Chinese): [docs/install.zh-TW.md](docs/install.zh-TW.md)
 - Design (Traditional Chinese): [docs/design.zh-TW.md](docs/design.zh-TW.md)
