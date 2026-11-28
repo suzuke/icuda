@@ -393,6 +393,45 @@ cudaError_t icudart_memcpy2d(icudart_stream_t *s, void *dst, size_t dpitch, cons
   return cudaSuccess;
 }
 
+static cudaError_t symbol_copy(const char *api, void *dst, const void *src, const void *sym, size_t count, size_t offset, int kind, int to) {
+  cudaError_t e = icudart_enter();
+  if (e || (e = icudart_capture_unsafe(api))) return e;
+  int host = to ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
+  if (kind != host && kind != cudaMemcpyDeviceToDevice && kind != cudaMemcpyDefault) {
+    icudart_log("%s: kind %s is not a direction for it", api, kind_name(kind));
+    return icudart_err(cudaErrorInvalidMemcpyDirection);
+  }
+  uint64_t base;
+  size_t size;
+  if ((e = icudart_symbol(sym, &base, &size))) return e;
+  if (offset > size || count > size - offset) {
+    icudart_log("%s: %zu bytes at offset %zu do not fit the %zu-byte symbol", api, count, offset, size);
+    return icudart_err(cudaErrorInvalidValue);
+  }
+  if (!count) return cudaSuccess;
+  const void *other = to ? src : dst;
+  int k = other ? icudart_ptr_kind(other, count) : ICUDART_PTR_BAD;
+  int real = k == ICUDART_PTR_DEVICE ? cudaMemcpyDeviceToDevice : host;
+  if (k == ICUDART_PTR_BAD || (kind != cudaMemcpyDefault && kind != real)) {
+    icudart_log("%s: the %s is %s, kind %s; refused", api, to ? "source" : "destination",
+                !other ? "NULL" : k == ICUDART_PTR_BAD ? "past the end of a device allocation" : k == ICUDART_PTR_DEVICE ? "device memory" : "host memory", kind_name(kind));
+    return icudart_err(cudaErrorInvalidValue);
+  }
+  icudart_stream_t *s = icudart_legacy_stream();
+  if ((e = icudart_capture_legacy_work())) return e;
+  void *at = (void *)(uintptr_t)(base + offset);
+  icudart_count_sync();
+  icudart_count_copy(real, count);
+  if ((e = dispatch(s, to ? at : dst, to ? src : at, count, real))) return e;
+  return icudart_sync(s);
+}
+cudaError_t cudaMemcpyToSymbol(const void *symbol, const void *src, size_t count, size_t offset, enum cudaMemcpyKind kind) {
+  return symbol_copy("cudaMemcpyToSymbol", NULL, src, symbol, count, offset, (int)kind, 1);
+}
+cudaError_t cudaMemcpyFromSymbol(void *dst, const void *symbol, size_t count, size_t offset, enum cudaMemcpyKind kind) {
+  return symbol_copy("cudaMemcpyFromSymbol", dst, NULL, symbol, count, offset, (int)kind, 0);
+}
+
 cudaError_t cudaMemcpyAsync(void *dst, const void *src, size_t n, enum cudaMemcpyKind kind, cudaStream_t h) {
   cudaError_t e = icudart_enter();
   icudart_stream_t *s;

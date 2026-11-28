@@ -57,6 +57,7 @@ ICUDART_HIDDEN cudaError_t icudart_dev_free(void *p);
 
 
 ICUDART_HIDDEN cudaError_t icudart_memcpy(icudart_stream_t *s, void *dst, const void *src, size_t n, int kind, int sync);
+ICUDART_HIDDEN cudaError_t icudart_symbol(const void *sym, uint64_t *base, size_t *size);
 ICUDART_HIDDEN cudaError_t icudart_memset(icudart_stream_t *s, void *p, int v, size_t n, int sync);
 ICUDART_HIDDEN cudaError_t icudart_memcpy2d(icudart_stream_t *s, void *dst, size_t dpitch, const void *src, size_t spitch,
                                            size_t width, size_t height, int kind);

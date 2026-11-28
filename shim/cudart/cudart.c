@@ -223,6 +223,9 @@ static _Atomic int g_modules, g_kernels_total, g_resolved_total;
 
 
 typedef struct { const void *hostfun; tinynv_kernel_t k; char *name; fatbin_handle_t *h; } func_t;
+typedef struct { const void *host; fatbin_handle_t *h; char *name; size_t size; } var_t;
+static pthread_mutex_t g_vlock = PTHREAD_MUTEX_INITIALIZER;
+static var_t *g_vars; static size_t g_nvars, g_vcap;
 static pthread_rwlock_t g_flock = PTHREAD_RWLOCK_INITIALIZER;
 static func_t *g_funcs; static size_t g_fcap, g_nfuncs;
 static size_t fslot(const void *p, size_t cap) { uintptr_t x = (uintptr_t)p; x ^= x >> 17; x *= 0x9E3779B97F4A7C15ull; x ^= x >> 29; return (size_t)x & (cap - 1); }
@@ -301,6 +304,9 @@ void __cudaUnregisterFatBinary(void **hh) {
   pthread_rwlock_wrlock(&g_flock);
   for (size_t i = 0; i < g_fcap; i++) if (g_funcs[i].hostfun && g_funcs[i].h == h) { g_funcs[i].k = NULL; g_funcs[i].h = NULL; }
   pthread_rwlock_unlock(&g_flock);
+  pthread_mutex_lock(&g_vlock);
+  for (size_t i = g_nvars; i-- > 0;) if (g_vars[i].h == h) { free(g_vars[i].name); g_vars[i] = g_vars[--g_nvars]; }
+  pthread_mutex_unlock(&g_vlock);
   for (int i = 0; h->canon && i < h->nnames; i++) free(h->canon[i]);
   free(h->canon);
   free(h->names);
@@ -352,11 +358,54 @@ void __cudaRegisterFunction(void **hh, const char *hostFun, char *devFun, const 
 }
 
 
-void __cudaRegisterVar(void **h, char *hv, char *dv, const char *n, int ext, size_t s, int c, int g) {
-  (void)h; (void)hv; (void)dv; (void)ext; (void)s; (void)c; (void)g;
-  static _Atomic int said;
-  if (!atomic_exchange(&said, 1))
-    icudart_log("__cudaRegisterVar(%s): device variables are not reachable from the host here (no cudaMemcpyToSymbol); stub", n ? n : "?");
+void __cudaRegisterVar(void **hh, char *hv, char *dv, const char *n, int ext, size_t s, int c, int g) {
+  (void)n; (void)ext; (void)c; (void)g;
+  fatbin_handle_t *h = (fatbin_handle_t *)hh;
+  if (!h || !h->mod || !hv || !dv) {
+    if (!quiet()) icudart_log("__cudaRegisterVar(%s): no loaded module to find it in; copies to or from it fail", dv ? dv : "?");
+    return;
+  }
+  char *nm = strdup(dv);
+  pthread_mutex_lock(&g_vlock);
+  if (nm && g_nvars == g_vcap) {
+    size_t cap = g_vcap ? g_vcap * 2 : 16;
+    var_t *a = realloc(g_vars, cap * sizeof(*a));
+    if (a) { g_vars = a; g_vcap = cap; }
+  }
+  if (nm && g_nvars < g_vcap) { g_vars[g_nvars++] = (var_t){ hv, h, nm, s }; nm = NULL; }
+  else if (nm) { free(nm); nm = NULL; icudart_log("__cudaRegisterVar(%s): out of memory registering it; copies to or from it fail", dv); }
+  else icudart_log("__cudaRegisterVar(%s): out of memory registering it; copies to or from it fail", dv);
+  pthread_mutex_unlock(&g_vlock);
+}
+
+cudaError_t icudart_symbol(const void *sym, uint64_t *base, size_t *size) {
+  pthread_mutex_lock(&g_vlock);
+  const var_t *v = NULL;
+  for (size_t i = g_nvars; i-- > 0 && !v;) if (g_vars[i].host == sym) v = &g_vars[i];
+  if (!v) {
+    pthread_mutex_unlock(&g_vlock);
+    icudart_log("symbol %p is not a registered __device__ or __constant__ variable", sym);
+    return icudart_err(cudaErrorInvalidSymbol);
+  }
+  char name[128];
+  snprintf(name, sizeof name, "%s", v->name);
+  size_t want = v->size;
+  tinynv_devptr_t a = 0;
+  size_t got = 0;
+  tinynv_status_t st = tinynv_get_global(v->h->mod, v->name, &a, &got);
+  pthread_mutex_unlock(&g_vlock);
+  if (st == TINYNV_ERR_INVALID) {
+    icudart_log("symbol '%s': %s", name, tinynv_last_error());
+    return icudart_err(cudaErrorInvalidSymbol);
+  }
+  if (st != TINYNV_OK) return icudart_status(st, 0, "symbol lookup");
+  if (got != want) {
+    icudart_log("symbol '%s' is %zu bytes on the device and %zu on the host; refused", name, got, want);
+    return icudart_err(cudaErrorInvalidSymbol);
+  }
+  *base = a;
+  *size = got;
+  return cudaSuccess;
 }
 
 

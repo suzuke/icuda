@@ -8,7 +8,7 @@
 __cudaRegisterFatBinary|partial|picks the image for the card from a fatbin or concatenated cubins; bounded ELF reads (M1); a fatbin with no image for the card registers no kernels, logged
 __cudaRegisterFatBinaryEnd|complete|summary line under TINYCUDART_TRACE, or when kernels did not resolve
 __cudaRegisterFunction|partial|exact name, then _ZL->_Z, then demangled match; an ambiguous match is refused; device-side variables are not registered
-__cudaRegisterVar|stub|__device__/__constant__ variables cannot be reached from the host; logged once
+__cudaRegisterVar|partial|remembers host address, device name and size per module for the symbol copies; forgotten when the module is unregistered
 __cudaUnregisterFatBinary|complete|unloads the module and forgets its kernels (L9)
 cudaConfigureCall|complete|per-thread configuration stack (H4)
 cudaSetupArgument|complete|bounds-checked, CUDA's 32764-byte limit (M2)
@@ -28,6 +28,8 @@ cudaHostUnregister|complete|nothing is ever registered, so every pointer is Host
 cudaHostGetDevicePointer|stub|no mapped host memory
 cudaMallocManaged|stub|no unified memory
 cudaMemcpy|complete|direction checked against ownership, Default resolved from it (H3); synchronous on the legacy stream
+cudaMemcpyToSymbol|partial|the loader's address and size for the variable's device name (__device__ and __constant__); host and device sizes must agree; offset + count bounded by the size; synchronous on the legacy stream; no Async form
+cudaMemcpyFromSymbol|partial|as cudaMemcpyToSymbol, in the other direction
 cudaMemcpyAsync|complete|as cudaMemcpy, on the given stream; recorded under capture
 cudaMemcpy2DAsync|partial|pitches and extents overflow-checked (L11); host-to-host is synchronous
 cudaMemcpyPeerAsync|partial|device 0 to device 0 only; recorded under capture (M5)
