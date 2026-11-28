@@ -49,6 +49,7 @@ static int event_query(void) {
   CHECK(cudaEventRecord(n, s) == cudaSuccess, "record into the capture");
   CHECK(cudaEventQuery(n) == cudaErrorCapturedEvent, "a captured event cannot be queried while its capture runs");
   CHECK(cudaStreamEndCapture(s, &g) == cudaSuccess, "end capture");
+  CHECK(cudaEventQuery(n) == cudaSuccess, "after the capture, the event recorded in it has no work to wait for");
   (void)cudaGetLastError();
   if (g) cudaGraphDestroy(g);
   return 0;
@@ -144,6 +145,7 @@ static int cache_config_is_a_hint(void) {
 static int limits_are_refused(void) {
   for (int l = cudaLimitStackSize; l <= cudaLimitPersistingL2CacheSize; l++)
     CHECK(cudaDeviceSetLimit((enum cudaLimit)l, 8192) == cudaErrorUnsupportedLimit, "limit %d is refused, not silently accepted", l);
+  CHECK(cudaDeviceSetLimit((enum cudaLimit)99, 0) == cudaErrorUnsupportedLimit, "so is a value that is not a limit");
   CHECK(cudaGetLastError() == cudaErrorUnsupportedLimit, "the refusal is the last error");
   return 0;
 }
@@ -162,6 +164,11 @@ static int graph_instantiate_and_upload(void) {
   CHECK(mock_count(MOCK_SET, 0) == 1 && sh && sh[0] == 7 && sh[63] == 7, "the launch ran the memset (%d)", mock_count(MOCK_SET, 0));
   CHECK(cudaGraphInstantiateWithFlags(&x2, g, cudaGraphInstantiateFlagAutoFreeOnLaunch) == cudaErrorNotSupported, "other flags are not supported");
   CHECK(cudaGraphInstantiateWithFlags(&x2, (cudaGraph_t)d, 0) == cudaErrorInvalidValue, "not a graph");
+  cudaGraph_t g2 = NULL;
+  CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) == cudaSuccess && cudaGraphUpload(x, s) == cudaSuccess,
+        "an upload into a capturing stream succeeds");
+  CHECK(cudaStreamEndCapture(s, &g2) == cudaSuccess, "and leaves the capture intact");
+  if (g2) cudaGraphDestroy(g2);
   CHECK(cudaGraphUpload((cudaGraphExec_t)d, s) == cudaErrorInvalidValue, "not an executable graph");
   CHECK(cudaGraphUpload(x, (cudaStream_t)d) == cudaErrorInvalidResourceHandle, "not a stream");
   CHECK(cudaGraphExecDestroy(x) == cudaSuccess && cudaGraphUpload(x, s) == cudaErrorInvalidValue, "a destroyed executable graph");
