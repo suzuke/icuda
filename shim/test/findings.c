@@ -832,7 +832,6 @@ static int stubs_fail_loud(void) {
     bad += cudaHostGetDevicePointer(&p, buf, 0) == cudaSuccess;
     bad += cudaMallocManaged(&p, 64, 1) == cudaSuccess;
     bad += cudaDeviceEnablePeerAccess(0, 0) == cudaSuccess;
-    __cudaRegisterVar(g_mod, buf, buf, "var", 0, 4, 0, 0);
     cublasLtHandle_t lt = NULL; cublasLtMatmulHeuristicResult_t hr; int ret = 0;
     cublasLtCreate(&lt);
     bad += cublasLtMatmulAlgoGetHeuristic(lt, NULL, NULL, NULL, NULL, NULL, NULL, 1, &hr, &ret) == CUBLAS_STATUS_SUCCESS;
@@ -847,7 +846,7 @@ static int stubs_fail_loud(void) {
   ssize_t n = read(fd, out, sizeof out - 1);
   out[n > 0 ? n : 0] = 0;
   const char *names[] = { "cudaLaunchCooperativeKernel", "cudaHostRegister", "cudaHostGetDevicePointer", "cudaMallocManaged",
-                          "cudaDeviceEnablePeerAccess", "__cudaRegisterVar", "cublasLtMatmulAlgoGetHeuristic", "cublasLtMatmul " };
+                          "cudaDeviceEnablePeerAccess", "cublasLtMatmulAlgoGetHeuristic", "cublasLtMatmul " };
   for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
     int count = 0;
     for (const char *q = out; (q = strstr(q, names[i])); q++) count++;

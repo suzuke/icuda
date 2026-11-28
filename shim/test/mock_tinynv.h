@@ -20,6 +20,7 @@ int mock_bad(void);
 int mock_init_calls(void);
 int mock_module_loads(void);
 int mock_event_destroys(void);
+int mock_event_syncs(void);
 int mock_stream_is_legacy(tinynv_stream_t s);
 int mock_any_recording(void);
 void mock_fail_next_sync(void);

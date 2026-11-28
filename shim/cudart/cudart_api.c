@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "icudart.h"
 
 
@@ -105,6 +106,7 @@ cudaError_t cudaStreamCreateWithFlags(cudaStream_t *out, unsigned flags) {
   *out = (cudaStream_t)s;
   return cudaSuccess;
 }
+cudaError_t cudaStreamCreate(cudaStream_t *out) { return cudaStreamCreateWithFlags(out, cudaStreamDefault); }
 cudaError_t cudaStreamDestroy(cudaStream_t h) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -131,7 +133,7 @@ cudaError_t cudaStreamSynchronize(cudaStream_t h) {
 
 
 #define ICUDART_EVENT_MAGIC 0x69436576u
-typedef struct { uint32_t magic; tinynv_event_t nv; unsigned flags; unsigned long cap; } event_t;
+typedef struct { uint32_t magic; tinynv_event_t nv; unsigned flags; unsigned long cap; int stamped; uint64_t ns; } event_t;
 static pthread_mutex_t g_elock = PTHREAD_MUTEX_INITIALIZER;
 static event_t **g_events; static size_t g_nevents, g_ecap;
 static event_t *event_get(cudaEvent_t h) {
@@ -166,6 +168,7 @@ cudaError_t cudaEventCreateWithFlags(cudaEvent_t *out, unsigned flags) {
   *out = (cudaEvent_t)ev;
   return cudaSuccess;
 }
+cudaError_t cudaEventCreate(cudaEvent_t *out) { return cudaEventCreateWithFlags(out, cudaEventDefault); }
 cudaError_t cudaEventDestroy(cudaEvent_t h) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -179,16 +182,28 @@ cudaError_t cudaEventDestroy(cudaEvent_t h) {
   free(ev);
   return icudart_status(st, 0, "cudaEventDestroy");
 }
+static uint64_t now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 cudaError_t cudaEventRecord(cudaEvent_t h, cudaStream_t sh) {
   cudaError_t e = icudart_enter();
   icudart_stream_t *s;
   if (e || (e = icudart_stream(sh, &s))) return e;
   event_t *ev = event_get(h);
   if (!ev) return icudart_err(cudaErrorInvalidResourceHandle);
+  ev->stamped = 0;
   if (icudart_capturing(s)) { ev->cap = icudart_capture_id(s); return cudaSuccess; }
   if (s->legacy && (e = icudart_capture_legacy_work())) return e;
   ev->cap = 0;
-  return icudart_status(tinynv_event_record(ev->nv, s->nv), 1, "cudaEventRecord");
+  if ((e = icudart_status(tinynv_event_record(ev->nv, s->nv), 1, "cudaEventRecord"))) return e;
+  if (ev->flags & cudaEventDisableTiming) return cudaSuccess;
+  icudart_count_sync();
+  if ((e = icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventRecord (a timed event waits for its work)"))) return e;
+  ev->ns = now_ns();
+  ev->stamped = 1;
+  return cudaSuccess;
 }
 cudaError_t cudaStreamWaitEvent(cudaStream_t sh, cudaEvent_t h, unsigned flags) {
   cudaError_t e = icudart_enter();
@@ -210,6 +225,24 @@ cudaError_t cudaEventSynchronize(cudaEvent_t h) {
   icudart_count_sync();
   ICUDART_TRACE("eventSynchronize %p", (void *)h);
   return icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventSynchronize");
+}
+cudaError_t cudaEventElapsedTime(float *ms, cudaEvent_t start, cudaEvent_t end) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  if (!ms) return icudart_err(cudaErrorInvalidValue);
+  event_t *a = event_get(start), *b = event_get(end);
+  if (!a || !b) return icudart_err(cudaErrorInvalidResourceHandle);
+  if ((a->flags | b->flags) & cudaEventDisableTiming) {
+    icudart_log("cudaEventElapsedTime: an event made with cudaEventDisableTiming has no time");
+    return icudart_err(cudaErrorInvalidResourceHandle);
+  }
+  if (icudart_capture_active(a->cap) || icudart_capture_active(b->cap)) return icudart_err(cudaErrorCapturedEvent);
+  if (!a->stamped || !b->stamped) {
+    icudart_log("cudaEventElapsedTime: an event was not recorded outside a capture (or its record failed)");
+    return icudart_err(cudaErrorInvalidResourceHandle);
+  }
+  *ms = (float)(((double)b->ns - (double)a->ns) / 1e6);
+  return cudaSuccess;
 }
 
 
@@ -358,6 +391,45 @@ cudaError_t icudart_memcpy2d(icudart_stream_t *s, void *dst, size_t dpitch, cons
   for (size_t r = 0; r < height; r++)
     if ((e = dispatch(s, (char *)dst + r * dpitch, (const char *)src + r * spitch, width, real))) return e;
   return cudaSuccess;
+}
+
+static cudaError_t symbol_copy(const char *api, void *dst, const void *src, const void *sym, size_t count, size_t offset, int kind, int to) {
+  cudaError_t e = icudart_enter();
+  if (e || (e = icudart_capture_unsafe(api))) return e;
+  int host = to ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
+  if (kind != host && kind != cudaMemcpyDeviceToDevice && kind != cudaMemcpyDefault) {
+    icudart_log("%s: kind %s is not a direction for it", api, kind_name(kind));
+    return icudart_err(cudaErrorInvalidMemcpyDirection);
+  }
+  uint64_t base;
+  size_t size;
+  if ((e = icudart_symbol(sym, &base, &size))) return e;
+  if (offset > size || count > size - offset) {
+    icudart_log("%s: %zu bytes at offset %zu do not fit the %zu-byte symbol", api, count, offset, size);
+    return icudart_err(cudaErrorInvalidValue);
+  }
+  if (!count) return cudaSuccess;
+  const void *other = to ? src : dst;
+  int k = other ? icudart_ptr_kind(other, count) : ICUDART_PTR_BAD;
+  int real = k == ICUDART_PTR_DEVICE ? cudaMemcpyDeviceToDevice : host;
+  if (k == ICUDART_PTR_BAD || (kind != cudaMemcpyDefault && kind != real)) {
+    icudart_log("%s: the %s is %s, kind %s; refused", api, to ? "source" : "destination",
+                !other ? "NULL" : k == ICUDART_PTR_BAD ? "past the end of a device allocation" : k == ICUDART_PTR_DEVICE ? "device memory" : "host memory", kind_name(kind));
+    return icudart_err(cudaErrorInvalidValue);
+  }
+  icudart_stream_t *s = icudart_legacy_stream();
+  if ((e = icudart_capture_legacy_work())) return e;
+  void *at = (void *)(uintptr_t)(base + offset);
+  icudart_count_sync();
+  icudart_count_copy(real, count);
+  if ((e = dispatch(s, to ? at : dst, to ? src : at, count, real))) return e;
+  return icudart_sync(s);
+}
+cudaError_t cudaMemcpyToSymbol(const void *symbol, const void *src, size_t count, size_t offset, enum cudaMemcpyKind kind) {
+  return symbol_copy("cudaMemcpyToSymbol", NULL, src, symbol, count, offset, (int)kind, 1);
+}
+cudaError_t cudaMemcpyFromSymbol(void *dst, const void *symbol, size_t count, size_t offset, enum cudaMemcpyKind kind) {
+  return symbol_copy("cudaMemcpyFromSymbol", dst, NULL, symbol, count, offset, (int)kind, 0);
 }
 
 cudaError_t cudaMemcpyAsync(void *dst, const void *src, size_t n, enum cudaMemcpyKind kind, cudaStream_t h) {
@@ -574,6 +646,11 @@ cudaError_t cudaSetDeviceFlags(unsigned flags) {
 }
 
 cudaError_t cudaRuntimeGetVersion(int *v) {
+  if (!v) return icudart_err(cudaErrorInvalidValue);
+  *v = CUDART_VERSION;
+  return cudaSuccess;
+}
+cudaError_t cudaDriverGetVersion(int *v) {
   if (!v) return icudart_err(cudaErrorInvalidValue);
   *v = CUDART_VERSION;
   return cudaSuccess;

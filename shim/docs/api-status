@@ -7,8 +7,8 @@
 # stub:     always fails with cudaErrorNotSupported / CUBLAS_STATUS_NOT_SUPPORTED (or does nothing, for a void call), logged once.
 __cudaRegisterFatBinary|partial|picks the image for the card from a fatbin or concatenated cubins; bounded ELF reads (M1); a fatbin with no image for the card registers no kernels, logged
 __cudaRegisterFatBinaryEnd|complete|summary line under TINYCUDART_TRACE, or when kernels did not resolve
-__cudaRegisterFunction|partial|exact name, then _ZL->_Z, then demangled match; an ambiguous match is refused; device-side variables are not registered
-__cudaRegisterVar|stub|__device__/__constant__ variables cannot be reached from the host; logged once
+__cudaRegisterFunction|partial|exact name, then _ZL->_Z, then demangled match; an ambiguous match is refused; device variables are registered by __cudaRegisterVar
+__cudaRegisterVar|partial|remembers host address, device name and size per module for the symbol copies; a static variable clang registers as _ZL<len><name> is looked up as <name>, the name nvcc gives it; forgotten when the module is unregistered
 __cudaUnregisterFatBinary|complete|unloads the module and forgets its kernels (L9)
 cudaConfigureCall|complete|per-thread configuration stack (H4)
 cudaSetupArgument|complete|bounds-checked, CUDA's 32764-byte limit (M2)
@@ -28,6 +28,8 @@ cudaHostUnregister|complete|nothing is ever registered, so every pointer is Host
 cudaHostGetDevicePointer|stub|no mapped host memory
 cudaMallocManaged|stub|no unified memory
 cudaMemcpy|complete|direction checked against ownership, Default resolved from it (H3); synchronous on the legacy stream
+cudaMemcpyToSymbol|partial|the loader's address and size for the variable's device name (__device__ and __constant__); host and device sizes must agree; offset + count bounded by the size; synchronous on the legacy stream; no Async form
+cudaMemcpyFromSymbol|partial|as cudaMemcpyToSymbol, in the other direction
 cudaMemcpyAsync|complete|as cudaMemcpy, on the given stream; recorded under capture
 cudaMemcpy2DAsync|partial|pitches and extents overflow-checked (L11); host-to-host is synchronous
 cudaMemcpyPeerAsync|partial|device 0 to device 0 only; recorded under capture (M5)
@@ -35,11 +37,14 @@ cudaMemset|complete|device memory only; refused inside a capture that forbids it
 cudaMemsetAsync|complete|device memory only; recorded under capture
 cudaMemGetInfo|complete|the driver's numbers
 cudaStreamCreateWithFlags|complete|Default and NonBlocking; unknown flags refused (L4)
+cudaStreamCreate|complete|cudaStreamCreateWithFlags with cudaStreamDefault
 cudaStreamDestroy|complete|refused while capturing
 cudaStreamSynchronize|complete|legacy, per-thread and created streams (H2); refused inside a capture
 cudaStreamWaitEvent|partial|the driver's stream wait; cudaEventWaitExternal and joining a capture from a non-capturing stream are NotSupported
-cudaEventCreateWithFlags|partial|DisableTiming and BlockingSync; Interprocess is NotSupported; timing is not offered
-cudaEventRecord|complete|records into a capture when its stream captures
+cudaEventCreateWithFlags|partial|DisableTiming and BlockingSync; Interprocess is NotSupported; without DisableTiming each record waits for its work (see cudaEventElapsedTime)
+cudaEventCreate|partial|cudaEventCreateWithFlags with cudaEventDefault
+cudaEventRecord|partial|records into a capture when its stream captures; an event made without DisableTiming waits for its work and takes a host monotonic timestamp, so that record is synchronous
+cudaEventElapsedTime|partial|difference of host monotonic times taken when cudaEventRecord saw each event complete, not GPU timestamps; never NotReady (a timed record has completed); DisableTiming, never recorded or recorded only into a capture: InvalidResourceHandle; under a running capture: CapturedEvent
 cudaEventSynchronize|complete|CapturedEvent while its capture is running
 cudaEventDestroy|complete|destroys the driver's event (L3)
 cudaDeviceSynchronize|complete|every stream; refused inside a capture
@@ -57,6 +62,7 @@ cudaGetLastError|complete|per thread, cleared on read; sticky errors stay (H1)
 cudaPeekAtLastError|complete|per thread (H1)
 cudaGetErrorString|complete|CUDA's strings for every code (L5)
 cudaGetErrorName|complete|the enumerator's name for every cudaError of the CUDA 13.0 headers; any other value is "unrecognized error code"
+cudaDriverGetVersion|partial|CUDART_VERSION of the headers built against: libicuda is linked with the runtime it serves; no NVIDIA driver to ask
 cudaRuntimeGetVersion|complete|CUDART_VERSION of the headers built against
 cudaStreamBeginCapture|partial|any created stream, several at once, Global/ThreadLocal/Relaxed (M5); the legacy stream is not capturable
 cudaStreamEndCapture|complete|Unmatched, WrongThread and Invalidated as CUDA reports them

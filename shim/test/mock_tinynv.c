@@ -21,7 +21,7 @@
 #define MAGIC_GRAPH 0x6d477270u
 struct tinynv_device { uint32_t magic; };
 struct tinynv_stream { uint32_t magic; int legacy, recording, id; };
-struct tinynv_module { uint32_t magic; int nnames; char **names; };
+struct tinynv_module { uint32_t magic; int nnames; char **names; int nglob; char gname[8][64]; tinynv_devptr_t gaddr[8]; size_t gsize[8]; };
 struct tinynv_kernel { uint32_t magic; char name[256]; };
 struct tinynv_event { uint32_t magic; };
 struct tinynv_graph { uint32_t magic; int n; };
@@ -29,7 +29,7 @@ struct tinynv_graph { uint32_t magic; int n; };
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct tinynv_device g_dev = { MAGIC_DEV };
 static int g_mode_null, g_mode_initfail, g_mode_graph, g_mode_slow, g_fail_next_sync;
-static _Atomic int g_init_calls, g_module_loads, g_event_destroys, g_bad;
+static _Atomic int g_init_calls, g_module_loads, g_event_destroys, g_event_syncs, g_bad;
 static char g_err[256] = "";
 
 
@@ -435,7 +435,17 @@ tinynv_status_t tinynv_event_record(tinynv_event_t e, tinynv_stream_t s) {
   pthread_mutex_unlock(&g_lock);
   return ok ? event_ok(e) : bad("event_record: unknown stream");
 }
-tinynv_status_t tinynv_event_sync(tinynv_event_t e) { return event_ok(e); }
+tinynv_status_t tinynv_event_sync(tinynv_event_t e) {
+  tinynv_status_t st = event_ok(e);
+  if (st != TINYNV_OK) return st;
+  atomic_fetch_add(&g_event_syncs, 1);
+  pthread_mutex_lock(&g_lock);
+  int fail = g_fail_next_sync;
+  g_fail_next_sync = 0;
+  pthread_mutex_unlock(&g_lock);
+  if (fail) { snprintf(g_err, sizeof g_err, "mock: the queue died (mock_fail_next_sync)"); return TINYNV_ERR_DRIVER; }
+  return TINYNV_OK;
+}
 tinynv_status_t tinynv_event_query(tinynv_event_t e, int *c) { *c = 1; return event_ok(e); }
 tinynv_status_t tinynv_event_destroy(tinynv_event_t e) {
   pthread_mutex_lock(&g_lock);
@@ -455,8 +465,34 @@ tinynv_status_t tinynv_stream_wait_event(tinynv_stream_t s, tinynv_event_t e) {
   return ok ? event_ok(e) : bad("stream_wait_event: unknown stream");
 }
 tinynv_status_t tinynv_get_global(tinynv_module_t m, const char *name, tinynv_devptr_t *addr, size_t *size) {
-  (void)m; (void)name; (void)addr; (void)size;
-  return TINYNV_ERR_UNSUPPORTED;
+  pthread_mutex_lock(&g_lock);
+  int ok = obj_has(m, MAGIC_MOD);
+  pthread_mutex_unlock(&g_lock);
+  if (!ok) return bad("get_global: unknown module");
+  if (!name || !addr || !size) return bad("get_global: no name or answer pointer");
+  size_t len = strlen(name), d = len;
+  while (d && name[d - 1] >= '0' && name[d - 1] <= '9') d--;
+  if (strstr(name, "missing") || !strncmp(name, "_ZL", 3) || d == len || len >= sizeof m->gname[0]) {
+    snprintf(g_err, sizeof g_err, "mock: no global named '%s' in this module", name);
+    return TINYNV_ERR_INVALID;
+  }
+  pthread_mutex_lock(&g_lock);
+  for (int i = 0; i < m->nglob; i++)
+    if (!strcmp(m->gname[i], name)) { *addr = m->gaddr[i]; *size = m->gsize[i]; pthread_mutex_unlock(&g_lock); return TINYNV_OK; }
+  int full = m->nglob == 8;
+  pthread_mutex_unlock(&g_lock);
+  if (full) return bad("get_global: more than 8 globals in one module");
+  size_t n = strtoul(name + d, NULL, 10);
+  tinynv_devptr_t p;
+  tinynv_status_t st = tinynv_malloc(&g_dev, n, &p);
+  if (st != TINYNV_OK) return st;
+  pthread_mutex_lock(&g_lock);
+  int i = m->nglob++;
+  snprintf(m->gname[i], sizeof m->gname[i], "%s", name);
+  m->gaddr[i] = p; m->gsize[i] = n;
+  pthread_mutex_unlock(&g_lock);
+  *addr = p; *size = n;
+  return TINYNV_OK;
 }
 int tinynv_device_copy_route(tinynv_device_t d, unsigned *t, unsigned *r) { (void)d; (void)t; (void)r; return 0; }
 
@@ -474,6 +510,7 @@ int mock_bad(void) { return atomic_load(&g_bad); }
 int mock_init_calls(void) { return atomic_load(&g_init_calls); }
 int mock_module_loads(void) { return atomic_load(&g_module_loads); }
 int mock_event_destroys(void) { return atomic_load(&g_event_destroys); }
+int mock_event_syncs(void) { return atomic_load(&g_event_syncs); }
 int mock_stream_is_legacy(tinynv_stream_t s) { pthread_mutex_lock(&g_lock); int r = stream_ok(s) && s->legacy; pthread_mutex_unlock(&g_lock); return r; }
 int mock_any_recording(void) {
   int r = 0;
