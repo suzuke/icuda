@@ -23,7 +23,7 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 
 ### Phase 2 — public alpha
 
-- Owner decisions: whether to rewrite author-email history, and when to go public. ~~Confirm distribution rights
+- Owner decisions: ~~whether to rewrite author-email history~~ (decided 2026-11-28: the history is not rewritten), and when to go public. ~~Confirm distribution rights
   for compiled fixtures and dependencies before release.~~ Confirmed 2026-11-24: the repository ships no compiled
   GPU code, no CUDA headers and no firmware; all are fetched or built locally by the user (NOTICE documents this).
 - ~~Write a from-zero install guide and walk it on a clean account.~~ Done: [docs/install.zh-TW.md](install.zh-TW.md),
@@ -94,7 +94,7 @@ macuda checkout runs a model.
   Measured for the record (~/icuda-card-logs/icuda-pramin/20261127-212711, probe on the unmerged feat/pramin-probe):
   on the cold card the BAR0 PRAMIN window reaches all of VRAM, BAR1 is 256 MiB, writes run at about 71 MB/s and
   reads at about 1 MB/s.
-- **Inputs to the two owner decisions above.** Rewriting the author-email history changes every hash: the Makefile
+- **Inputs to the two owner decisions above.** The history question is settled (2026-11-28: not rewritten). What weighed against it: rewriting the author-email history changes every hash: the Makefile
   pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
   about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot
   work around; the rest can ship as stated limits.
