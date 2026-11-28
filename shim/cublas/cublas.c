@@ -664,3 +664,20 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t h, cublasLtMatmulDesc_t op, const
   (void)ws; (void)wsn; (void)s;
   return blas_unsupported("cublasLtMatmul (no cuBLASLt kernels)");
 }
+static cublasStatus_t vector_copy(const char *api, int n, int esz, const void *x, int incx, void *y, int incy, int kind) {
+  if (n < 0 || esz <= 0 || incx <= 0 || incy <= 0) return CUBLAS_STATUS_INVALID_VALUE;
+  if (icudart_init() != cudaSuccess) return CUBLAS_STATUS_NOT_INITIALIZED;
+  if (!n) return CUBLAS_STATUS_SUCCESS;
+  icudart_stream_t *s = icudart_legacy_stream();
+  cudaError_t e = icudart_enter();
+  if (!e) e = icudart_capture_unsafe(api);
+  if (!e) { icudart_count_sync(); e = icudart_memcpy2d(s, y, (size_t)incy * (size_t)esz, x, (size_t)incx * (size_t)esz, (size_t)esz, (size_t)n, kind); }
+  if (!e) e = icudart_sync(s);
+  return e ? CUBLAS_STATUS_MAPPING_ERROR : CUBLAS_STATUS_SUCCESS;
+}
+cublasStatus_t cublasSetVector(int n, int esz, const void *x, int incx, void *y, int incy) {
+  return vector_copy("cublasSetVector", n, esz, x, incx, y, incy, cudaMemcpyHostToDevice);
+}
+cublasStatus_t cublasGetVector(int n, int esz, const void *x, int incx, void *y, int incy) {
+  return vector_copy("cublasGetVector", n, esz, x, incx, y, incy, cudaMemcpyDeviceToHost);
+}

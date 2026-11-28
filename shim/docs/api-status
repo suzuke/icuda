@@ -84,6 +84,8 @@ cublasSetStream_v2|complete|0, cudaStreamPerThread and created streams; unknown 
 cublasSetMathMode|partial|DEFAULT, PEDANTIC and TF32 validated; TF32 only on request (M6)
 cublasSetWorkspace_v2|partial|device memory, 256-byte aligned; used for split-K
 cublasGetStatusString|complete|every status
+cublasSetVector|partial|n elements of elemSize bytes, host stride incx to device stride incy (in elements), as cudaMemcpy2D with pitches inc*elemSize; synchronous on the legacy stream; n < 0 or elemSize, incx, incy <= 0 INVALID_VALUE; a destination outside device memory, or any copy failure, MAPPING_ERROR; a strided copy goes element by element
+cublasGetVector|partial|as cublasSetVector, device to host
 cublasSgemm_v2|partial|arguments validated (H5); host pointer mode only
 cublasSgemmBatched|partial|arguments and pointer arrays validated (H5); recorded as one node under capture
 cublasSgemmStridedBatched|partial|arguments and every element's extent validated (H5)

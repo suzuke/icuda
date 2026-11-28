@@ -1,6 +1,7 @@
 // New file (no macuda origin).
 #include <cuda_runtime_api.h>
 #include <cuda_profiler_api.h>
+#include <cublas_v2.h>
 #include "mock_tinynv.h"
 #include "harness.h"
 
@@ -40,10 +41,43 @@ static int event_query(void) {
   return 0;
 }
 
+static int strided_ok(const float *v, int len, int inc, int n, const float *want, const void *gap) {
+  for (int i = 0; i < len; i++) {
+    if (i % inc == 0 && i / inc < n) { if (v[i] != want[i / inc]) return 0; }
+    else if (memcmp(&v[i], gap, sizeof(float))) return 0;
+  }
+  return 1;
+}
+static int cublas_vectors(void) {
+  float *d = NULL, x[64], back[16], gap;
+  for (int i = 0; i < 64; i++) x[i] = (float)(i + 1);
+  for (int i = 0; i < 16; i++) back[i] = -1.f;
+  memset(&gap, 0xab, sizeof gap);
+  CHECK(cudaMalloc((void **)&d, 64 * sizeof(float)) == cudaSuccess && d, "a device vector");
+  CHECK(cudaMemset(d, 0xab, 64 * sizeof(float)) == cudaSuccess, "filled with 0xab");
+  CHECK(cublasSetVector(4, sizeof(float), x, 2, d, 3) == CUBLAS_STATUS_SUCCESS, "set 4 elements, host stride 2, device stride 3");
+  const float sent[4] = { 1, 3, 5, 7 }, minus = -1.f;
+  CHECK(strided_ok(mock_shadow(d, 64 * sizeof(float)), 64, 3, 4, sent, &gap), "x[0], x[2], x[4], x[6] are at y[0], y[3], y[6], y[9]; every other element is untouched");
+  CHECK(cublasGetVector(4, sizeof(float), d, 3, back, 5) == CUBLAS_STATUS_SUCCESS, "get them back, device stride 3, host stride 5");
+  CHECK(strided_ok(back, 16, 5, 4, sent, &minus), "they are at back[0], back[5], back[10], back[15]; the rest untouched");
+  CHECK(cublasSetVector(0, sizeof(float), x, 1, d, 1) == CUBLAS_STATUS_SUCCESS, "n 0 copies nothing");
+  CHECK(cublasSetVector(-1, sizeof(float), x, 1, d, 1) == CUBLAS_STATUS_INVALID_VALUE, "n < 0");
+  CHECK(cublasSetVector(4, 0, x, 1, d, 1) == CUBLAS_STATUS_INVALID_VALUE, "elemSize 0");
+  CHECK(cublasSetVector(4, sizeof(float), x, 0, d, 1) == CUBLAS_STATUS_INVALID_VALUE, "incx 0");
+  CHECK(cublasGetVector(4, sizeof(float), d, 1, back, -1) == CUBLAS_STATUS_INVALID_VALUE, "incy < 0");
+  CHECK(cublasSetVector(4, sizeof(float), x, 1, back, 1) == CUBLAS_STATUS_MAPPING_ERROR, "a host destination for set");
+  CHECK(cublasGetVector(4, sizeof(float), x, 1, back, 1) == CUBLAS_STATUS_MAPPING_ERROR, "a host source for get");
+  CHECK(cublasSetVector(64, sizeof(float), x, 1, d + 1, 1) == CUBLAS_STATUS_MAPPING_ERROR, "a range past the end of the allocation");
+  CHECK(back[1] == -1.f, "a refused get writes nothing");
+  (void)cudaGetLastError();
+  return 0;
+}
+
 
 static const shim_case_t cases[] = {
   { "profiler_is_a_tool_hook", "matrixMul", RED, profiler_is_a_tool_hook },
   { "event_query", "asyncAPI", RED, event_query },
+  { "cublas_vectors", "simpleCUBLAS", RED, cublas_vectors },
 };
 int main(int argc, char **argv) {
   return run_cases("sample_apis", cases, (int)(sizeof cases / sizeof cases[0]), argc, argv);
