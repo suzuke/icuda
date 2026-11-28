@@ -84,7 +84,7 @@ Every CUDA call is checked: on an error the program prints the call and the CUDA
 |---|---|---|
 | `ICUDA` | repo root | iCuda checkout path |
 | `ICUDA_LIB_DIR` | `$ICUDA/build/sm86` | `build.sh`: directory with `libicudart.a`, `libicublas.a` and `libicuda.a` |
-| `ICUDA_CUDA_HOME` | `$ICUDA/build/cuda/cuda-13` | `build.sh`: the CUDA header tree from `toolchain/setup.sh` |
+| `ICUDA_CUDA_HOME` | `$ICUDA_OUT/cuda-13` | `build.sh`: the CUDA header tree from `toolchain/setup.sh` |
 | `ICUDA_OUT` | `$ICUDA/build/cuda` | `build.sh`: output root; binaries go to `$ICUDA_OUT/sm_86/bin` |
 | `ICUDA_LLVM_PREFIX` | `brew --prefix llvm` | `build.sh`: LLVM install with `clang++` and `libLLVMDemangle.a` |
 | `HELLO_BIN_DIR` | `$ICUDA/build/cuda/sm_86/bin` | `run.sh`: directory with the two binaries |
@@ -99,8 +99,9 @@ with a message if the binary, the output directory or the socket is missing.
 
 Hardware: Mac15,9 (M3 Max) + RTX 3060 (GA106) + Razer Core X V2. Run on the card 2026-11-28 at iCuda a9110c2 (the
 binaries carry `icuda a9110c24b787`), through the resident LaunchAgent, one run each
-(logs: `~/icuda-card-logs/icuda-hello/20261128-131159`, runs H1 and S1; the binaries were started directly with the
-environment `run.sh` sets, not through `run.sh`).
+(logs: `~/icuda-card-logs/icuda-hello/20261128-131159`, runs H1 and S1). The binaries were started by the card-run
+harness, not through `run.sh`: an empty environment with `TINYNV_SOCKET` and `TINYNV_FW_DIR` set (the firmware of
+another checkout), `TINYGPU_APP` pointing at a path that does not exist, and no `nice`.
 
 `hello_cuda`:
 
@@ -112,7 +113,7 @@ OK
 
 `sm_map`: `multiProcessorCount: 28`, `distinct SM ids: 28`, `max SM id: 27`. The 4096 tiles were spread over the 28
 SMs unevenly, from 114 tiles (SM 23) to 189 tiles (SM 24); an even split would be 146. Each run took about 5 s of
-wall time, most of it the card's start-up. Which SM gets which tile is up to the card; only one run was made, so
+wall time (not split into start-up and compute). Which SM gets which tile is up to the card; only one run was made, so
 whether the picture repeats from run to run is not known.
 
 ## Notes

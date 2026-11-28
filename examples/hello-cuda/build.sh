@@ -9,8 +9,8 @@ icb_not_root
 icb_arch sm_86
 SRC=$ICUDA/examples/hello-cuda
 LIBDIR=${ICUDA_LIB_DIR:-$ICUDA/build/sm86}
-CUDA_HOME=${ICUDA_CUDA_HOME:-$ICUDA/build/cuda/cuda-13}
 icb_out
+CUDA_HOME=${ICUDA_CUDA_HOME:-$ICB_OUT/cuda-13}
 BIN=$ICB_OUT/$ICB_ARCH/bin WORK=$ICB_OUT/$ICB_ARCH/hello-cuda
 libs=("$LIBDIR/libicudart.a" "$LIBDIR/libicublas.a" "$LIBDIR/libicuda.a")
 
