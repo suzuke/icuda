@@ -59,6 +59,19 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
   untested. The from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) has been validated in a clean clone on the
   test machine (setup, make, gate, pipeline build steps); it has not been walked on a fresh macOS account or machine.
+- Kernels are matched by mangled name between the device code (nvcc, Linux x86_64) and the host code (clang, macOS
+  arm64), and some C types differ between the two. `int64_t`, `uint64_t`, `off_t`, `ino_t` and `int_fast64_t` are
+  `long long` (or `unsigned long long`) on macOS and `long` (`unsigned long`) on Linux; `clock_t` is `unsigned long` on macOS and `long` on Linux. All are 8
+  bytes on both. When the exact name is not in the module, the shim compares demangled names, first with `long long`
+  read as `long`, then also with `unsigned long` read as `long`, and uses a match only if it is the only one.
+  It refuses, with an `[icudart]` line, a name that matches two device kernels (overloads `k(long long *)` and
+  `k(clock_t *)`), and two host kernels that land on one device kernel (overloads `k(clock_t *)` and
+  `k(uint64_t *)`: the host name of the first is the device name of the second). A type whose size or 32-bit sign
+  differs is never matched, and its kernel fails at launch with "has no device code in this process": `wint_t`
+  (`int` / `unsigned int`), `int_fast16_t` and `int_fast32_t` (`short`, `int` / `long`), `suseconds_t` and `dev_t`
+  (`int` / `long`, `unsigned long`), `mode_t` (`unsigned short` / `unsigned int`). Measured with the pinned nvcc
+  and clang on a probe kernel per type. `size_t`, `ptrdiff_t`, `intptr_t`, `time_t`, `intmax_t`, `wchar_t`, `char`
+  and `long double` (8 bytes in both device and host code) mangle the same on both sides.
 - `GGML_CUDA_GRAPH_OPT=1` is not supported. It captures CUDA graphs across concurrent streams
   (`ggml-cuda.cu:5688` in the pinned llama.cpp), and the shim refuses a cross-stream capture with
   `cudaErrorNotSupported` (`shim/cudart/graph.c:155`). Leave it unset.

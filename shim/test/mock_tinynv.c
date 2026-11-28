@@ -200,6 +200,9 @@ tinynv_status_t tinynv_get_kernel(tinynv_module_t m, const char *name, tinynv_ke
   pthread_mutex_unlock(&g_lock);
   if (!ok) return bad("get_kernel: unknown module");
   if (!name || strstr(name, "missing")) return TINYNV_ERR_INVALID;
+  int listed = !m->nnames;
+  for (int i = 0; i < m->nnames && !listed; i++) listed = !strcmp(m->names[i], name);
+  if (!listed) return TINYNV_ERR_INVALID;
   struct tinynv_kernel *k = calloc(1, sizeof *k);
   if (!k) return TINYNV_ERR_OOM;
   k->magic = MAGIC_KERN;
