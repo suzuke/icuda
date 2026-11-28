@@ -1,9 +1,13 @@
 # NVIDIA cuda-samples on iCuda: offline build triage
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
-offline, with no GPU, and then what the built ones did on the card. The offline counts, the binaries, the null-device
-runs and the card results are all from build 63cdedafd547 (the build's own record says `63cdeda-dirty`: a docs edit was uncommitted when it ran; `clock` and `simpleHyperQ` rebuilt from the committed tree are byte-identical). The card results come from one batch on 2026-11-28, each
-sample run once; the batch is under "Card run".
+offline, with no GPU, and then what the built ones did on the card. The offline counts, the binaries and the
+null-device runs are from build 8d6b5b57b92d (its record says `8d6b5b5`, a clean tree). The card results are from build
+63cdedafd547 (its record says `63cdeda-dirty`: a docs edit was uncommitted when it ran; `clock` and `simpleHyperQ`
+rebuilt from the committed tree are byte-identical) and cover the 54 samples that build built; they come from one batch
+on 2026-11-28, each sample run once, under "Card run". The 8 samples first built by 8d6b5b57b92d have not been run on
+the card. For the 54, the null-device runs of 8d6b5b57b92d give the same exit status and the same number of launches as
+those of 63cdedafd547.
 
 ## Result
 
@@ -12,14 +16,15 @@ sample run once; the batch is under "Card run".
 | Sample directories in the checkout (each with an `add_executable`) | 197 |
 | Bucket B: out of scope (needs something other than the CUDA runtime and cuBLAS, or a window, or two GPUs) | 105 |
 | Bucket A: candidates (CUDA runtime and/or cuBLAS only, headless) | 92 |
-| A: built (compiled and linked) | 54 |
+| A: built (compiled and linked) | 62 |
 | A: compile error | 6 |
-| A: link error | 32 |
-| Built, null-device run: exit 0 | 20 |
-| Built, null-device run: exit 1 or 255 (failed self-check, expected on the null device) | 31 (29 exit 1; `simpleOccupancy` and `LargeKernelParameter` exit 255) |
+| A: link error | 24 |
+| Built, null-device run: exit 0 | 22 |
+| Built, null-device run: exit 1 or 255 (failed self-check or a refused call, expected on the null device) | 37 (34 exit 1; `simpleOccupancy`, `LargeKernelParameter` and `StreamPriorities` exit 255). `interval` and `newdelete` stop at a `cudaDeviceSetLimit` the shim refuses, on the card too |
 | Built, null-device run: exit 2 (EXIT_WAIVED) | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
-| Built, device code references `vprintf` or `__assertfail` | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
-| Run on the card | 51 of the 54, each with a clean run (preflight, pids, kernel log, no error lines) |
+| Built, device code references `vprintf`, `__assertfail`, `malloc` or `free` | 4 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`; `newdelete`: `malloc` and `free`) |
+| Built by 8d6b5b57b92d, not yet run on the card | 8 (`asyncAPI`, `matrixMul`, `topologyQuery`, `interval`, `newdelete`, `StreamPriorities`, `simpleCUBLAS`, `cudaGraphsPerfScaling`). Two are not to be run there: `newdelete` (device `malloc`/`free`) and `cudaGraphsPerfScaling` (its kernels write to host memory the GPU cannot reach); see their rows |
+| Run on the card (build 63cdedafd547) | 51 of its 54, each with a clean run (preflight, pids, kernel log, no error lines) |
 | Card: passed the sample's own check, rc 0 | 38. The checks are the samples' own and differ in strength: `deviceQuery` runs no kernel, `radixSortThrust` checks only that the keys are sorted, `fp16ScalarProduct` compares two GPU results with each other. Each row states its check |
 | Card: ran, rc 0, the sample has no check of its result | 8 (`binaryPartitionCG`, `clock`, `template`, and the five TensorCoreGemm samples) |
 | Card: waived by the sample, rc 2 | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
@@ -27,7 +32,7 @@ sample run once; the batch is under "Card run".
 | Card: failed the sample's own check | 1 (`simpleOccupancy`: an overflow in its host check) |
 | Card: not run, deliberately | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
 
-So 54 of 197 samples, and 54 of the 92 candidates, build unmodified. Before the shim exported `cudaGetErrorName` the
+So 62 of 197 samples, and 62 of the 92 candidates, build unmodified. Before the shim exported `cudaGetErrorName` the
 count was 2 (`vectorAdd`, `simpleCooperativeGroups`). Adding that one entry point built exactly the 29 samples for
 which it was the only missing symbol:
 
@@ -58,7 +63,23 @@ None of the 23 has `vprintf` or `__assertfail` in its device code (the method of
 for ordinary launches: nothing under the toolchain's `include/cccl` (Thrust and CUB) names
 `cudaLaunchAttributeCooperative` or `cudaLaunchCooperativeKernel`, and neither null run logged a cooperative refusal.
 
-All 54 start on the null device and run to their exit without a crash or a timeout. Kernels do not execute there, so
+Build 8d6b5b57b92d added 12 entry points, the last ones 8 samples lacked, and those 8 now build (54 to 62):
+
+- `cudaProfilerStart` and `cudaProfilerStop`: `matrixMul`; with `cudaEventQuery`, `asyncAPI`
+- `cudaDeviceGetP2PAttribute`: `topologyQuery`
+- `cudaDeviceGetStreamPriorityRange` and `cudaStreamCreateWithPriority`: `StreamPriorities`
+- `cudaFuncSetCacheConfig` and `cudaDeviceSetLimit`: `interval`; `cudaDeviceSetLimit` alone: `newdelete`
+- `cublasSetVector` and `cublasGetVector`: `simpleCUBLAS`
+- `cudaGraphInstantiateWithFlags` and `cudaGraphUpload`: `cudaGraphsPerfScaling`
+
+Several of them answer differently from NVIDIA's runtime; each is under "Differences from upstream in what the runtime
+answers" below. `cudaDeviceSetLimit` refuses every limit, so `interval` and `newdelete` link and then stop at that
+call. With the method of step 4 below, `newdelete` is the only one of the 8 with an undefined device symbol (`malloc`
+and `free`, one relocation each, from its kernels' device `new` and `delete`); `simpleCUBLAS` has no device code of its
+own. None of the 8 names `cudaLaunchCooperativeKernel`, `cudaLaunchAttributeCooperative`, `this_grid` or `grid.sync`
+in its sources, and no null run logged a cooperative refusal.
+
+All 62 start on the null device and run to their exit without a crash or a timeout. Kernels do not execute there, so
 an exit 0 says nothing about results. Several samples exit 0 after a failed check, and some never check. The "pass
 criterion on hardware" column says what counts as a pass for each one.
 
@@ -86,22 +107,19 @@ Things the null-device runs show that matter for the card:
 
 Why the other candidates fail:
 
-- **Link errors (32).** Every one is a runtime or cuBLAS entry point that the shim does not export. The linker reported
+- **Link errors (24).** Every one is a runtime or cuBLAS entry point that the shim does not export. The linker reported
   no other undefined symbol. The most common missing symbols, with the number of samples each one blocks:
   - `cudaCreateChannelDesc` and `cudaCreateTextureObject` (11 each).
   - `cudaFreeArray` (8), `cudaDestroyTextureObject` (7) and `cudaMallocArray` (6).
   - Graph construction: `cudaGraphCreate` (5) and `cudaGraphAddKernelNode` (4).
-  - `cudaDeviceSetLimit`, `cudaMemcpy2D` and `cudaMemcpyToArray` (3 each).
-  - `cudaProfilerStart` and `cudaProfilerStop` (2 each), the only missing symbols of `matrixMul`; `asyncAPI` also
-    lacks `cudaEventQuery`.
-  - One sample each lacks only `cudaStreamAddCallback` (`simpleCallback`), `cudaDeviceGetP2PAttribute`
-    (`topologyQuery`), `cudaDeviceSetLimit` (`newdelete`), `cudaDeviceDisablePeerAccess` (`p2pBandwidthLatencyTest`)
-    or `cublasDgetrfBatched` (`simpleCUBLAS_LU`).
+  - `cudaMemcpy2D` and `cudaMemcpyToArray` (3 each).
+  - One sample each lacks only `cudaStreamAddCallback` (`simpleCallback`), `cudaDeviceDisablePeerAccess`
+    (`p2pBandwidthLatencyTest`) or `cublasDgetrfBatched` (`simpleCUBLAS_LU`).
 
   The full list per sample is in the table below.
 
   cuBLAS entry points missing:
-  - `cublasSetVector`, `cublasGetVector` and `cublasSetMatrix`
+  - `cublasSetMatrix`
   - `cublasDgemm_v2`, `cublasDgemmBatched` and `cublasDgetrfBatched`
   - the cublasXt API
 - **Compile errors (6).** Five are the dynamic-parallelism samples (`cdp*`). nvcc refuses them: "kernel launch from
@@ -228,6 +246,40 @@ Each row of the table gives the specific reason.
      runtime, so the CUDA version the "driver" serves is the runtime's. It is not a capability claim beyond what the
      shim implements: `graphMemoryNodes`, `graphMemoryFootprint` and `graphConditionalNodes` compare it with 11040 or
      12030 to decide whether to run, and pass that gate here although the shim has none of their graph entry points.
+   - `cudaProfilerStart` and `cudaProfilerStop` do nothing. The header describes them as controlling "profile
+     collection by the active profiling tool"; no profiling tool exists here, so there is nothing to start or stop, and
+     both return `cudaSuccess` (or the sticky error of earlier work). `matrixMul` and `asyncAPI` call them around the
+     work they time.
+   - `cudaEventQuery` asks the driver whether the event's point on its timeline has been reached
+     (`tinynv_event_query`). An event made without `cudaEventDisableTiming` is always complete by then, because its
+     `cudaEventRecord` already waited for it (above). `asyncAPI` records `stop` with such an event and then counts
+     `while (cudaEventQuery(stop) == cudaErrorNotReady)`: the count is 0 (`CPU executed 0 iterations while waiting for
+     GPU to finish` on the null device), because the waiting happened inside `cudaEventRecord`. Under NVIDIA's
+     runtime `cudaEventRecord` does not wait, so the loop runs while the GPU works. Only an untimed event can answer `cudaErrorNotReady` here.
+   - Stream priorities: the shim reports `cudaDevAttrStreamPrioritiesSupported` 0, so `cudaDeviceGetStreamPriorityRange`
+     answers 0 and 0, what the header specifies for such a device, and `cudaStreamCreateWithPriority` makes an ordinary
+     stream with the given flags, every priority clamped to 0. `StreamPriorities` prints `CUDA stream priority range:
+     LOW: 0 to HIGH: 0`, and its "low" and "high" streams are scheduled alike; its two printed times are not compared.
+   - `cudaDeviceSetLimit` refuses every limit with `cudaErrorUnsupportedLimit`, the header's code for a limit the device
+     does not support, logged once per limit. For `cudaLimitStackSize` the reason is the driver: it gives each launch
+     the minimum stack its cubin records (`EIATTR_MIN_STACK_SIZE`) plus 0x240 bytes a thread
+     (`libicuda/src/exec/launch.c`, `tinynv_exec_run_inner`) and takes no request for more. A recursive kernel such as
+     `interval`'s needs the larger stack it asks for, so accepting the call would hide an overrun. There is no device
+     `printf` FIFO, `malloc` heap or device runtime to size, and the L2 hints are not provided. So `interval` stops at
+     `cudaDeviceSetLimit(cudaLimitStackSize, 8192)` and `newdelete` at `cudaDeviceSetLimit(cudaLimitMallocHeapSize,
+     128 MiB)`, before any launch, on the null device and on the card alike. `interval` prints the code as
+     `unrecognized error code (err#215)`: the shim's `cudaGetErrorString` has no string for 215
+     (`cudaGetErrorName` has the name).
+   - `cudaFuncSetCacheConfig` is a preference, which the header lets the runtime ignore; the shim checks that the
+     function has device code and ignores the preference.
+   - `cudaGraphUpload` uploads nothing: it checks the executable graph and the stream and returns. The shim prepares a
+     graph at its first `cudaGraphLaunch`, so an upload ahead of time has nothing to do, and the graph runs the same.
+     `cudaGraphsPerfScaling`'s `upload_api_time` and `updoad_device_time` columns therefore time an empty call.
+   - `cublasSetVector` and `cublasGetVector` are the runtime's 2D copy on the legacy stream, synchronous, with pitches
+     `incx * elemSize` and `incy * elemSize`; a strided copy goes element by element. The cuBLAS header gives only their
+     signatures; the argument meaning (strides in elements) and the error codes (`CUBLAS_STATUS_INVALID_VALUE` for a
+     negative `n` or a non-positive `elemSize`, `incx` or `incy`, `CUBLAS_STATUS_MAPPING_ERROR` when the copy fails) follow NVIDIA's cuBLAS
+     documentation, which was not available offline to check against. `simpleCUBLAS` copies with strides 1.
 3. **Null-device run.** The script runs each built sample once in a fresh copy of its sample directory, never inside
    the checkout, under `env -i PATH=/usr/bin:/bin ICUDA_NULL_DEVICE=1`. So `TINYNV_SOCKET` is unset and nothing
    reaches a GPU or icudad. stdin is `/dev/null` and there is a 60 s alarm. It records:
@@ -240,7 +292,10 @@ Each row of the table gives the specific reason.
      they would on the card.
    - The driver loader leaves the device-code symbols `vprintf` and `__assertfail` unresolved
      (`libicuda/src/bringup/image.c`, the `out->unresolved++` branch). A kernel that calls device `printf` or a failing
-     `assert` would jump to an unpatched address on the card.
+     `assert` would jump to an unpatched address on the card. A relocation against any other undefined symbol, such as
+     `malloc` or `free`, fails the image (`a symbol this driver cannot resolve`, same file) when the card loads the
+     module. On the null device that module loads and its kernels resolve (`newdelete`'s null run: `1 modules loaded,
+     6 kernels registered, 6 resolved`).
 
    After the runs, the script checks that the checkout is still clean.
 4. **Device printf/assert.** A check made by hand for this table, not by the script. For each built sample, every ELF
@@ -248,7 +303,9 @@ Each row of the table gives the specific reason.
    relocations against them. The images are stored uncompressed (the shim reads them as plain ELF). The column says
    "none" when no image has `vprintf` or `__assertfail`, and otherwise names the symbol and says from the source
    whether the call is on the normal path. A second method, `strings -a` over the same fatbins, finds the same three
-   samples. In all three the symbol has one relocation, and no built sample has any other undefined device symbol.
+   samples. In all three the symbol has one relocation. Build 8d6b5b57b92d adds a fourth, `newdelete`, whose image has
+   `malloc` and `free` undefined, with one relocation each (found by both methods); no other built sample has an
+   undefined device symbol.
 
 ### Accommodation (the only one)
 
@@ -339,9 +396,20 @@ still compare equal, and every element up to 65535 matched. At i = 65536 the 64-
 occupancy of 33.3333%; the check fails before the second configuration, which uses
 `cudaOccupancyMaxPotentialBlockSize`, runs.
 
+The 8 samples first built by 8d6b5b57b92d have not been run on the card; their card column says "not yet run". Two of
+them are not to be run there as they stand:
+
+- `newdelete`: its device code calls `malloc` and `free`, which the card's loader refuses (step 3 of "Method"). It
+  stops at `cudaDeviceSetLimit` before any launch in any case.
+- `cudaGraphsPerfScaling`: its `waitWithTimeout` kernels store through pointers into `cudaMallocHost` memory
+  (`&hostData->timeElapsed` and the other fields). libicuda allocates that memory with `posix_memalign`
+  (`tinynv_host_alloc`, `libicuda/src/drv/tinynv.c`) and maps none of it into the GPU's address space, and the shim
+  reports `cudaDevAttrCanMapHostMemory` and `cudaDevAttrUnifiedAddressing` 0. On the card those stores would go to GPU
+  virtual addresses that do not lead to that memory.
+
 For each built sample:
 
-1. Run `bin/<name>` with no arguments (upstream's `test_args.json` lists none of the 54) and with its working
+1. Run `bin/<name>` with no arguments (upstream's `test_args.json` lists none of the 62) and with its working
    directory in `run/<name>/`.
 2. Give it the environment the card-run harness gives the hello-cuda binaries: an empty environment plus
    `TINYNV_SOCKET` (icudad's socket) and `TINYNV_FW_DIR` (see `examples/hello-cuda/README.md`).
@@ -372,12 +440,12 @@ Runtime features:
 
 | sample | category | bucket | needs | offline build | first error | null device | device printf/assert | pass criterion on hardware | card command | card result |
 |---|---|---|---|---|---|---|---|---|---|---|
-| asyncAPI | 0_Introduction | A | runtime, event-timing | link error | missing: `cudaEventQuery`, `cudaProfilerStart`, `cudaProfilerStop` | not run | - | - | - | not run |
+| asyncAPI | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (1 launch) | none | exit 0 if every element of `a` equals `value` after the increment kernel (`correct_output`, which prints `Error! data[i] = ...` at the first mismatch). Its `cudaEventQuery` loop counts 0 here (`CPU executed 0 iterations ...`), because the timed `cudaEventRecord` of `stop` already waited; the count and the times are printed, not checked | `bin/asyncAPI` | not yet run |
 | clock | 0_Introduction | A | runtime | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `Average clocks/block = ...`. The host registers `_ZL14timedReductionPKfPfPm` (`clock_t` is `unsigned long` on macOS). From build 63cdedafd547 the device symbol is `_Z14timedReductionPKfPfPm` too, because the device compile defines `clock_t` the same way; in a393c9335820 it was `...Pl` (glibc's `long`), the launch failed and the sample, which checks no launch error, still exited 0. It returns `EXIT_SUCCESS` unconditionally and compares nothing: the reduction's output is never read back | `bin/clock` | ran, rc 0; the sample does not check its result (`Average clocks/block = 2413.937500` is a figure, not a check; its 1 kernel resolved) |
 | clock_nvrtc | 0_Introduction | B: NVRTC and the driver API (cuModuleLoadData, cuLaunchKernel) | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | cudaOpenMP | 0_Introduction | B: OpenMP host runtime (not part of the toolchain) | runtime, openmp | out of scope | - | not run | - | - | - | not run |
 | fp16ScalarProduct | 0_Introduction | A | runtime, fp16 | built | - | exit 0 (2 launches) | none | exit 0 and `&&&& fp16ScalarProduct PASSED` (the native and intrinsic results agree; on the null device both are 0, so PASSED there means nothing) | `bin/fp16ScalarProduct` | passed its own check, rc 0 |
-| matrixMul | 0_Introduction | A | runtime, event-timing | link error | missing: `cudaProfilerStart`, `cudaProfilerStop` | not run | - | - | - | not run |
+| matrixMul | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (301 launches) | none | exit 0 and `Result = PASS`: every element of C within a relative error of 1e-6 of `dimsA.x * valB` (`Error! Matrix[...]` lines, `Result = FAIL` and exit 1 otherwise). The profiler calls around the timed loop do nothing here | `bin/matrixMul` | not yet run |
 | matrixMul_nvrtc | 0_Introduction | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | matrixMulDrv | 0_Introduction | B: driver API (cuInit, cuModuleLoad, cuLaunchKernel) | driver-api | out of scope | - | not run | - | - | - | not run |
 | matrixMulDynlinkJIT | 0_Introduction | B: driver API loaded at run time from libcuda (dlopen), PTX JIT | driver-api | out of scope | - | not run | - | - | - | not run |
@@ -420,7 +488,7 @@ Runtime features:
 | vectorAddMMAP | 0_Introduction | B: driver API virtual memory management (cuMemCreate, cuMemMap) | driver-api | out of scope | - | not run | - | - | - | not run |
 | deviceQuery | 1_Utilities | A | runtime, p2p | built | - | exit 0 (0 launches) | no device code | exit 0 and `Result = PASS`: the device count query succeeded and found a device. No kernel runs, and the printed properties are not compared with anything | `bin/deviceQuery` | passed its own check, rc 0 (`Result = PASS`; its `CUDA Driver Version = 13.0` is the shim's `CUDART_VERSION`) |
 | deviceQueryDrv | 1_Utilities | B: driver API | driver-api | out of scope | - | not run | - | - | - | not run |
-| topologyQuery | 1_Utilities | A | runtime, p2p | link error | missing: `cudaDeviceGetP2PAttribute` | not run | - | - | - | not run |
+| topologyQuery | 1_Utilities | A | runtime, p2p | built | - | exit 0 (0 launches) | none (no kernels) | no check: it prints the attributes of each pair of different devices, of which there is none with one device, so `cudaDeviceGetP2PAttribute` is never called, then `GPU0 <-> CPU:` and `* Atomic Supported: no` (`cudaDevAttrHostNativeAtomicSupported` is 0), and returns 0 | `bin/topologyQuery` | not yet run |
 | boxFilter | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | convolutionSeparable | 2_Concepts_and_Techniques | A | runtime, symbols | built | - | exit 1 (34 launches) | none | exit 0 and `Test passed` (relative L2 norm of the GPU result against the CPU's at most 1e-6). Its host `assert`s on the image and block sizes are compiled out (`-DNDEBUG`) | `bin/convolutionSeparable` | passed its own check, rc 0 (`Relative L2 norm: 0.000000E+00`, `Test passed`) |
 | convolutionTexture | 2_Concepts_and_Techniques | A | runtime, texture, symbols | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaFreeArray`, `cudaMallocArray`, `cudaMemcpyToArray` | not run | - | - | - | not run |
@@ -433,7 +501,7 @@ Runtime features:
 | imageDenoising | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | inlinePTX | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test Successful.` | `bin/inlinePTX` | passed its own check, rc 0 |
 | inlinePTX_nvrtc | 2_Concepts_and_Techniques | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
-| interval | 2_Concepts_and_Techniques | A | runtime, event-timing, func-attrs | link error | missing: `cudaDeviceSetLimit`, `cudaFuncSetCacheConfig` | not run | - | - | - | not run |
+| interval | 2_Concepts_and_Techniques | A | runtime, event-timing, func-attrs | built | - | exit 1 (0 launches); `cudaDeviceSetLimit(0, 8192)` refused | none | exit 0 if the GPU's intervals and counts match the CPU (Boost) reference (`checkAgainstHost`). Here it cannot get that far: `CHECKED_CALL(cudaDeviceSetLimit(cudaLimitStackSize, 8192))` gets `cudaErrorUnsupportedLimit` (printed as `unrecognized error code (err#215)`) and it exits 1 before any launch; it would on the card too | `bin/interval` | not yet run (stops at `cudaDeviceSetLimit`) |
 | MC_EstimatePiInlineP | 2_Concepts_and_Techniques | A | runtime, curand-device | built | - | exit 0 (2 launches) | none | no `computed result ... does not match expected result` line; it exits 0 on a mismatch too | `bin/MC_EstimatePiInlineP` | passed its own check, rc 0 (no PASSED line; pi 3.140440, relative error 3.7e-4) |
 | MC_EstimatePiInlineQ | 2_Concepts_and_Techniques | B: cuRAND host library (curandGetDirectionVectors32) | curand | out of scope | - | not run | - | - | - | not run |
 | MC_EstimatePiP | 2_Concepts_and_Techniques | B: cuRAND host library (curandCreateGenerator) | curand | out of scope | - | not run | - | - | - | not run |
@@ -471,10 +539,10 @@ Runtime features:
 | immaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/immaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TOPS: ...`, is a figure, not a check) |
 | jacobiCudaGraphs | 3_CUDA_Features | A | runtime, graphs | link error | missing: `cudaGraphAddKernelNode`, `cudaGraphAddMemcpyNode`, `cudaGraphAddMemsetNode`, `cudaGraphCreate`, `cudaGraphExecKernelNodeSetParams` | not run | - | - | - | not run |
 | memMapIPCDrv | 3_CUDA_Features | B: driver API memory-map IPC between processes | driver-api, ipc, multi-process | out of scope | - | not run | - | - | - | not run |
-| newdelete | 3_CUDA_Features | A | runtime, device-heap | link error | missing: `cudaDeviceSetLimit` | not run | - | - | - | not run |
+| newdelete | 3_CUDA_Features | A | runtime, device-heap | built | - | exit 1 (0 launches); `cudaDeviceSetLimit(2, 134217728)` refused | referenced (`malloc`, `free`): normal path, its kernels use device `new` and `delete` | exit 0 and `Test Summary: 3/3 succesfully run` if all three container tests print `OK`. Here it exits 1 at `cudaDeviceSetLimit(cudaLimitMallocHeapSize, 128 MiB)` (`cudaErrorUnsupportedLimit`) before any launch | `bin/newdelete` | not yet run; not to be run: the card's loader refuses `malloc`/`free` |
 | ptxjit | 3_CUDA_Features | B: driver API (cuLinkCreate, PTX JIT) | driver-api | out of scope | - | not run | - | - | - | not run |
 | simpleCudaGraphs | 3_CUDA_Features | A | runtime, graphs, host-callback | link error | missing: `cudaGraphAddHostNode`, `cudaGraphAddKernelNode`, `cudaGraphAddMemcpyNode`, `cudaGraphAddMemsetNode`, `cudaGraphClone`, `cudaGraphCreate`, `cudaLaunchHostFunc` | not run | - | - | - | not run |
-| StreamPriorities | 3_CUDA_Features | A | runtime, stream-priority, event-timing | link error | missing: `cudaDeviceGetStreamPriorityRange`, `cudaStreamCreateWithPriority` | not run | - | - | - | not run |
+| StreamPriorities | 3_CUDA_Features | A | runtime, stream-priority, event-timing | built | - | exit 255 (4 launches) | none | exit 0 if both streams' copy kernels reproduced their sources (`memcmp`; otherwise `Error in main at ...:180` and `exit(-1)`, rc 255). It prints `CUDA stream priority range: LOW: 0 to HIGH: 0` here, so both streams have the same priority; the two elapsed times it prints are not compared | `bin/StreamPriorities` | not yet run |
 | tf32TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/tf32TensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
 | warpAggregatedAtomicsCG | 3_CUDA_Features | A | runtime | built | - | exit 0 (3 launches) | none | `Warp Aggregated Atomics PASSED`; it exits 0 after `FAILED` too | `bin/warpAggregatedAtomicsCG` | passed its own check, rc 0 |
 | batchCUBLAS | 4_CUDA_Libraries | A | runtime, cublas | link error | missing: `cublasDgemmBatched`, `cublasDgemm_v2`, `cublasSetMatrix` | not run | - | - | - | not run |
@@ -503,7 +571,7 @@ Runtime features:
 | nvJPEG_encoder | 4_CUDA_Libraries | B: nvJPEG | nvjpeg | out of scope | - | not run | - | - | - | not run |
 | oceanFFT | 4_CUDA_Libraries | B: cuFFT and OpenGL/GLUT | cufft, opengl, glut | out of scope | - | not run | - | - | - | not run |
 | randomFog | 4_CUDA_Libraries | B: cuRAND and OpenGL/GLUT | curand, opengl, glut | out of scope | - | not run | - | - | - | not run |
-| simpleCUBLAS | 4_CUDA_Libraries | A | runtime, cublas | link error | missing: `cublasGetVector`, `cublasSetVector` | not run | - | - | - | not run |
+| simpleCUBLAS | 4_CUDA_Libraries | A | runtime, cublas | built | - | exit 1 (1 launch) | no device code | exit 0 and `simpleCUBLAS test passed.` if the relative L2 error of `cublasSgemm` (275x275, alpha 1, beta 0) against a host SGEMM is below 1e-6; `simpleCUBLAS test failed.` and exit 1 otherwise | `bin/simpleCUBLAS` | not yet run |
 | simpleCUBLAS_LU | 4_CUDA_Libraries | A | runtime, cublas | link error | missing: `cublasDgetrfBatched` | not run | - | - | - | not run |
 | simpleCUBLASXT | 4_CUDA_Libraries | A | runtime, cublas, cublasXt | link error | missing: `cublasXtCreate`, `cublasXtDestroy`, `cublasXtDeviceSelect`, `cublasXtSetBlockDim`, `cublasXtSgemm` | not run | - | - | - | not run |
 | simpleCUFFT | 4_CUDA_Libraries | B: cuFFT | cufft | out of scope | - | not run | - | - | - | not run |
@@ -548,7 +616,7 @@ Runtime features:
 | volumeRender | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | vulkanImageCUDA | 5_Domain_Specific | B: Vulkan window | vulkan, glfw, driver-api | out of scope | - | not run | - | - | - | not run |
 | alignedTypes | 6_Performance | A | runtime | built | - | exit 1 (384 launches) | none | exit 0 and `Test passed` | `bin/alignedTypes` | passed its own check, rc 0 |
-| cudaGraphsPerfScaling | 6_Performance | A | runtime, graphs, event-timing | link error | missing: `cudaGraphInstantiateWithFlags`, `cudaGraphUpload` | not run | - | - | - | not run |
+| cudaGraphsPerfScaling | 6_Performance | A | runtime, graphs, event-timing | built | - | exit 0 (213 launches) | none | no check: it prints one CSV line of timings (graph of length 20, width 1) and returns 0; it checks no return code. Its `upload_*` columns time a `cudaGraphUpload` that does nothing here | `bin/cudaGraphsPerfScaling` | not yet run; not to be run: its kernels store into `cudaMallocHost` memory the GPU cannot reach (see "Card run") |
 | LargeKernelParameter | 6_Performance | A | runtime, symbols | built | - | exit 255 (1 launch) | none | exit 0 and `Test passed!` if both kernels (a 4 KB parameter list, the excess copied with `cudaMemcpyToSymbol`, and a 32,764-byte one) return the expected sum. Its `assert(copied_params)` is compiled out (`-DNDEBUG`) | `bin/LargeKernelParameter` | passed its own check, rc 0 (`Test passed!`) |
 | transpose | 6_Performance | A | runtime, event-timing | built | - | exit 1 (808 launches) | none | exit 0 and `Test passed` (each kernel's output is compared with a host transpose; `*** ... kernel FAILED ***` otherwise) | `bin/transpose` | passed its own check, rc 0 (`Test passed`) |
 | UnifiedMemoryPerf | 6_Performance | A | runtime, managed, mapped-host | link error | missing: `cudaMemPrefetchAsync`, `cudaStreamAttachMemAsync` | not run | - | - | - | not run |
