@@ -20,7 +20,7 @@ from which batch is under "Card run".
 | Built, null-device run: exit 2 (EXIT_WAIVED) | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
 | Built, device code references `vprintf` or `__assertfail` | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
 | Run on the card | 51 of the 54, each with a clean run (preflight, pids, kernel log, no error lines) |
-| Card: passed the sample's own check, rc 0 | 37 |
+| Card: passed the sample's own check, rc 0 | 37. The checks are the samples' own and differ in strength: `deviceQuery` runs no kernel, `radixSortThrust` checks only that the keys are sorted, `fp16ScalarProduct` compares two GPU results with each other. Each row states its check |
 | Card: ran, rc 0, the sample has no check of its result | 7 (`binaryPartitionCG`, `template`, and the five TensorCoreGemm samples) |
 | Card: waived by the sample, rc 2 | 3 (`simpleAWBarrier`, `reductionMultiBlockCG`: no cooperative launch; `conjugateGradientMultiBlockCG`: no managed memory) |
 | Card: rc 0 without doing its work | 2 (`clock`: the launch failed; `simpleZeroCopy`: no launch) |
@@ -313,7 +313,7 @@ The "card result" column comes from two batches, logs under `~/icuda-card-logs/i
 - `20261128-145413`, build c454a3bca902: the 28 samples built then (classification in its `RESULT.md`).
 - `20261128-175215`, build a393c9335820 (the binaries this page describes): the 23 newly built samples, then the 28
   again as a regression of the shim change. The first 14 of those (`alignedTypes` to `mergeSort`) ran clean and
-  printed the same output as in the first batch, apart from the binary's path and the timing lines. The batch then
+  gave the same verdict as in the first batch. 13 printed the same output apart from the binary's path and the timing lines; `fp16ScalarProduct` seeds its input from the clock, so its two results differ between runs and agree with each other in both. The batch then
   stopped at `reduction`: the post-run check of the kernel log matched a DART line that the Mac's video encoder driver
   (AppleAVE2) logged for one of its own buffers, and the batch's rule is to stop on any such line. `reduction` itself
   exited 0 with `Test passed`, but that run does not count.
@@ -515,7 +515,7 @@ Runtime features:
 | BlackScholes_nvrtc | 5_Domain_Specific | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | convolutionFFT2D | 5_Domain_Specific | B: cuFFT | cufft | out of scope | - | not run | - | - | - | not run |
 | dwtHaar1D | 5_Domain_Specific | A | runtime | built | - | exit 0 (3 launches) | none | `Test success!`; it exits 0 after `Test failure!` too | `bin/dwtHaar1D` | passed its own check, rc 0 |
-| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The sample never copies to its `__constant__ kColorMetric` from the host; the null-device log of 75906e72ec78 has no `__cudaRegisterVar` line (the variable is registered, not stubbed) | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), with build c454a3bca902, which logged `kColorMetric` as a stub |
+| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The sample never copies to its `__constant__ kColorMetric` from the host; the null-device log of a393c9335820 has no `__cudaRegisterVar` line (the variable is registered, not stubbed) | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), in both batches (c454a3bca902, which still logged `kColorMetric` as a stub, and a393c9335820, which registers it) |
 | fastWalshTransform | 5_Domain_Specific | A | runtime | built | - | exit 0 (22 launches) | none | `Test passed`; it exits 0 after `Test failed!` too | `bin/fastWalshTransform` | passed its own check, rc 0 |
 | FDTD3d | 5_Domain_Specific | A | runtime, symbols, event-timing | built | - | exit 1 (5 launches) | none | exit 0 if every point of the GPU result is within 0.0001 of the CPU reference (`compareData` prints `Data error at point ...` and fails otherwise); no pass line | `bin/FDTD3d` | passed its own check, rc 0 (`CompareData (tolerance 0.000100)...` and no `Data error` line) |
 | fluidsGL | 5_Domain_Specific | B: cuFFT and OpenGL/GLUT | cufft, opengl, glut | out of scope | - | not run | - | - | - | not run |
