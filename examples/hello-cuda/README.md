@@ -97,7 +97,23 @@ with a message if the binary, the output directory or the socket is missing.
 
 ## Reference results
 
-Not yet run on the card.
+Hardware: Mac15,9 (M3 Max) + RTX 3060 (GA106) + Razer Core X V2. Run on the card 2026-11-28 at iCuda a9110c2 (the
+binaries carry `icuda a9110c24b787`), through the resident LaunchAgent, one run each
+(logs: `~/icuda-card-logs/icuda-hello/20261128-131159`, runs H1 and S1; the binaries were started directly with the
+environment `run.sh` sets, not through `run.sh`).
+
+`hello_cuda`:
+
+```
+device: GA106 (sm_86)
+saxpy n=1048576: 0 mismatches
+OK
+```
+
+`sm_map`: `multiProcessorCount: 28`, `distinct SM ids: 28`, `max SM id: 27`. The 4096 tiles were spread over the 28
+SMs unevenly, from 114 tiles (SM 23) to 189 tiles (SM 24); an even split would be 146. Each run took about 5 s of
+wall time, most of it the card's start-up. Which SM gets which tile is up to the card; only one run was made, so
+whether the picture repeats from run to run is not known.
 
 ## Notes
 
