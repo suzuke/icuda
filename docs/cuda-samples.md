@@ -2,8 +2,8 @@
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
 offline, with no GPU, and then what the built ones did on the card. The offline counts and the binaries are from build
-a393c9335820. The card results come from two batches on 2026-11-28, one run per sample; which result comes from
-which batch is under "Card run".
+a393c9335820. The card results come from two batches on 2026-11-28, each sample run once per batch; which result comes
+from which batch is under "Card run".
 
 ## Result
 
@@ -181,7 +181,7 @@ Each row of the table gives the specific reason.
      `assert()` calls are compiled out in `simpleAssert` and in 14 other built samples (`mergeSort`, `eigenvalues`,
      `histogram`, `scan`, `sortingNetworks`, `dwtHaar1D`, `dxtc`, `convolutionSeparable`, `LargeKernelParameter` and
      the five TensorCoreGemm samples): a failed precondition there would not stop the run. In the TensorCoreGemm
-     samples these alignment `assert`s are the only host-side checks.
+     samples these alignment `assert`s are the only host-side checks besides the API return codes.
      nvcc does not get `-DNDEBUG`.
    - the host `min`/`max` of `toolchain/cuda-samples-host-compat.h` are plain comparisons, not CUDA's `fmin`/`fmax`
      forms, so they differ for NaN inputs.
@@ -303,24 +303,25 @@ The table below is `results.tsv` joined with the triage. The final run's summary
 
 ## Card run
 
-Done for `vectorAdd` only: 2026-11-28, build c99e5e49b083 (before `cudaGetErrorName`), rc 0 and `Test PASSED`; log
-`~/icuda-card-logs/icuda-samples/20261128-140810`, run V1. `simpleCooperativeGroups` was deliberately not run on the
-card, because its kernel always calls device `printf` and the loader leaves `vprintf` unpatched. The same holds for
-`simplePrintf`.
+The first card run was `vectorAdd` alone: 2026-11-28, build c99e5e49b083 (before `cudaGetErrorName`), rc 0 and `Test
+PASSED`; log `~/icuda-card-logs/icuda-samples/20261128-140810`, run V1. `simpleCooperativeGroups` was deliberately not
+run on the card, because its kernel always calls device `printf` and the loader leaves `vprintf` unpatched. The same
+holds for `simplePrintf`.
 
 The "card result" column comes from two batches, logs under `~/icuda-card-logs/icuda-samples/`:
 
 - `20261128-145413`, build c454a3bca902: the 28 samples built then (classification in its `RESULT.md`).
-- `20261128-175215`, build a393c9335820 (the binaries this page describes): the 23 newly built samples, then the
-  28 again as a regression of the shim change. The first 14 of those (`alignedTypes` to `mergeSort`) ran clean and
-  printed the same deciding lines as in the first batch. The batch then stopped at `reduction`: the post-run check
-  of the kernel log matched a DART line that the Mac's video encoder driver (AppleAVE2) logged for one of its own
-  buffers, and the batch's rule is to stop on any such line. `reduction` itself exited 0 with `Test passed`, but that
-  run does not count.
+- `20261128-175215`, build a393c9335820 (the binaries this page describes): the 23 newly built samples, then the 28
+  again as a regression of the shim change. The first 14 of those (`alignedTypes` to `mergeSort`) ran clean and
+  printed the same output as in the first batch, apart from the binary's path and the timing lines. The batch then
+  stopped at `reduction`: the post-run check of the kernel log matched a DART line that the Mac's video encoder driver
+  (AppleAVE2) logged for one of its own buffers, and the batch's rule is to stop on any such line. `reduction` itself
+  exited 0 with `Test passed`, but that run does not count.
 - So 14 results are from c454a3bca902 only: `reduction`, `reductionMultiBlockCG`, `scalarProd`, `scan`,
   `simpleAtomicIntrinsics`, `simpleAWBarrier`, `simpleTemplates`, `simpleVoteIntrinsics`, `simpleZeroCopy`,
-  `SobolQRNG`, `sortingNetworks`, `template`, `vectorAdd` and `warpAggregatedAtomicsCG`. Between the two builds only
-  `shim/cudart` changed.
+  `SobolQRNG`, `sortingNetworks`, `template`, `vectorAdd` and `warpAggregatedAtomicsCG`.
+  Between the two builds only files under `shim/` changed (`git diff --name-only c454a3bca902 a393c9335820`, docs
+  aside).
 
 Times, bandwidths and FLOPS that samples print are single runs, and a timed event here measures host time (see
 "Differences from upstream" above). They are not performance results, and this page makes no performance claim.
@@ -328,11 +329,11 @@ Times, bandwidths and FLOPS that samples print are single runs, and a timed even
 `simpleOccupancy` fails on the card because of its own check, not its result. The check is `array[i] != i * i` with
 `int i` (`simpleOccupancy.cu:194`). From i = 46341 the product overflows `int`, which is undefined, and clang `-O2`
 computes it in 64 bits: the host object compares the loaded element, zero-extended, with a 64-bit `i * i` (`ldr w8`,
-`mul x21, x20, x20`, `cmp x21, x8`). Below i = 65536 the product is below 2^32, so the card's wrapped 32-bit
-products still compare equal, and every element up to 65535 matched. At i = 65536 the 64-bit product is 2^32 and
-the element is 0. Both sides print as `int`, hence `element 65536 expected 0
-actual 0`. The first configuration reported a potential occupancy of 33.3333% (16 of 48 warps); the check fails
-before the second configuration, which uses `cudaOccupancyMaxPotentialBlockSize`, runs.
+`mul x21, x20, x20`, `cmp x21, x8`). Below i = 65536 the product is below 2^32, so the card's wrapped 32-bit products
+still compare equal, and every element up to 65535 matched. At i = 65536 the 64-bit product is 2^32 and the element is
+0. Both sides print as `int`, hence `element 65536 expected 0 actual 0`. The first configuration reported a potential
+occupancy of 33.3333%; the check fails before the second configuration, which uses
+`cudaOccupancyMaxPotentialBlockSize`, runs.
 
 For each built sample:
 
@@ -393,7 +394,7 @@ Runtime features:
 | simpleLayeredTexture | 0_Introduction | A | runtime, texture, 3d-memcpy | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMalloc3DArray`, `cudaMemcpy3D` | not run | - | - | - | not run |
 | simpleMPI | 0_Introduction | B: MPI | mpi | out of scope | - | not run | - | - | - | not run |
 | simpleMultiCopy | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (22 launches) | none | exit 0 (the host compares every output element of the 4 streams with 1 and exits 1 on a mismatch; no pass line) | `bin/simpleMultiCopy` | passed its own check, rc 0 (no pass line: the exit status is the check) |
-| simpleMultiGPU | 0_Introduction | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 if the GPU and CPU sums differ by less than 1e-5 relative (`Relative difference: ...`); with one GPU it uses that one | `bin/simpleMultiGPU` | passed its own check, rc 0 (`Relative difference: 1.153153E-07`) |
+| simpleMultiGPU | 0_Introduction | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 if the GPU and CPU sums differ by less than 1e-5 relative (`Relative difference: ...`); on this machine it prints `CUDA-capable device count: 1` and computes with 1 GPU | `bin/simpleMultiGPU` | passed its own check, rc 0 (`Relative difference: 1.153153E-07`) |
 | simpleOccupancy | 0_Introduction | A | runtime, occupancy, event-timing | built | - | exit 255 (1 launch) | none | exit 0 if every element is `i * i` after the `square` kernel, first with 32 threads per block, then with the block size `cudaOccupancyMaxPotentialBlockSize` suggests; `Test failed` and exit -1 (rc 255) otherwise. The host check `array[i] != i * i` overflows `int` from i = 46341 (`simpleOccupancy.cu:194`), see "Card run" | `bin/simpleOccupancy` | failed, rc 255 (`element 65536 expected 0 actual 0`, then `Test failed`): the sample's own overflow under clang `-O2`, not a wrong result; the second configuration was not reached |
 | simpleP2P | 0_Introduction | B: two GPUs with peer access (upstream min_gpus 2) | multi-gpu, p2p | out of scope | - | not run | - | - | - | not run |
 | simplePitchLinearTexture | 0_Introduction | A | runtime, texture, pitched, event-timing | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMallocArray`, `cudaMallocPitch`, `cudaMemcpy2D`, `cudaMemcpyToArray`, `cudaMemset2D` | not run | - | - | - | not run |
@@ -448,7 +449,7 @@ Runtime features:
 | streamOrderedAllocationP2P | 2_Concepts_and_Techniques | B: two GPUs with peer access (upstream min_gpus 2) | multi-gpu, p2p, mempool | out of scope | - | not run | - | - | - | not run |
 | threadFenceReduction | 2_Concepts_and_Techniques | A | runtime, symbols | built | - | exit 1 (101 launches) | none | exit 0 if the GPU and CPU sums differ by less than its threshold (`GPU result = ...`, `CPU result = ...`) | `bin/threadFenceReduction` | passed its own check, rc 0 (`GPU result = 0.062209397554`, `CPU result = 0.062209397554`) |
 | threadMigration | 2_Concepts_and_Techniques | B: driver API (contexts moved between threads) | driver-api | out of scope | - | not run | - | - | - | not run |
-| bf16TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only other host checks, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/bf16TensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
+| bf16TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/bf16TensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
 | binaryPartitionCG | 3_CUDA_Features | A | runtime, occupancy | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `...Done.`; the printed counts and sums are not compared with anything | `bin/binaryPartitionCG` | ran, rc 0; the sample does not check its result |
 | bindlessTexture | 3_CUDA_Features | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | cdpAdvancedQuicksort | 3_CUDA_Features | A | runtime, cdp, thrust, event-timing | compile error | cdpAdvancedQuicksort.cu (device): /ggml/Samples/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu(263): error: kernel launch from __device__ or __global__ functions requires separate compilation mode /ggml/Samples/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu(275): error: k | not run | - | - | - | not run |
@@ -457,20 +458,20 @@ Runtime features:
 | cdpSimplePrint | 3_CUDA_Features | A | runtime, cdp, device-printf | compile error | cdpSimplePrint.cu (device): /ggml/Samples/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu(91): error: kernel launch from __device__ or __global__ functions requires separate compilation mode 1 error detected in the compilation of "/ggml/Samples/3_CUDA_Features/cdpSimplePrint/cdpSimplePrint.cu". | not run | - | - | - | not run |
 | cdpSimpleQuicksort | 3_CUDA_Features | A | runtime, cdp | compile error | cdpSimpleQuicksort.cu (device): /ggml/Samples/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu(115): error: kernel launch from __device__ or __global__ functions requires separate compilation mode /ggml/Samples/3_CUDA_Features/cdpSimpleQuicksort/cdpSimpleQuicksort.cu(123): error: kernel laun | not run | - | - | - | not run |
 | cudaCompressibleMemory | 3_CUDA_Features | B: driver API (cuMemCreate with compression) | driver-api | out of scope | - | not run | - | - | - | not run |
-| cudaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only other host checks, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/cudaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
-| dmmaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only other host checks, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/dmmaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `FP64 TFLOPS: ...`, is a figure, not a check) |
+| cudaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/cudaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
+| dmmaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/dmmaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `FP64 TFLOPS: ...`, is a figure, not a check) |
 | globalToShmemAsyncCopy | 3_CUDA_Features | A | runtime, async-copy, event-timing | compile error | globalToShmemAsyncCopy.cu (host): Samples/3_CUDA_Features/globalToShmemAsyncCopy/globalToShmemAsyncCopy.cu:543:89: error: initialization is not supported for __shared__ variables 1 error generated when compiling for host. | not run | - | - | - | not run |
 | graphConditionalNodes | 3_CUDA_Features | A | runtime, graphs, graph-conditional | link error | missing: `cudaGraphAddNode`, `cudaGraphConditionalHandleCreate`, `cudaGraphCreate`, `cudaStreamBeginCaptureToGraph`, `cudaStreamGetCaptureInfo`, `cudaStreamUpdateCaptureDependencies` | not run | - | - | - | not run |
 | graphMemoryFootprint | 3_CUDA_Features | A | runtime, graphs | link error | missing: `cudaDeviceGetGraphMemAttribute`, `cudaDeviceGraphMemTrim`, `cudaGraphAddKernelNode`, `cudaGraphAddMemAllocNode`, `cudaGraphAddMemFreeNode`, `cudaGraphCreate` | not run | - | - | - | not run |
 | graphMemoryNodes | 3_CUDA_Features | A | runtime, graphs, mempool, managed | link error | missing: `cudaFreeAsync`, `cudaGraphAddKernelNode`, `cudaGraphAddMemAllocNode`, `cudaGraphAddMemFreeNode`, `cudaGraphAddMemcpyNode1D`, `cudaGraphCreate`, `cudaMallocAsync` | not run | - | - | - | not run |
-| immaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only other host checks, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/immaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TOPS: ...`, is a figure, not a check) |
+| immaTensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/immaTensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TOPS: ...`, is a figure, not a check) |
 | jacobiCudaGraphs | 3_CUDA_Features | A | runtime, graphs | link error | missing: `cudaGraphAddKernelNode`, `cudaGraphAddMemcpyNode`, `cudaGraphAddMemsetNode`, `cudaGraphCreate`, `cudaGraphExecKernelNodeSetParams` | not run | - | - | - | not run |
 | memMapIPCDrv | 3_CUDA_Features | B: driver API memory-map IPC between processes | driver-api, ipc, multi-process | out of scope | - | not run | - | - | - | not run |
 | newdelete | 3_CUDA_Features | A | runtime, device-heap | link error | missing: `cudaDeviceSetLimit` | not run | - | - | - | not run |
 | ptxjit | 3_CUDA_Features | B: driver API (cuLinkCreate, PTX JIT) | driver-api | out of scope | - | not run | - | - | - | not run |
 | simpleCudaGraphs | 3_CUDA_Features | A | runtime, graphs, host-callback | link error | missing: `cudaGraphAddHostNode`, `cudaGraphAddKernelNode`, `cudaGraphAddMemcpyNode`, `cudaGraphAddMemsetNode`, `cudaGraphClone`, `cudaGraphCreate`, `cudaLaunchHostFunc` | not run | - | - | - | not run |
 | StreamPriorities | 3_CUDA_Features | A | runtime, stream-priority, event-timing | link error | missing: `cudaDeviceGetStreamPriorityRange`, `cudaStreamCreateWithPriority` | not run | - | - | - | not run |
-| tf32TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only other host checks, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/tf32TensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
+| tf32TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | built | - | exit 0 (1 launch) | none | no host-side check: `CPU_DEBUG` is 0, so the CPU reference and the comparison are not compiled; it prints a time and a throughput figure. Its only host checks besides the API return codes, `assert`s on the 128-byte alignment of the four buffers, are compiled out (`-DNDEBUG`) | `bin/tf32TensorCoreGemm` | ran, rc 0; the sample does not check its result (its last line, `TFLOPS: ...`, is a figure, not a check) |
 | warpAggregatedAtomicsCG | 3_CUDA_Features | A | runtime | built | - | exit 0 (3 launches) | none | `Warp Aggregated Atomics PASSED`; it exits 0 after `FAILED` too | `bin/warpAggregatedAtomicsCG` | passed its own check, rc 0 |
 | batchCUBLAS | 4_CUDA_Libraries | A | runtime, cublas | link error | missing: `cublasDgemmBatched`, `cublasDgemm_v2`, `cublasSetMatrix` | not run | - | - | - | not run |
 | boxFilterNPP | 4_CUDA_Libraries | B: NPP and FreeImage | npp, freeimage | out of scope | - | not run | - | - | - | not run |
