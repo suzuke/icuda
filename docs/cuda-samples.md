@@ -2,8 +2,9 @@
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
 offline, with no GPU, and then what the built ones did on the card. The offline counts and the binaries are from build
-a393c9335820. The card results come from two batches on 2026-11-28, each sample run once per batch; which result comes
-from which batch is under "Card run".
+a393c9335820, except the null-device runs of `clock` and `simpleHyperQ`, which are from build c3b2c27ee794 (the other
+52 null-device results were the same in that build). The card results come from two batches on 2026-11-28, each
+sample run once per batch; which result comes from which batch is under "Card run".
 
 ## Result
 
@@ -64,12 +65,15 @@ criterion on hardware" column says what counts as a pass for each one.
 
 Things the null-device runs show that matter for the card:
 
-- **`clock` launches nothing.** Its kernel takes a `clock_t *`. That type is `long` in the device code nvcc compiles
-  on Linux (`_Z14timedReductionPKfPfPl`) and `unsigned long` in the macOS host code
-  (`_ZL14timedReductionPKfPfPm`). The shim cannot match the two names, and `cudaLaunch` reports "has no device code
-  in this process". The sample checks no launch error and exits 0. `simpleHyperQ` has the same mismatch
-  (`_Z8kernel_APmm`, a `clock_t` parameter): none of its 3 kernels resolves, and it exits 1. Both did the same on
-  the card.
+- **`clock` and `simpleHyperQ` take `clock_t`.** That type is `long` in the device code nvcc compiles on Linux
+  (`_Z14timedReductionPKfPfPl`, `_Z8kernel_APll`) and `unsigned long` in the macOS host code
+  (`_ZL14timedReductionPKfPfPm`, `_Z8kernel_APmm`). In build a393c9335820 the shim could not match the two names:
+  `cudaLaunch` reported "has no device code in this process", `clock` (which checks no launch error) exited 0 and
+  `simpleHyperQ` exited 1, on the null device and on the card. From build c3b2c27ee794 the shim also compares the
+  demangled names with `unsigned long` read as `long` when nothing else matches (the rule is in
+  [support.md](support.md)). On the null device `clock` now launches its 1 kernel and `simpleHyperQ` all 65 of its
+  launches (3 kernels), with the same exit codes as before, since kernels do not execute there. Their card result
+  columns are still those of a393c9335820.
 - **Four samples waive by design, and did on the card too.** The shim reports `cudaDevAttrCooperativeLaunch` 0, so
   `simpleAWBarrier` and `reductionMultiBlockCG` exit 2. It reports no managed memory, so
   `conjugateGradientMultiBlockCG` prints `Unified Memory not supported on this device` and exits 2. It reports
@@ -369,7 +373,7 @@ Runtime features:
 | sample | category | bucket | needs | offline build | first error | null device | device printf/assert | pass criterion on hardware | card command | card result |
 |---|---|---|---|---|---|---|---|---|---|---|
 | asyncAPI | 0_Introduction | A | runtime, event-timing | link error | missing: `cudaEventQuery`, `cudaProfilerStart`, `cudaProfilerStop` | not run | - | - | - | not run |
-| clock | 0_Introduction | A | runtime | built | - | exit 0 (0 launches) | none | no host-side check: exit 0 and `Average clocks/block = ...`. Its kernel does not resolve: the device symbol is `_Z14timedReductionPKfPfPl` (`clock_t` is `long` in device code), the host registers `_ZL14timedReductionPKfPfPm` (`unsigned long` on macOS), so the launch fails, and the sample, which checks no launch error, still exits 0 | `bin/clock` | rc 0 but the launch failed (`has no device code in this process`); `Average clocks/block = 0.000000` |
+| clock | 0_Introduction | A | runtime | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `Average clocks/block = ...`. The device symbol is `_Z14timedReductionPKfPfPl` (`clock_t` is `long` in device code), the host registers `_ZL14timedReductionPKfPfPm` (`unsigned long` on macOS); from build c3b2c27ee794 the shim matches the two (in a393c9335820 it did not, the launch failed and the sample, which checks no launch error, still exited 0) | `bin/clock` | rc 0 but the launch failed (`has no device code in this process`); `Average clocks/block = 0.000000` |
 | clock_nvrtc | 0_Introduction | B: NVRTC and the driver API (cuModuleLoadData, cuLaunchKernel) | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | cudaOpenMP | 0_Introduction | B: OpenMP host runtime (not part of the toolchain) | runtime, openmp | out of scope | - | not run | - | - | - | not run |
 | fp16ScalarProduct | 0_Introduction | A | runtime, fp16 | built | - | exit 0 (2 launches) | none | exit 0 and `&&&& fp16ScalarProduct PASSED` (the native and intrinsic results agree; on the null device both are 0, so PASSED there means nothing) | `bin/fp16ScalarProduct` | passed its own check, rc 0 |
@@ -389,7 +393,7 @@ Runtime features:
 | simpleCubemapTexture | 0_Introduction | A | runtime, texture, 3d-memcpy | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMalloc3DArray`, `cudaMemcpy3D` | not run | - | - | - | not run |
 | simpleCUDA2GL | 0_Introduction | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | simpleDrvRuntime | 0_Introduction | B: driver API (cuModuleLoadData, cuLaunchKernel) | driver-api, runtime | out of scope | - | not run | - | - | - | not run |
-| simpleHyperQ | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (0 launches) | none | exit 0 only if `a[0] >= total_clocks`: the `sum` kernel adds up the clocks that 32 `kernel_A`/`kernel_B` launches spun. All three kernels take `clock_t` and do not resolve: the device symbols are `_Z3sumPli`, `_Z8kernel_APll` and `_Z8kernel_BPll`, the host registers `_Z3sumPmi`, `_Z8kernel_APmm` and `_Z8kernel_BPmm` | `bin/simpleHyperQ` | failed, rc 1: no kernel ran (`has no device code in this process` for all 65 launches), so the sum stays 0; `Measured time for sample = 0.000s` |
+| simpleHyperQ | 0_Introduction | A | runtime, event-timing | built | - | exit 1 (65 launches) | none | exit 0 only if `a[0] >= total_clocks`: the `sum` kernel adds up the clocks that 32 `kernel_A`/`kernel_B` launches spun. All three kernels take `clock_t`: the device symbols are `_Z3sumPli`, `_Z8kernel_APll` and `_Z8kernel_BPll`, the host registers `_Z3sumPmi`, `_Z8kernel_APmm` and `_Z8kernel_BPmm`; from build c3b2c27ee794 the shim matches them (in a393c9335820 none resolved) | `bin/simpleHyperQ` | failed, rc 1: no kernel ran (`has no device code in this process` for all 65 launches), so the sum stays 0; `Measured time for sample = 0.000s` |
 | simpleIPC | 0_Introduction | B: cudaIpc* between forked processes (Linux/Windows only) | ipc, multi-process | out of scope | - | not run | - | - | - | not run |
 | simpleLayeredTexture | 0_Introduction | A | runtime, texture, 3d-memcpy | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMalloc3DArray`, `cudaMemcpy3D` | not run | - | - | - | not run |
 | simpleMPI | 0_Introduction | B: MPI | mpi | out of scope | - | not run | - | - | - | not run |
