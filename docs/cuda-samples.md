@@ -68,9 +68,10 @@ Things the null-device runs show that matter for the card:
   (`_ZL14timedReductionPKfPfPm`). The shim cannot match the two names, and `cudaLaunch` reports "has no device code
   in this process". The sample checks no launch error and exits 0. `simpleHyperQ` has the same mismatch
   (`_Z8kernel_APmm`, a `clock_t` parameter): none of its 3 kernels resolves, and it exits 1.
-- **Three samples waive by design, and will on the card too.** The shim reports `cudaDevAttrCooperativeLaunch` 0, so
-  `simpleAWBarrier` and `reductionMultiBlockCG` exit 2. It reports `cudaDevAttrCanMapHostMemory` 0, so
-  `simpleZeroCopy` exits 0 before any launch.
+- **Four samples waive by design, and will on the card too.** The shim reports `cudaDevAttrCooperativeLaunch` 0, so
+  `simpleAWBarrier` and `reductionMultiBlockCG` exit 2. It reports no managed memory, so
+  `conjugateGradientMultiBlockCG` prints `Unified Memory not supported on this device` and exits 2. It reports
+  `cudaDevAttrCanMapHostMemory` 0, so `simpleZeroCopy` exits 0 before any launch.
 - **`simpleAssert` tests nothing on macOS.** It exits 0 on `uname` "Darwin" before its first CUDA call.
 - **`eigenvalues` stops at a launch with a zero grid.** The grid size comes from a device result, which is 0 on the
   null device, and the shim refuses the launch (`invalid configuration argument`). On the card this path depends on
@@ -196,9 +197,19 @@ Each row of the table gives the specific reason.
      - `cudaErrorNotReady` is never returned: a timed event is complete once its record returns.
      - Resolution is the host clock's (nanoseconds), not NVIDIA's 0.5 microseconds.
 
-     The error cases follow the CUDA 13.0 header: an event made with `cudaEventDisableTiming`, or never recorded, gives
-     `cudaErrorInvalidResourceHandle`; so does one recorded only into a stream capture once the capture has ended
-     (a captured record is not an eager one), and while the capture runs it gives `cudaErrorCapturedEvent`.
+     Two error cases are the ones the CUDA 13.0 header states: an event made with `cudaEventDisableTiming`, or never
+     recorded, gives `cudaErrorInvalidResourceHandle`. Two are the shim's own choice, since the header says nothing
+     about captures: an event recorded only into a stream capture gives `cudaErrorCapturedEvent` while that capture
+     runs (as `cudaEventSynchronize` does here), and `cudaErrorInvalidResourceHandle` once it has ended, because a
+     captured record is not an eager one.
+
+     The wait inside a timed `cudaEventRecord` is libicuda's `tinynv_event_sync`, the same as
+     `cudaEventSynchronize`. It takes the driver's library lock (`WITH_LOCK`, `libicuda/src/drv/tinynv.c`). While it
+     waits for the compute timeline it gives the lock up and yields after the first 50 microseconds of each poll
+     (`tinynv_exec_wait`, `libicuda/src/exec/timeline.c`), so other threads' driver calls run in between. While it
+     waits for the copy channel (`exi_ce_wait`) it keeps the lock, so other threads' driver calls wait. Each of the
+     two waits gives up after 30 s: the record then fails with `cudaErrorLaunchFailure`, which is sticky, as a failed
+     `cudaEventSynchronize` is.
    - `cudaDriverGetVersion` reports `CUDART_VERSION` of the headers the shim was built against (13000), the same
      number as `cudaRuntimeGetVersion`. There is no NVIDIA driver: libicuda is linked into the same binary as the
      runtime, so the CUDA version the "driver" serves is the runtime's. It is not a capability claim beyond what the
@@ -473,7 +484,7 @@ Runtime features:
 | BlackScholes_nvrtc | 5_Domain_Specific | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | convolutionFFT2D | 5_Domain_Specific | B: cuFFT | cufft | out of scope | - | not run | - | - | - | not run |
 | dwtHaar1D | 5_Domain_Specific | A | runtime | built | - | exit 0 (3 launches) | none | `Test success!`; it exits 0 after `Test failure!` too | `bin/dwtHaar1D` | passed its own check, rc 0 |
-| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The shim logs `__cudaRegisterVar(kColorMetric)` as a stub; the sample never copies to it from the host | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), although the shim logged that `kColorMetric` is a stub |
+| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The sample never copies to its `__constant__ kColorMetric` from the host; the null-device log of 75906e72ec78 has no `__cudaRegisterVar` line (the variable is registered, not stubbed) | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), with build c454a3bca902, which logged `kColorMetric` as a stub |
 | fastWalshTransform | 5_Domain_Specific | A | runtime | built | - | exit 0 (22 launches) | none | `Test passed`; it exits 0 after `Test failed!` too | `bin/fastWalshTransform` | passed its own check, rc 0 |
 | FDTD3d | 5_Domain_Specific | A | runtime, symbols, event-timing | built | - | exit 1 (5 launches) | none | not yet stated | `bin/FDTD3d` | not yet run |
 | fluidsGL | 5_Domain_Specific | B: cuFFT and OpenGL/GLUT | cufft, opengl, glut | out of scope | - | not run | - | - | - | not run |
