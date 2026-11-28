@@ -98,8 +98,8 @@ with a message if the binary, the output directory or the socket is missing.
 ## Reference results
 
 Hardware: Mac15,9 (M3 Max) + RTX 3060 (GA106) + Razer Core X V2. Run on the card 2026-11-28 at iCuda a9110c2 (the
-binaries carry `icuda a9110c24b787`), through the resident LaunchAgent, one run each
-(logs: `~/icuda-card-logs/icuda-hello/20261128-131159`, runs H1 and S1). The binaries were started by the card-run
+binaries carry `icuda a9110c24b787`), through the resident LaunchAgent, `hello_cuda` once and `sm_map` twice
+(logs: `~/icuda-card-logs/icuda-hello/20261128-131159`, runs H1, S1 and S2). The binaries were started by the card-run
 harness, not through `run.sh`: an empty environment with `TINYNV_SOCKET` and `TINYNV_FW_DIR` set (the firmware of
 another checkout), `TINYGPU_APP` pointing at a path that does not exist, and no `nice`.
 
@@ -113,8 +113,12 @@ OK
 
 `sm_map`: `multiProcessorCount: 28`, `distinct SM ids: 28`, `max SM id: 27`. The 4096 tiles were spread over the 28
 SMs unevenly, from 114 tiles (SM 23) to 189 tiles (SM 24); an even split would be 146. Each run took about 5 s of
-wall time (not split into start-up and compute). Which SM gets which tile is up to the card; only one run was made, so
-whether the picture repeats from run to run is not known.
+wall time (not split into start-up and compute). Which SM gets which tile is up to the card, and it changes from run
+to run: a second run (S2) gave a byte-identical `mandelbrot.ppm` and a different `sm_map.ppm`. Of the 3531 tiles that
+are not entirely inside the set, 174 had the same SM in both runs (chance would give about 126), and every SM's tile
+count differed (S2: 106 to 206).
+
+![sm_map from run S1: each 16x16 tile is coloured by the SM that computed it](sm_map.png)
 
 ## Notes
 
