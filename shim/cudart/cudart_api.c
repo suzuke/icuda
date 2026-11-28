@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "icudart.h"
 
 
@@ -132,7 +133,7 @@ cudaError_t cudaStreamSynchronize(cudaStream_t h) {
 
 
 #define ICUDART_EVENT_MAGIC 0x69436576u
-typedef struct { uint32_t magic; tinynv_event_t nv; unsigned flags; unsigned long cap; } event_t;
+typedef struct { uint32_t magic; tinynv_event_t nv; unsigned flags; unsigned long cap; int stamped; uint64_t ns; } event_t;
 static pthread_mutex_t g_elock = PTHREAD_MUTEX_INITIALIZER;
 static event_t **g_events; static size_t g_nevents, g_ecap;
 static event_t *event_get(cudaEvent_t h) {
@@ -181,16 +182,28 @@ cudaError_t cudaEventDestroy(cudaEvent_t h) {
   free(ev);
   return icudart_status(st, 0, "cudaEventDestroy");
 }
+static uint64_t now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 cudaError_t cudaEventRecord(cudaEvent_t h, cudaStream_t sh) {
   cudaError_t e = icudart_enter();
   icudart_stream_t *s;
   if (e || (e = icudart_stream(sh, &s))) return e;
   event_t *ev = event_get(h);
   if (!ev) return icudart_err(cudaErrorInvalidResourceHandle);
+  ev->stamped = 0;
   if (icudart_capturing(s)) { ev->cap = icudart_capture_id(s); return cudaSuccess; }
   if (s->legacy && (e = icudart_capture_legacy_work())) return e;
   ev->cap = 0;
-  return icudart_status(tinynv_event_record(ev->nv, s->nv), 1, "cudaEventRecord");
+  if ((e = icudart_status(tinynv_event_record(ev->nv, s->nv), 1, "cudaEventRecord"))) return e;
+  if (ev->flags & cudaEventDisableTiming) return cudaSuccess;
+  icudart_count_sync();
+  if ((e = icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventRecord (a timed event waits for its work)"))) return e;
+  ev->ns = now_ns();
+  ev->stamped = 1;
+  return cudaSuccess;
 }
 cudaError_t cudaStreamWaitEvent(cudaStream_t sh, cudaEvent_t h, unsigned flags) {
   cudaError_t e = icudart_enter();
@@ -212,6 +225,24 @@ cudaError_t cudaEventSynchronize(cudaEvent_t h) {
   icudart_count_sync();
   ICUDART_TRACE("eventSynchronize %p", (void *)h);
   return icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventSynchronize");
+}
+cudaError_t cudaEventElapsedTime(float *ms, cudaEvent_t start, cudaEvent_t end) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  if (!ms) return icudart_err(cudaErrorInvalidValue);
+  event_t *a = event_get(start), *b = event_get(end);
+  if (!a || !b) return icudart_err(cudaErrorInvalidResourceHandle);
+  if ((a->flags | b->flags) & cudaEventDisableTiming) {
+    icudart_log("cudaEventElapsedTime: an event made with cudaEventDisableTiming has no time");
+    return icudart_err(cudaErrorInvalidResourceHandle);
+  }
+  if (icudart_capture_active(a->cap) || icudart_capture_active(b->cap)) return icudart_err(cudaErrorCapturedEvent);
+  if (!a->stamped || !b->stamped) {
+    icudart_log("cudaEventElapsedTime: an event was not recorded outside a capture (or its record failed)");
+    return icudart_err(cudaErrorInvalidResourceHandle);
+  }
+  *ms = (float)(((double)b->ns - (double)a->ns) / 1e6);
+  return cudaSuccess;
 }
 
 

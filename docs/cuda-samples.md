@@ -164,6 +164,23 @@ Each row of the table gives the specific reason.
      forms, so they differ for NaN inputs.
 
    Differences from upstream in what the runtime answers (the shim, not NVIDIA's libcudart):
+   - `cudaEventElapsedTime` is not GPU time. The driver takes no timestamp on the GPU when an event completes (an
+     event is a point on the driver's timeline; `tinynv_event_elapsed` refuses, `libicuda/src/drv/tinynv.c`). So
+     `cudaEventRecord` of an event made without `cudaEventDisableTiming` waits until the event has completed and then
+     reads the host's monotonic clock (`CLOCK_MONOTONIC`). `cudaEventElapsedTime(ms, start, end)` is end's reading
+     minus start's, in milliseconds. That differs from NVIDIA's in four ways:
+     - Each reading lags the GPU's completion by the host's polling and wake-up latency, and the two lags need not be
+       equal. The interval also includes the host time to submit the work between the two records, because the GPU
+       is idle from start's completion until that work arrives. For short intervals these dominate.
+     - Each timed record is a synchronisation point: work recorded around it on other streams does not overlap
+       with it, so samples that time overlapping streams (`simpleMultiCopy`, `simpleHyperQ`, `simpleStreams`)
+       measure serialised work. Events made with `cudaEventDisableTiming` (all of ggml-cuda's) do not wait.
+     - `cudaErrorNotReady` is never returned: a timed event is complete once its record returns.
+     - Resolution is the host clock's (nanoseconds), not NVIDIA's 0.5 microseconds.
+
+     The error cases follow the CUDA 13.0 header: an event made with `cudaEventDisableTiming`, or never recorded, gives
+     `cudaErrorInvalidResourceHandle`; so does one recorded only into a stream capture once the capture has ended
+     (a captured record is not an eager one), and while the capture runs it gives `cudaErrorCapturedEvent`.
    - `cudaDriverGetVersion` reports `CUDART_VERSION` of the headers the shim was built against (13000), the same
      number as `cudaRuntimeGetVersion`. There is no NVIDIA driver: libicuda is linked into the same binary as the
      runtime, so the CUDA version the "driver" serves is the runtime's. It is not a capability claim beyond what the

@@ -29,7 +29,7 @@ struct tinynv_graph { uint32_t magic; int n; };
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct tinynv_device g_dev = { MAGIC_DEV };
 static int g_mode_null, g_mode_initfail, g_mode_graph, g_mode_slow, g_fail_next_sync;
-static _Atomic int g_init_calls, g_module_loads, g_event_destroys, g_bad;
+static _Atomic int g_init_calls, g_module_loads, g_event_destroys, g_event_syncs, g_bad;
 static char g_err[256] = "";
 
 
@@ -435,7 +435,17 @@ tinynv_status_t tinynv_event_record(tinynv_event_t e, tinynv_stream_t s) {
   pthread_mutex_unlock(&g_lock);
   return ok ? event_ok(e) : bad("event_record: unknown stream");
 }
-tinynv_status_t tinynv_event_sync(tinynv_event_t e) { return event_ok(e); }
+tinynv_status_t tinynv_event_sync(tinynv_event_t e) {
+  tinynv_status_t st = event_ok(e);
+  if (st != TINYNV_OK) return st;
+  atomic_fetch_add(&g_event_syncs, 1);
+  pthread_mutex_lock(&g_lock);
+  int fail = g_fail_next_sync;
+  g_fail_next_sync = 0;
+  pthread_mutex_unlock(&g_lock);
+  if (fail) { snprintf(g_err, sizeof g_err, "mock: the queue died (mock_fail_next_sync)"); return TINYNV_ERR_DRIVER; }
+  return TINYNV_OK;
+}
 tinynv_status_t tinynv_event_query(tinynv_event_t e, int *c) { *c = 1; return event_ok(e); }
 tinynv_status_t tinynv_event_destroy(tinynv_event_t e) {
   pthread_mutex_lock(&g_lock);
@@ -474,6 +484,7 @@ int mock_bad(void) { return atomic_load(&g_bad); }
 int mock_init_calls(void) { return atomic_load(&g_init_calls); }
 int mock_module_loads(void) { return atomic_load(&g_module_loads); }
 int mock_event_destroys(void) { return atomic_load(&g_event_destroys); }
+int mock_event_syncs(void) { return atomic_load(&g_event_syncs); }
 int mock_stream_is_legacy(tinynv_stream_t s) { pthread_mutex_lock(&g_lock); int r = stream_ok(s) && s->legacy; pthread_mutex_unlock(&g_lock); return r; }
 int mock_any_recording(void) {
   int r = 0;

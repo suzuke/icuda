@@ -39,9 +39,10 @@ cudaStreamCreate|complete|cudaStreamCreateWithFlags with cudaStreamDefault
 cudaStreamDestroy|complete|refused while capturing
 cudaStreamSynchronize|complete|legacy, per-thread and created streams (H2); refused inside a capture
 cudaStreamWaitEvent|partial|the driver's stream wait; cudaEventWaitExternal and joining a capture from a non-capturing stream are NotSupported
-cudaEventCreateWithFlags|partial|DisableTiming and BlockingSync; Interprocess is NotSupported; timing is not offered
+cudaEventCreateWithFlags|partial|DisableTiming and BlockingSync; Interprocess is NotSupported; without DisableTiming each record waits for its work (see cudaEventElapsedTime)
 cudaEventCreate|partial|cudaEventCreateWithFlags with cudaEventDefault
-cudaEventRecord|complete|records into a capture when its stream captures
+cudaEventRecord|partial|records into a capture when its stream captures; an event made without DisableTiming waits for its work and takes a host monotonic timestamp, so that record is synchronous
+cudaEventElapsedTime|partial|difference of host monotonic times taken when cudaEventRecord saw each event complete, not GPU timestamps; never NotReady (a timed record has completed); DisableTiming, never recorded or recorded only into a capture: InvalidResourceHandle; under a running capture: CapturedEvent
 cudaEventSynchronize|complete|CapturedEvent while its capture is running
 cudaEventDestroy|complete|destroys the driver's event (L3)
 cudaDeviceSynchronize|complete|every stream; refused inside a capture
