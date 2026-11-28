@@ -378,6 +378,12 @@ void __cudaRegisterVar(void **hh, char *hv, char *dv, const char *n, int ext, si
   pthread_mutex_unlock(&g_vlock);
 }
 
+static const char *static_name(const char *n) {
+  if (strncmp(n, "_ZL", 3) || n[3] < '1' || n[3] > '9') return NULL;
+  char *end;
+  unsigned long len = strtoul(n + 3, &end, 10);
+  return strlen(end) == len ? end : NULL;
+}
 cudaError_t icudart_symbol(const void *sym, uint64_t *base, size_t *size) {
   pthread_mutex_lock(&g_vlock);
   const var_t *v = NULL;
@@ -393,6 +399,8 @@ cudaError_t icudart_symbol(const void *sym, uint64_t *base, size_t *size) {
   tinynv_devptr_t a = 0;
   size_t got = 0;
   tinynv_status_t st = tinynv_get_global(v->h->mod, v->name, &a, &got);
+  const char *bare = static_name(v->name);
+  if (st == TINYNV_ERR_INVALID && bare) st = tinynv_get_global(v->h->mod, bare, &a, &got);
   pthread_mutex_unlock(&g_vlock);
   if (st == TINYNV_ERR_INVALID) {
     icudart_log("symbol '%s': %s", name, tinynv_last_error());

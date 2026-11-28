@@ -13,7 +13,7 @@ void __cudaRegisterFatBinaryEnd(void **h);
 void __cudaUnregisterFatBinary(void **h);
 void __cudaRegisterVar(void **h, char *hv, char *dv, const char *n, int ext, size_t s, int c, int g);
 
-static char v16, v8_as_16, missing_v, unregistered;
+static char v16, v8_as_16, missing_v, unregistered, static_v16, static_bad;
 static void **g_mod;
 static void register_vars(void) {
   make_fatbin();
@@ -21,6 +21,8 @@ static void register_vars(void) {
   __cudaRegisterVar(g_mod, &v16, (char *)"v16", "v16", 0, 16, 0, 0);
   __cudaRegisterVar(g_mod, &v8_as_16, (char *)"w8", "w8", 0, 16, 1, 0);
   __cudaRegisterVar(g_mod, &missing_v, (char *)"missing_v1", "missing_v1", 0, 4, 0, 0);
+  __cudaRegisterVar(g_mod, &static_v16, (char *)"_ZL3v16", "_ZL3v16", 0, 16, 0, 0);
+  __cudaRegisterVar(g_mod, &static_bad, (char *)"_ZL4v16", "_ZL4v16", 0, 16, 0, 0);
   __cudaRegisterFatBinaryEnd(g_mod);
 }
 static int same16(const unsigned char *want) {
@@ -92,6 +94,16 @@ static int refusals(void) {
   (void)cudaGetLastError();
   return 0;
 }
+static int internal_linkage(void) {
+  register_vars();
+  unsigned char a[16];
+  for (int i = 0; i < 16; i++) a[i] = (unsigned char)(0x70 + i);
+  CHECK(cudaMemcpyToSymbol(&static_v16, a, 16, 0, cudaMemcpyHostToDevice) == cudaSuccess, "a static variable, registered as _ZL3v16");
+  CHECK(same16(a), "it is the device's v16");
+  CHECK(cudaMemcpyToSymbol(&static_bad, a, 16, 0, cudaMemcpyHostToDevice) == cudaErrorInvalidSymbol, "_ZL4v16 does not spell a name");
+  (void)cudaGetLastError();
+  return 0;
+}
 static int forgotten_on_unregister(void) {
   register_vars();
   unsigned char a[16] = { 0 };
@@ -108,6 +120,7 @@ static const shim_case_t cases[] = {
   { "device_to_device", "symbols", RED, device_to_device },
   { "bounds", "symbols", RED, bounds },
   { "refusals", "symbols", RED, refusals },
+  { "internal_linkage", "symbols", RED, internal_linkage },
   { "forgotten_on_unregister", "symbols", RED, forgotten_on_unregister },
 };
 int main(int argc, char **argv) {

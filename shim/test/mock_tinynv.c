@@ -472,7 +472,7 @@ tinynv_status_t tinynv_get_global(tinynv_module_t m, const char *name, tinynv_de
   if (!name || !addr || !size) return bad("get_global: no name or answer pointer");
   size_t len = strlen(name), d = len;
   while (d && name[d - 1] >= '0' && name[d - 1] <= '9') d--;
-  if (strstr(name, "missing") || d == len || len >= sizeof m->gname[0]) {
+  if (strstr(name, "missing") || !strncmp(name, "_ZL", 3) || d == len || len >= sizeof m->gname[0]) {
     snprintf(g_err, sizeof g_err, "mock: no global named '%s' in this module", name);
     return TINYNV_ERR_INVALID;
   }
