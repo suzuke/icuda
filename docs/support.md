@@ -4,7 +4,7 @@ iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner 
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
 checked.
 
-Last updated 2026-11-25.
+Last updated 2026-11-28.
 
 ## Tested
 
@@ -59,6 +59,43 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
   untested. The from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) has been validated in a clean clone on the
   test machine (setup, make, gate, pipeline build steps); it has not been walked on a fresh macOS account or machine.
+- Kernels are paired by mangled name between the device code (nvcc in the pinned image, Linux arm64) and the host
+  code (clang, macOS arm64). The shim looks a kernel up by its exact name, then a static (`_ZL`) name as `_Z`, then
+  by demangled name with `long long` read as `long`, and refuses a demangled match that finds two kernels. Measured
+  with the pinned nvcc and clang on a probe kernel per type: `int64_t`, `uint64_t`, `off_t`, `ino_t`, `int_fast64_t`
+  and `int_least64_t` are `long long` (`unsigned long long`) on macOS and `long` (`unsigned long`) on Linux, which
+  the third step pairs. `size_t`, `ptrdiff_t`, `intptr_t`, `time_t` and `intmax_t` mangle the same on both sides.
+- `clock_t` is `unsigned long` in device code, as on the macOS host, not `long` as in a stock Linux device compile:
+  `toolchain/tinycc` puts `toolchain/device-include` first on nvcc's include path, and its `bits/types/clock_t.h`
+  replaces glibc's. A kernel taking `clock_t` then has one name on both sides. Device arithmetic and comparisons on
+  `clock_t` are unsigned. Overloads `k(clock_t *)` and `k(uint64_t *)` are one function in device code and fail to
+  build (`function "k" has already been defined`); `k(clock_t *)` and `k(unsigned long long *)` build and launch
+  their own kernels. `make test` runs only the offline checks of `toolchain/test/clock-t-test.sh` (the nvcc command
+  `toolchain/tinycc` prints and the header); the checks that compile with nvcc need Docker and run with
+  `make test-clock-t`.
+- Three scripts call nvcc directly and do not get `toolchain/device-include`: `toolchain/build-cubins.sh:65`,
+  `toolchain/spike-cubin.sh:31` and `toolchain/build-driver-fixtures.sh:50` (the commands of
+  `toolchain/driver-fixtures.manifest`). It changes nothing today: no source that `build-cubins.sh` or the fixture
+  manifest compiles uses `clock_t`, and all their kernels are `extern "C"`, so no name is mangled.
+  `spike-cubin.sh` compiles any file it is given, but writes a bare cubin that no clang host object embeds, so no
+  host name is paired with it.
+- Known limit: a kernel whose parameters or template arguments include a type whose size or 32-bit sign differs
+  between the two has two different names. Measured examples (macOS / Linux): `int_fast16_t` `short` / `long`,
+  `int_fast32_t` `int` / `long`, `uint_fast16_t` `unsigned short` / `unsigned long`, `uint_fast32_t`
+  `unsigned int` / `unsigned long`, `suseconds_t` `int` / `long`, `dev_t` `int` / `unsigned long`, `mode_t`
+  `unsigned short` / `unsigned int`, `nlink_t` `unsigned short` / `unsigned int`, `wint_t` `int` / `unsigned int`,
+  `wctype_t`, `fsblkcnt_t` and `fsfilcnt_t` `unsigned int` / `unsigned long`, `speed_t` and `tcflag_t`
+  `unsigned long` / `unsigned int`. The list is not complete. Such a kernel fails at launch with "has no device code
+  in this process", unless its host name, with `long long` read as `long`, is the device name of another kernel of
+  the same file: then the shim launches that kernel. Measured: with `k(int_fast32_t *, int64_t)` beside
+  `k(int *, long)`, the host registers `_Z1kPix` for the first, whose device code is `_Z1kPll`, and the launch runs
+  `_Z1kPil`, the second kernel's code.
+- Known limit: three types have one name on both sides but differ between them, and a kernel that takes one pairs by
+  name with no error. `char` is signed on the host and unsigned in device code (`c` on both sides), and so is
+  `wchar_t` (`w`, 4 bytes on both). `long double` (`e` on both) is 8 bytes on the host; in device code nvcc warns
+  `'long double' is treated as 'double' in device code`, passes a `long double` parameter as `.f64` and steps a
+  `long double *` by 8 bytes, but `sizeof(long double)` is 16 there, and `struct { long double a; int b; }` is a
+  24-byte parameter aligned to 16 in device code against 16 bytes aligned to 8 on the host.
 - `GGML_CUDA_GRAPH_OPT=1` is not supported. It captures CUDA graphs across concurrent streams
   (`ggml-cuda.cu:5688` in the pinned llama.cpp), and the shim refuses a cross-stream capture with
   `cudaErrorNotSupported` (`shim/cudart/graph.c:155`). Leave it unset.

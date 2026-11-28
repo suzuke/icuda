@@ -10,13 +10,15 @@
 # reproduced = rebuilt on 2026-11-20 by toolchain/build-ggml-cuda.sh --only (tinycc, digest-pinned image) with the
 #   command below and byte-identical to the observed hash: acc.cu and template-instances/mmq-instance-q4_0.cu (a
 #   determinism sample; the other 206 were not rebuilt, to keep CPU load off a shared machine).
+# The command gained -I/icuda-include in 63cdedafd547 (clock_t, docs/support.md); acc.cu, arange.cu, set.cu and
+#   mmf.cu rebuilt with it by toolchain/tinycc on 2026-11-28 match their rows byte for byte.
 # A rebuild by toolchain/build-ggml-cuda.sh --arch sm_86 writes <out>/sm_86/fatbin/<base>.fatbin and fatbins.sha256;
 # toolchain/verify-cubins.sh --fatbins <dir> compares either naming against this list. A full match turns these rows into
 # reproduced (edit the status column in a reviewed commit); a mismatch means nvcc output is not reproducible across the
 # two runs, or the inputs differed, and the rebuilt set becomes the reference only after review.
 #
-# Build command per TU (inside the pinned image; ggml tree mounted read-only at /ggml):
-#   nvcc --fatbin -gencode arch=compute_86,code=sm_86 --extended-lambda --expt-relaxed-constexpr
+# Build command per TU (pinned image; ggml read-only at /ggml, toolchain/device-include at /icuda-include):
+#   nvcc --fatbin -gencode arch=compute_86,code=sm_86 --extended-lambda --expt-relaxed-constexpr -I/icuda-include
 #        -I/ggml/include -I/ggml/src -I/ggml/src/ggml-cuda
 #        -DGGML_CUDA_FORCE_MMQ -DGGML_CUDA_NO_VMM -DGGML_CUDA_USE_GRAPHS -DNDEBUG -DGGML_CUDA_FA_<K>_<V>=1 (64 pairs of
 #        F16 Q4_0 Q4_1 Q5_0 Q5_1 Q8_0 BF16 F8_E4M3) -o /out/<base>.fatbin /ggml/src/ggml-cuda/<tu>

@@ -355,6 +355,11 @@ test-toolchain:
 	bash toolchain/test/fetch-model-test.sh
 	bash toolchain/test/fetch-llmc-test.sh
 	bash toolchain/test/build-llmc-test.sh
+	bash toolchain/test/clock-t-test.sh
+
+
+test-clock-t:
+	ICUDA_CUDA_HOME="$(abspath $(CUDA_INC)/..)" bash toolchain/test/clock-t-test.sh --nvcc
 
 
 gate:
@@ -438,7 +443,7 @@ clean:
 	if [ -n "$$(git ls-files -- "$$b" 2>/dev/null)" ]; then echo "clean: refusing B='$$b': git tracks files under it" >&2; exit 1; fi; \
 	echo "rm -rf -- $$b"; rm -rf -- "$$b"
 
-.PHONY: all libicuda drv-tests fuzz-d test test-record test-toolchain test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench bench-decode clean
+.PHONY: all libicuda drv-tests fuzz-d test test-record test-toolchain test-clock-t test-red test-xport-red test-tsan test-asan analyze test-readonly test-card-mock bench bench-decode clean
 
 
 ifneq ($(filter-out clean,$(or $(MAKECMDGOALS),all)),)

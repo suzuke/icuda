@@ -11,6 +11,7 @@
 #        command line was the quoting bug
 #   M14  clang from ICUDA_LLVM_PREFIX, major version checked against the pin; M16 -ffile-prefix-map, no /opt/homebrew
 #   every argument travels as an array element: no word splitting of paths or flags
+#   nvcc sees toolchain/device-include first: clock_t is unsigned long, as in the macOS host compile (docs/support.md)
 #
 # Usage: tinycc <src.cu> -o <out.o> [-I<dir>]... [-D<macro>]... [-std=<std>] [--dry-run]
 # Environment (build-ggml-cuda.sh sets all of these):
@@ -25,7 +26,7 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 src="" out="" std="-std=c++17"
 hostI=() devI=() defs=()
 while [ $# -gt 0 ]; do
@@ -48,7 +49,7 @@ icb_not_root
 : "${ICUDA_COMPAT_H:=$ICB_ROOT/shim/include/icudart_compat.h}"
 : "${ICUDA_FATBIN_DIR:?set ICUDA_FATBIN_DIR}" "${ICUDA_CUDA_HOME:?set ICUDA_CUDA_HOME}" "${ICUDA_COMPAT_H:?set ICUDA_COMPAT_H}"
 GMAC=$ICUDA_GGML_DIR
-icb_mountable "$GMAC"; icb_mountable "$ICUDA_FATBIN_DIR"
+icb_mountable "$GMAC"; icb_mountable "$ICUDA_FATBIN_DIR"; icb_mountable "$ICB_DIR/device-include"
 case "$src" in "$GMAC"/*) rel=${src#"$GMAC"/};; *) icb_die "$src is not inside ICUDA_GGML_DIR=$GMAC (the only tree nvcc sees)";; esac
 case "/$rel/" in */../*) icb_die "source path with ..: $src";; esac
 base=$(basename "$src" .cu)
@@ -75,8 +76,8 @@ if [ "$ICB_DRY" = 1 ]; then stage='<mktemp -d>'; else
   stage=$(mktemp -d "$ICUDA_FATBIN_DIR/.stage.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
 fi
-icb_container -v "$GMAC:/ggml:ro" -v "$stage:/out" -- /usr/local/cuda/bin/nvcc \
-  --fatbin "${gen[@]}" --extended-lambda --expt-relaxed-constexpr ${devI[@]+"${devI[@]}"} ${defs[@]+"${defs[@]}"} \
+icb_container -v "$GMAC:/ggml:ro" -v "$ICB_DIR/device-include:/icuda-include:ro" -v "$stage:/out" -- /usr/local/cuda/bin/nvcc \
+  --fatbin "${gen[@]}" --extended-lambda --expt-relaxed-constexpr -I/icuda-include ${devI[@]+"${devI[@]}"} ${defs[@]+"${defs[@]}"} \
   -o "/out/$base.fatbin" "/ggml/$rel" >&2
 if [ "$ICB_DRY" != 1 ]; then
   # a fatbin and nothing else (magic 0xBA55ED50, little-endian), or nothing is embedded
