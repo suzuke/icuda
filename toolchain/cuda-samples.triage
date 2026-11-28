@@ -1,0 +1,198 @@
+# New file (no upstream origin).
+0_Introduction/asyncAPI	A	runtime,event-timing	asyncAPI.cu	-
+0_Introduction/clock	A	runtime	clock.cu	-
+0_Introduction/clock_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API (cuModuleLoadData, cuLaunchKernel)
+0_Introduction/cudaOpenMP	B	runtime,openmp	-	OpenMP host runtime (not part of the toolchain)
+0_Introduction/fp16ScalarProduct	A	runtime,fp16	fp16ScalarProduct.cu	-
+0_Introduction/matrixMul	A	runtime,event-timing	matrixMul.cu	-
+0_Introduction/matrixMul_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+0_Introduction/matrixMulDrv	B	driver-api	-	driver API (cuInit, cuModuleLoad, cuLaunchKernel)
+0_Introduction/matrixMulDynlinkJIT	B	driver-api	-	driver API loaded at run time from libcuda (dlopen), PTX JIT
+0_Introduction/mergeSort	A	runtime	mergeSort.cu main.cpp mergeSort_host.cpp mergeSort_validate.cpp	-
+0_Introduction/simpleAssert	A	runtime,device-assert	simpleAssert.cu	upstream drops -DNDEBUG from the CUDA flags; tinycc's host half keeps it (nvcc does not get it)
+0_Introduction/simpleAssert_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+0_Introduction/simpleAtomicIntrinsics	A	runtime,atomics	simpleAtomicIntrinsics.cu simpleAtomicIntrinsics_cpu.cpp	-
+0_Introduction/simpleAtomicIntrinsics_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+0_Introduction/simpleAttributes	A	runtime,stream-attrs	simpleAttributes.cu	-
+0_Introduction/simpleAWBarrier	A	runtime,coop-launch,occupancy,async-copy	simpleAWBarrier.cu	-
+0_Introduction/simpleCallback	A	runtime,host-callback,host-threads	simpleCallback.cu multithreading.cpp	-
+0_Introduction/simpleCooperativeGroups	A	runtime	simpleCooperativeGroups.cu	-
+0_Introduction/simpleCubemapTexture	A	runtime,texture,3d-memcpy	simpleCubemapTexture.cu	-
+0_Introduction/simpleCUDA2GL	B	opengl,glut	-	OpenGL/GLUT window
+0_Introduction/simpleDrvRuntime	B	driver-api,runtime	-	driver API (cuModuleLoadData, cuLaunchKernel)
+0_Introduction/simpleHyperQ	A	runtime,event-timing	simpleHyperQ.cu	-
+0_Introduction/simpleIPC	B	ipc,multi-process	-	cudaIpc* between forked processes (Linux/Windows only)
+0_Introduction/simpleLayeredTexture	A	runtime,texture,3d-memcpy	simpleLayeredTexture.cu	-
+0_Introduction/simpleMPI	B	mpi	-	MPI
+0_Introduction/simpleMultiCopy	A	runtime,event-timing	simpleMultiCopy.cu	-
+0_Introduction/simpleMultiGPU	A	runtime	simpleMultiGPU.cu	runs on one GPU
+0_Introduction/simpleOccupancy	A	runtime,occupancy,event-timing	simpleOccupancy.cu	-
+0_Introduction/simpleP2P	B	multi-gpu,p2p	-	two GPUs with peer access (upstream min_gpus 2)
+0_Introduction/simplePitchLinearTexture	A	runtime,texture,pitched,event-timing	simplePitchLinearTexture.cu	-
+0_Introduction/simplePrintf	A	runtime,device-printf	simplePrintf.cu	-
+0_Introduction/simpleStreams	A	runtime,host-register,event-timing	simpleStreams.cu	-
+0_Introduction/simpleSurfaceWrite	A	runtime,texture,surface	simpleSurfaceWrite.cu	-
+0_Introduction/simpleTemplates	A	runtime	simpleTemplates.cu	-
+0_Introduction/simpleTexture	A	runtime,texture	simpleTexture.cu	-
+0_Introduction/simpleTexture3D	B	opengl,glut	-	OpenGL/GLUT window
+0_Introduction/simpleTextureDrv	B	driver-api	-	driver API
+0_Introduction/simpleVoteIntrinsics	A	runtime	simpleVoteIntrinsics.cu	-
+0_Introduction/simpleZeroCopy	A	runtime,mapped-host,host-register	simpleZeroCopy.cu	-
+0_Introduction/systemWideAtomics	B	managed,linux-only	-	upstream builds it on Linux x86_64 only (pageable memory access, HMM)
+0_Introduction/template	A	runtime	template.cu template_cpu.cpp	-
+0_Introduction/UnifiedMemoryStreams	B	openmp,cublas,managed	-	OpenMP host runtime (not part of the toolchain)
+0_Introduction/vectorAdd	A	runtime	vectorAdd.cu	-
+0_Introduction/vectorAdd_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+0_Introduction/vectorAddDrv	B	driver-api	-	driver API
+0_Introduction/vectorAddMMAP	B	driver-api	-	driver API virtual memory management (cuMemCreate, cuMemMap)
+1_Utilities/deviceQuery	B	runtime,driver-api	-	driver API (cuDeviceGetAttribute through helper_cuda_drvapi.h)
+1_Utilities/deviceQueryDrv	B	driver-api	-	driver API
+1_Utilities/topologyQuery	A	runtime,p2p	topologyQuery.cu	upstream CMake skips it on aarch64 hosts
+2_Concepts_and_Techniques/boxFilter	B	opengl,glut	-	OpenGL/GLUT window
+2_Concepts_and_Techniques/convolutionSeparable	A	runtime,symbols	convolutionSeparable.cu convolutionSeparable_gold.cpp main.cpp	-
+2_Concepts_and_Techniques/convolutionTexture	A	runtime,texture,symbols	convolutionTexture.cu convolutionTexture_gold.cpp main.cpp	-
+2_Concepts_and_Techniques/dct8x8	A	runtime,texture,pitched	dct8x8.cu BmpUtil.cpp DCT8x8_Gold.cpp	-
+2_Concepts_and_Techniques/EGLStream_CUDA_CrossGPU	B	egl,driver-api,multi-gpu	-	EGL streams, driver API, two GPUs
+2_Concepts_and_Techniques/EGLStream_CUDA_Interop	B	egl,driver-api	-	EGL streams and the driver API
+2_Concepts_and_Techniques/eigenvalues	A	runtime	bisect_large.cu bisect_small.cu bisect_util.cu gerschgorin.cpp main.cu matlab.cpp	-
+2_Concepts_and_Techniques/FunctionPointers	B	opengl,glut	-	OpenGL/GLUT window
+2_Concepts_and_Techniques/histogram	A	runtime	histogram256.cu histogram64.cu histogram_gold.cpp main.cpp	-
+2_Concepts_and_Techniques/imageDenoising	B	opengl,glut	-	OpenGL/GLUT window
+2_Concepts_and_Techniques/inlinePTX	A	runtime	inlinePTX.cu	-
+2_Concepts_and_Techniques/inlinePTX_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+2_Concepts_and_Techniques/interval	A	runtime,event-timing,func-attrs	interval.cu	-
+2_Concepts_and_Techniques/MC_EstimatePiInlineP	A	runtime,curand-device	src/main.cpp src/piestimator.cu src/test.cpp	cuRAND device API only (header-only curand_kernel.h)
+2_Concepts_and_Techniques/MC_EstimatePiInlineQ	B	curand	-	cuRAND host library (curandGetDirectionVectors32)
+2_Concepts_and_Techniques/MC_EstimatePiP	B	curand	-	cuRAND host library (curandCreateGenerator)
+2_Concepts_and_Techniques/MC_EstimatePiQ	B	curand	-	cuRAND host library (curandCreateGenerator)
+2_Concepts_and_Techniques/MC_SingleAsianOptionP	A	runtime,curand-device	src/main.cpp src/pricingengine.cu src/test.cpp	cuRAND device API only (header-only curand_kernel.h)
+2_Concepts_and_Techniques/particles	B	opengl,glut	-	OpenGL/GLUT window
+2_Concepts_and_Techniques/radixSortThrust	A	runtime,thrust,event-timing	radixSortThrust.cu	-
+2_Concepts_and_Techniques/reduction	A	runtime	reduction.cpp reduction_kernel.cu	-
+2_Concepts_and_Techniques/reductionMultiBlockCG	A	runtime,coop-launch,occupancy	reductionMultiBlockCG.cu	-
+2_Concepts_and_Techniques/scalarProd	A	runtime	scalarProd_cpu.cpp scalarProd.cu	-
+2_Concepts_and_Techniques/scan	A	runtime	main.cpp scan_gold.cpp scan.cu	-
+2_Concepts_and_Techniques/segmentationTreeThrust	A	runtime,thrust,event-timing	segmentationTree.cu	-
+2_Concepts_and_Techniques/shfl_scan	A	runtime,event-timing	shfl_scan.cu	-
+2_Concepts_and_Techniques/sortingNetworks	A	runtime	main.cpp bitonicSort.cu sortingNetworks_validate.cpp	-
+2_Concepts_and_Techniques/streamOrderedAllocation	A	runtime,mempool,event-timing	streamOrderedAllocation.cu	-
+2_Concepts_and_Techniques/streamOrderedAllocationIPC	B	ipc,multi-process,driver-api,mempool	-	memory-pool IPC between forked processes (Linux only), driver API
+2_Concepts_and_Techniques/streamOrderedAllocationP2P	B	multi-gpu,p2p,mempool	-	two GPUs with peer access (upstream min_gpus 2)
+2_Concepts_and_Techniques/threadFenceReduction	A	runtime,symbols	threadFenceReduction.cu	-
+2_Concepts_and_Techniques/threadMigration	B	driver-api	-	driver API (contexts moved between threads)
+3_CUDA_Features/bf16TensorCoreGemm	A	runtime,tensor-cores,async-copy,func-attrs,event-timing	bf16TensorCoreGemm.cu	includes cuda.h for types only, no driver calls
+3_CUDA_Features/binaryPartitionCG	A	runtime,occupancy	binaryPartitionCG.cu	-
+3_CUDA_Features/bindlessTexture	B	opengl,glut	-	OpenGL/GLUT window
+3_CUDA_Features/cdpAdvancedQuicksort	A	runtime,cdp,thrust,event-timing	cdpAdvancedQuicksort.cu cdpBitonicSort.cu	dynamic parallelism: device-side launches need -rdc and cudadevrt
+3_CUDA_Features/cdpBezierTessellation	A	runtime,cdp	BezierLineCDP.cu	dynamic parallelism: device-side launches need -rdc and cudadevrt
+3_CUDA_Features/cdpQuadtree	A	runtime,cdp,thrust	cdpQuadtree.cu	dynamic parallelism: device-side launches need -rdc and cudadevrt
+3_CUDA_Features/cdpSimplePrint	A	runtime,cdp,device-printf	cdpSimplePrint.cu	dynamic parallelism: device-side launches need -rdc and cudadevrt
+3_CUDA_Features/cdpSimpleQuicksort	A	runtime,cdp	cdpSimpleQuicksort.cu	dynamic parallelism: device-side launches need -rdc and cudadevrt
+3_CUDA_Features/cudaCompressibleMemory	B	driver-api	-	driver API (cuMemCreate with compression)
+3_CUDA_Features/cudaTensorCoreGemm	A	runtime,tensor-cores,func-attrs,event-timing	cudaTensorCoreGemm.cu	includes cuda.h for types only, no driver calls
+3_CUDA_Features/dmmaTensorCoreGemm	A	runtime,tensor-cores,async-copy,func-attrs,event-timing	dmmaTensorCoreGemm.cu	includes cuda.h for types only; FP64 MMA needs sm_80/sm_90 (the sample checks)
+3_CUDA_Features/globalToShmemAsyncCopy	A	runtime,async-copy,event-timing	globalToShmemAsyncCopy.cu	-
+3_CUDA_Features/graphConditionalNodes	A	runtime,graphs,graph-conditional	graphConditionalNodes.cu	-
+3_CUDA_Features/graphMemoryFootprint	A	runtime,graphs	graphMemoryFootprint.cu	-
+3_CUDA_Features/graphMemoryNodes	A	runtime,graphs,mempool,managed	graphMemoryNodes.cu	-
+3_CUDA_Features/immaTensorCoreGemm	A	runtime,tensor-cores,func-attrs,event-timing	immaTensorCoreGemm.cu	includes cuda.h for types only, no driver calls
+3_CUDA_Features/jacobiCudaGraphs	A	runtime,graphs	jacobi.cu main.cpp	-
+3_CUDA_Features/memMapIPCDrv	B	driver-api,ipc,multi-process	-	driver API memory-map IPC between processes
+3_CUDA_Features/newdelete	A	runtime,device-heap	newdelete.cu	-
+3_CUDA_Features/ptxjit	B	driver-api	-	driver API (cuLinkCreate, PTX JIT)
+3_CUDA_Features/simpleCudaGraphs	A	runtime,graphs,host-callback	simpleCudaGraphs.cu	-
+3_CUDA_Features/StreamPriorities	A	runtime,stream-priority,event-timing	StreamPriorities.cu	upstream CMake builds it on Linux x86_64 only; no OS-specific calls in the source
+3_CUDA_Features/tf32TensorCoreGemm	A	runtime,tensor-cores,async-copy,func-attrs,event-timing	tf32TensorCoreGemm.cu	includes cuda.h for types only, no driver calls
+3_CUDA_Features/warpAggregatedAtomicsCG	A	runtime	warpAggregatedAtomicsCG.cu	-
+4_CUDA_Libraries/batchCUBLAS	A	runtime,cublas	batchCUBLAS.cpp	-
+4_CUDA_Libraries/boxFilterNPP	B	npp,freeimage	-	NPP and FreeImage
+4_CUDA_Libraries/cannyEdgeDetectorNPP	B	npp,freeimage	-	NPP and FreeImage
+4_CUDA_Libraries/conjugateGradient	B	cusparse,cublas	-	cuSPARSE
+4_CUDA_Libraries/conjugateGradientCudaGraphs	B	cusparse,cublas,graphs	-	cuSPARSE
+4_CUDA_Libraries/conjugateGradientMultiBlockCG	A	runtime,coop-launch,managed,occupancy,event-timing	conjugateGradientMultiBlockCG.cu	CMake links cuBLAS and cuSPARSE but the source calls neither
+4_CUDA_Libraries/conjugateGradientMultiDeviceCG	B	multi-gpu,managed,coop-launch	-	two GPUs (upstream min_gpus 2)
+4_CUDA_Libraries/conjugateGradientPrecond	B	cusparse,cublas	-	cuSPARSE
+4_CUDA_Libraries/conjugateGradientUM	B	cusparse,cublas,managed	-	cuSPARSE
+4_CUDA_Libraries/cudaNvSci	B	nvsci,driver-api	-	NvSciBuf/NvSciSync
+4_CUDA_Libraries/cuSolverDn_LinearSolver	B	cusolver,cublas	-	cuSOLVER
+4_CUDA_Libraries/cuSolverRf	B	cusolver,cusparse	-	cuSOLVER and cuSPARSE
+4_CUDA_Libraries/cuSolverSp_LinearSolver	B	cusolver,cusparse	-	cuSOLVER and cuSPARSE
+4_CUDA_Libraries/cuSolverSp_LowlevelCholesky	B	cusolver,cusparse	-	cuSOLVER and cuSPARSE
+4_CUDA_Libraries/cuSolverSp_LowlevelQR	B	cusolver,cusparse	-	cuSOLVER and cuSPARSE
+4_CUDA_Libraries/FilterBorderControlNPP	B	npp,freeimage	-	NPP and FreeImage
+4_CUDA_Libraries/freeImageInteropNPP	B	npp,freeimage	-	NPP and FreeImage
+4_CUDA_Libraries/histEqualizationNPP	B	npp,freeimage	-	NPP and FreeImage
+4_CUDA_Libraries/jitLto	B	nvjitlink,nvrtc,driver-api	-	nvJitLink, NVRTC and the driver API
+4_CUDA_Libraries/lineOfSight	A	runtime,texture,thrust,pitched	lineOfSight.cu	-
+4_CUDA_Libraries/matrixMulCUBLAS	A	runtime,cublas,event-timing	matrixMulCUBLAS.cpp	-
+4_CUDA_Libraries/MersenneTwisterGP11213	B	curand	-	cuRAND host library
+4_CUDA_Libraries/nvJPEG	B	nvjpeg	-	nvJPEG
+4_CUDA_Libraries/nvJPEG_encoder	B	nvjpeg	-	nvJPEG
+4_CUDA_Libraries/oceanFFT	B	cufft,opengl,glut	-	cuFFT and OpenGL/GLUT
+4_CUDA_Libraries/randomFog	B	curand,opengl,glut	-	cuRAND and OpenGL/GLUT
+4_CUDA_Libraries/simpleCUBLAS	A	runtime,cublas	simpleCUBLAS.cpp	-
+4_CUDA_Libraries/simpleCUBLAS_LU	A	runtime,cublas	simpleCUBLAS_LU.cpp	-
+4_CUDA_Libraries/simpleCUBLASXT	A	runtime,cublas,cublasXt	simpleCUBLASXT.cpp	-
+4_CUDA_Libraries/simpleCUFFT	B	cufft	-	cuFFT
+4_CUDA_Libraries/simpleCUFFT_2d_MGPU	B	cufft,multi-gpu	-	cuFFT, two GPUs (upstream min_gpus 2)
+4_CUDA_Libraries/simpleCUFFT_callback	B	cufft	-	cuFFT (static, with device callbacks)
+4_CUDA_Libraries/simpleCUFFT_MGPU	B	cufft,multi-gpu	-	cuFFT, two GPUs (upstream min_gpus 2)
+4_CUDA_Libraries/watershedSegmentationNPP	B	npp	-	NPP
+5_Domain_Specific/bicubicTexture	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/bilateralFilter	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/binomialOptions	A	runtime,symbols	binomialOptions.cpp binomialOptions_gold.cpp binomialOptions_kernel.cu	-
+5_Domain_Specific/binomialOptions_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+5_Domain_Specific/BlackScholes	A	runtime	BlackScholes.cu BlackScholes_gold.cpp	-
+5_Domain_Specific/BlackScholes_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+5_Domain_Specific/convolutionFFT2D	B	cufft	-	cuFFT
+5_Domain_Specific/dwtHaar1D	A	runtime	dwtHaar1D.cu	-
+5_Domain_Specific/dxtc	A	runtime	dxtc.cu	-
+5_Domain_Specific/fastWalshTransform	A	runtime	fastWalshTransform.cu fastWalshTransform_gold.cpp	-
+5_Domain_Specific/FDTD3d	A	runtime,symbols,event-timing	src/FDTD3d.cpp src/FDTD3dGPU.cu src/FDTD3dReference.cpp	-
+5_Domain_Specific/fluidsGL	B	cufft,opengl,glut	-	cuFFT and OpenGL/GLUT
+5_Domain_Specific/HSOpticalFlow	A	runtime,texture	flowCUDA.cu flowGold.cpp main.cpp	-
+5_Domain_Specific/Mandelbrot	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/marchingCubes	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/MonteCarloMultiGPU	B	curand	-	cuRAND host library (curandCreateGeneratorHost)
+5_Domain_Specific/nbody	B	opengl,glut,openmp	-	OpenGL/GLUT window (also with -benchmark), OpenMP
+5_Domain_Specific/NV12toBGRandResize	A	runtime,managed,texture,pitched,event-timing	bgr_resize.cu nv12_resize.cu nv12_to_bgr_planar.cu resize_convert_main.cpp utils.cu	includes cuda.h for types only, no driver calls
+5_Domain_Specific/p2pBandwidthLatencyTest	A	runtime,p2p,event-timing	p2pBandwidthLatencyTest.cu	runs on one GPU (no peer pairs)
+5_Domain_Specific/postProcessGL	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/quasirandomGenerator	A	runtime,symbols	quasirandomGenerator.cpp quasirandomGenerator_gold.cpp quasirandomGenerator_kernel.cu	-
+5_Domain_Specific/quasirandomGenerator_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
+5_Domain_Specific/recursiveGaussian	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/simpleD3D11	B	d3d11,windows-only	-	Direct3D 11 (Windows)
+5_Domain_Specific/simpleD3D11Texture	B	d3d11,windows-only	-	Direct3D 11 (Windows)
+5_Domain_Specific/simpleD3D12	B	d3d12,windows-only	-	Direct3D 12 (Windows)
+5_Domain_Specific/simpleGL	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/simpleVulkan	B	vulkan,glfw	-	Vulkan window
+5_Domain_Specific/simpleVulkanMMAP	B	vulkan,glfw,driver-api,curand	-	Vulkan window, driver API
+5_Domain_Specific/smokeParticles	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/SobelFilter	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/SobolQRNG	A	runtime	sobol_gold.cpp sobol_gpu.cu sobol_primitives.cpp sobol.cpp	-
+5_Domain_Specific/stereoDisparity	A	runtime,texture,event-timing	stereoDisparity.cu	-
+5_Domain_Specific/volumeFiltering	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/volumeRender	B	opengl,glut	-	OpenGL/GLUT window
+5_Domain_Specific/vulkanImageCUDA	B	vulkan,glfw,driver-api	-	Vulkan window
+6_Performance/alignedTypes	A	runtime	alignedTypes.cu	-
+6_Performance/cudaGraphsPerfScaling	A	runtime,graphs,event-timing	cudaGraphPerfScaling.cu	-
+6_Performance/LargeKernelParameter	A	runtime,symbols	LargeKernelParameter.cu	-
+6_Performance/transpose	A	runtime,event-timing	transpose.cu	-
+6_Performance/UnifiedMemoryPerf	A	runtime,managed,mapped-host	helperFunctions.cpp matrixMultiplyPerf.cu commonKernels.cu	-
+7_libNVVM/cuda-c-linking	B	nvvm,driver-api	-	libNVVM and the driver API
+7_libNVVM/device-side-launch	B	nvvm,driver-api,cdp	-	libNVVM and the driver API
+7_libNVVM/ptxgen	B	nvvm	-	libNVVM
+7_libNVVM/simple	B	nvvm,driver-api	-	libNVVM and the driver API
+7_libNVVM/uvmlite	B	nvvm,driver-api,managed	-	libNVVM and the driver API
+8_Platform_Specific/Tegra/cudaNvSciBufMultiplanar	B	tegra,nvsci,driver-api	-	Tegra: NvSciBuf
+8_Platform_Specific/Tegra/cudaNvSciNvMedia	B	tegra,nvsci,nvmedia,driver-api	-	Tegra: NvSci and NvMedia
+8_Platform_Specific/Tegra/cuDLAErrorReporting	B	tegra,cudla	-	Tegra: cuDLA
+8_Platform_Specific/Tegra/cuDLAHybridMode	B	tegra,cudla	-	Tegra: cuDLA
+8_Platform_Specific/Tegra/cuDLALayerwiseStatsHybrid	B	tegra,cudla	-	Tegra: cuDLA
+8_Platform_Specific/Tegra/cuDLALayerwiseStatsStandalone	B	tegra,cudla,nvsci	-	Tegra: cuDLA and NvSci
+8_Platform_Specific/Tegra/cuDLAStandaloneMode	B	tegra,cudla,nvsci	-	Tegra: cuDLA and NvSci
+8_Platform_Specific/Tegra/EGLSync_CUDAEvent_Interop	B	tegra,egl,opengl,x11,driver-api	-	Tegra: EGL sync, OpenGL ES, X11
+8_Platform_Specific/Tegra/fluidsGLES	B	tegra,cufft,gles,egl,x11	-	Tegra: OpenGL ES, cuFFT
+8_Platform_Specific/Tegra/nbody_opengles	B	tegra,gles,egl,x11,openmp	-	Tegra: OpenGL ES
+8_Platform_Specific/Tegra/simpleGLES	B	tegra,gles,egl,x11	-	Tegra: OpenGL ES
+8_Platform_Specific/Tegra/simpleGLES_EGLOutput	B	tegra,gles,egl	-	Tegra: OpenGL ES over EGLOutput
