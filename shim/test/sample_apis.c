@@ -73,11 +73,24 @@ static int cublas_vectors(void) {
   return 0;
 }
 
+static int p2p_attribute(void) {
+  int v = -7;
+  CHECK(cudaDeviceGetP2PAttribute(&v, cudaDevP2PAttrAccessSupported, 0, 0) == cudaErrorInvalidDevice, "device 0 with itself is the same device");
+  CHECK(cudaDeviceGetP2PAttribute(&v, cudaDevP2PAttrPerformanceRank, 0, 1) == cudaErrorInvalidDevice, "there is no device 1");
+  CHECK(cudaDeviceGetP2PAttribute(&v, cudaDevP2PAttrNativeAtomicSupported, -1, 0) == cudaErrorInvalidDevice, "nor a device -1");
+  CHECK(cudaDeviceGetP2PAttribute(NULL, cudaDevP2PAttrAccessSupported, 0, 1) == cudaErrorInvalidValue, "no pointer to answer in");
+  CHECK(cudaDeviceGetP2PAttribute(&v, (enum cudaDeviceP2PAttr)99, 0, 1) == cudaErrorInvalidValue, "not an attribute");
+  CHECK(v == -7, "a refusal writes nothing (wrote %d)", v);
+  CHECK(cudaGetLastError() == cudaErrorInvalidValue, "the last refusal is the last error");
+  return 0;
+}
+
 
 static const shim_case_t cases[] = {
   { "profiler_is_a_tool_hook", "matrixMul", RED, profiler_is_a_tool_hook },
   { "event_query", "asyncAPI", RED, event_query },
   { "cublas_vectors", "simpleCUBLAS", RED, cublas_vectors },
+  { "p2p_attribute", "topologyQuery", RED, p2p_attribute },
 };
 int main(int argc, char **argv) {
   return run_cases("sample_apis", cases, (int)(sizeof cases / sizeof cases[0]), argc, argv);

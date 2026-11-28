@@ -638,6 +638,13 @@ cudaError_t cudaDeviceCanAccessPeer(int *can, int a, int b) {
   *can = 0;
   return cudaSuccess;
 }
+cudaError_t cudaDeviceGetP2PAttribute(int *v, enum cudaDeviceP2PAttr a, int src, int dst) {
+  (void)src; (void)dst;
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  if (!v || a < cudaDevP2PAttrPerformanceRank || a > cudaDevP2PAttrOnlyPartialNativeAtomicSupported) return icudart_err(cudaErrorInvalidValue);
+  return icudart_err(cudaErrorInvalidDevice);
+}
 cudaError_t cudaDeviceEnablePeerAccess(int dev, unsigned flags) {
   (void)dev; (void)flags;
   cudaError_t e = icudart_enter();

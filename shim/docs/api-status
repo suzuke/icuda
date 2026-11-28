@@ -58,6 +58,7 @@ cudaGetDeviceProperties_v2|partial|as cudaGetDeviceProperties
 cudaDeviceGetAttribute|partial|one table shared with the properties; unknown attributes are InvalidValue, logged once
 cudaDeviceGetPCIBusId|complete|from the driver; len <= 0 refused (L7)
 cudaDeviceCanAccessPeer|complete|one device: never
+cudaDeviceGetP2PAttribute|complete|one device, so every pair names a missing device or the same one: InvalidDevice; a NULL value or an unknown attribute is InvalidValue
 cudaDeviceEnablePeerAccess|stub|one device
 cudaGetLastError|complete|per thread, cleared on read; sticky errors stay (H1)
 cudaPeekAtLastError|complete|per thread (H1)
