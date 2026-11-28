@@ -64,6 +64,8 @@ cudaGetErrorString|complete|CUDA's strings for every code (L5)
 cudaGetErrorName|complete|the enumerator's name for every cudaError of the CUDA 13.0 headers; any other value is "unrecognized error code"
 cudaDriverGetVersion|partial|CUDART_VERSION of the headers built against: libicuda is linked with the runtime it serves; no NVIDIA driver to ask
 cudaRuntimeGetVersion|complete|CUDART_VERSION of the headers built against
+cudaProfilerStart|complete|a hook for an attached profiling tool; none exists here, so it collects nothing and returns success (or the sticky error of earlier work)
+cudaProfilerStop|complete|as cudaProfilerStart
 cudaStreamBeginCapture|partial|any created stream, several at once, Global/ThreadLocal/Relaxed (M5); the legacy stream is not capturable
 cudaStreamEndCapture|complete|Unmatched, WrongThread and Invalidated as CUDA reports them
 cudaStreamIsCapturing|complete|Implicit for the legacy stream during a blocking capture

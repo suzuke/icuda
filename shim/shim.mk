@@ -68,7 +68,7 @@ SHIM_T := shim/test
 SHIM_TFLAGS = $(SHIM_CFLAGS) -I$(SHIM_T)
 $(SB)/mock_tinynv.o: $(SHIM_T)/mock_tinynv.c $(SHIM_T)/mock_tinynv.h libicuda/include/tinynv.h | $(SB)/.inputs
 	$(CC) $(SHIM_TFLAGS) -c $< -o $@
-$(SB)/findings $(SB)/threads $(SB)/fuzz_e $(SB)/events $(SB)/symbols $(SB)/kernel_names: $(SB)/%: $(SHIM_T)/%.c $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_T)/mock_tinynv.h $(SHIM_T)/harness.h $(SHIM_T)/fixture.h
+$(SB)/findings $(SB)/threads $(SB)/fuzz_e $(SB)/events $(SB)/symbols $(SB)/kernel_names $(SB)/sample_apis: $(SB)/%: $(SHIM_T)/%.c $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_T)/mock_tinynv.h $(SHIM_T)/harness.h $(SHIM_T)/fixture.h
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SB)/mock_tinynv.o $(SHIM_LIBS) $(SHIM_LINK)
 
 $(SB)/error_names.inc: $(CUDA_INC)/driver_types.h | $(SB)/.inputs
@@ -82,7 +82,7 @@ $(SB)/error_names: $(SHIM_T)/error_names.c $(SB)/error_names.inc $(SB)/mock_tiny
 SHIM_NULL_TESTS := link_smoke cublas_contract splitk_dispatch batched_capture test_pick_image fresh_alloc
 $(addprefix $(SB)/,$(SHIM_NULL_TESTS)): $(SB)/%: $(SHIM_T)/%.c $(SHIM_LIBS) $(B)/libicuda.a
 	$(CC) $(SHIM_TFLAGS) -o $@ $< $(SHIM_LIBS) $(B)/libicuda.a $(SHIM_LINK)
-shim: $(B)/libicudart.a $(B)/libicublas.a $(addprefix $(SB)/,findings threads fuzz_e error_names events symbols kernel_names $(SHIM_NULL_TESTS))
+shim: $(B)/libicudart.a $(B)/libicublas.a $(addprefix $(SB)/,findings threads fuzz_e error_names events symbols kernel_names sample_apis $(SHIM_NULL_TESTS))
 
 
 SHIM_RUN := env -u TINYNV_SOCKET -u TINYNV_PCI
@@ -98,6 +98,7 @@ test-shim-run: verify-shim-cubins
 	$(SHIM_RUN) $(SB)/events
 	$(SHIM_RUN) $(SB)/symbols
 	$(SHIM_RUN) $(SB)/kernel_names
+	$(SHIM_RUN) $(SB)/sample_apis
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/link_smoke
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/cublas_contract
 	$(SHIM_RUN) ICUDA_NULL_DEVICE=1 $(SB)/fresh_alloc reuse 1

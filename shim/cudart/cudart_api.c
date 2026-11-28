@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <cuda_profiler_api.h>
 #include "icudart.h"
 
 
@@ -845,3 +846,5 @@ cudaError_t cudaLaunchCooperativeKernel(const void *fn, dim3 g, dim3 b, void **a
   cudaError_t e = icudart_enter();
   return e ? e : icudart_unsupported("cudaLaunchCooperativeKernel", "no grid-wide synchronisation (cudaDevAttrCooperativeLaunch is 0)");
 }
+cudaError_t cudaProfilerStart(void) { return icudart_enter(); }
+cudaError_t cudaProfilerStop(void) { return icudart_enter(); }
