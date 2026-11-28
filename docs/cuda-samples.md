@@ -9,29 +9,29 @@ nothing here says how a sample behaves on hardware.
 | Outcome | Samples |
 |---|---|
 | Sample directories in the checkout (each with an `add_executable`) | 197 |
-| Bucket B: out of scope (needs something other than the CUDA runtime and cuBLAS, or a window, or two GPUs) | 106 |
-| Bucket A: candidates (CUDA runtime and/or cuBLAS only, headless) | 91 |
+| Bucket B: out of scope (needs something other than the CUDA runtime and cuBLAS, or a window, or two GPUs) | 105 |
+| Bucket A: candidates (CUDA runtime and/or cuBLAS only, headless) | 92 |
 | A: built (compiled and linked) | 2 |
 | A: compile error | 6 |
-| A: link error | 83 |
+| A: link error | 84 |
 | Built, null-device run: exit 0 | 1 (`simpleCooperativeGroups`) |
 | Built, null-device run: exit 1 (failed self-check, expected on the null device) | 1 (`vectorAdd`) |
 
-So 2 of 197 samples, and 2 of the 91 candidates, build unmodified. Both start on the null device and reach their kernel
+So 2 of 197 samples, and 2 of the 92 candidates, build unmodified. Both start on the null device and reach their kernel
 launch without crashing.
 
 Why the other candidates fail:
 
-- **Link errors (83).** Every one is a runtime or cuBLAS entry point that the shim does not export. The linker reported
+- **Link errors (84).** Every one is a runtime or cuBLAS entry point that the shim does not export. The linker reported
   no other undefined symbol. The most common missing symbols, with the number of samples each one blocks:
-  - `cudaGetErrorName` (81). The samples' `Common/helper_cuda.h` calls it from `checkCudaErrors`. For 29 samples
+  - `cudaGetErrorName` (82). The samples' `Common/helper_cuda.h` calls it from `checkCudaErrors`. For 29 samples
     it is the only missing symbol. Whether those samples would then link and pass has not been checked.
   - `cudaEventCreate` and `cudaEventElapsedTime` (25 each).
   - `cudaStreamCreate` (12).
   - `cudaCreateChannelDesc` and `cudaCreateTextureObject` (11 each).
   - `cudaFreeArray` (8), `cudaDestroyTextureObject` (7), `cudaMemcpyToSymbol` (7) and `cudaMallocArray` (6).
   - Graph construction: `cudaGraphCreate` (5) and `cudaGraphAddKernelNode` (4).
-  - `cudaDeviceSetLimit`, `cudaDriverGetVersion`, `cudaMemcpy2D` and `cudaMemcpyToArray` (3 each).
+  - `cudaDriverGetVersion` (4), and `cudaDeviceSetLimit`, `cudaMemcpy2D` and `cudaMemcpyToArray` (3 each).
 
   The full list per sample is in the table below.
 
@@ -45,8 +45,8 @@ Why the other candidates fail:
   clang's host pass with "initialization is not supported for `__shared__` variables". That is a difference between
   clang's CUDA host mode and nvcc, and no header can work around it.
 
-Bucket B (106) by what the samples need. A sample counts once under every group that applies, so the groups overlap:
-- 36: the driver API, NVRTC, libNVVM or nvJitLink
+Bucket B (105) by what the samples need. A sample counts once under every group that applies, so the groups overlap:
+- 35: the driver API, NVRTC, libNVVM or nvJitLink
 - 35: a window or graphics API (OpenGL/GLUT, OpenGL ES, EGL, X11, Vulkan, Direct3D)
 - 12: Tegra only
 - cuFFT 8, cuSPARSE 8, cuRAND's host library 7, NPP 6, cuSOLVER 5, NvSci 5, cuDLA 5 and FreeImage 5
@@ -75,7 +75,8 @@ Each row of the table gives the specific reason.
 
    The rows come from reading each sample's sources and CMakeLists. Hits found only by regex were confirmed in the
    source. For example, the TensorCoreGemm samples and `NV12toBGRandResize` include `cuda.h` for its types only and
-   make no driver calls. `deviceQuery` does make one driver call (`cuDeviceGetAttribute`), so it is B.
+   make no driver calls. `deviceQuery`'s driver API wrapper (`cuDeviceGetAttribute`) is compiled only for
+   `CUDART_VERSION < 5000`, and its object has no `cu*` driver symbol, so it is A.
    `conjugateGradientMultiBlockCG` links cuBLAS and cuSPARSE in CMake but calls neither, so it is A.
 
    **Bucket rule, applied mechanically.**
@@ -127,7 +128,7 @@ Each row of the table gives the specific reason.
    Kernels do not execute on the null device, so a failed self-check is expected there. Two more limits:
    - The null device reports a compute 12.0 profile (`shim/cudart/cudart.c:131`), so capability checks do not behave as
      they would on the card.
-   - The driver loader leaves device `printf` (`vprintf`) unresolved (`libicuda/src/bringup/image.c:331`). Whether
+   - The driver loader leaves device `printf` (`vprintf`) unresolved (`libicuda/src/bringup/image.c:333`). Whether
      kernel `printf` output appears on the card has not been checked.
 
    After the runs, the script checks that the checkout is still clean.
@@ -140,7 +141,7 @@ nvcc's toolchain gives host code and clang's CUDA host mode does not:
 
 - the host `min`/`max` overloads that CUDA's `crt/math_functions.hpp` declares under nvcc (int, unsigned, long,
   long long, float, double, and the mixed pairs)
-- `<new>`
+- `<new>`, which nvcc's `crt/common_functions.h` includes for host code
 
 This follows the llm.c precedent (`toolchain/llmc-host-compat.h`). Without it, 10 more samples stop at a compile error
 ("no matching function for call to 'max'/'min'", or placement new without `<new>`):
@@ -168,6 +169,9 @@ nice -n 19 make -j2 B=build/sm86 SHIM_ARCH=sm_86 CUDA_INC=<cuda-13>/include SHIM
 DOCKER_CONTEXT=orbstack ICUDA_CUDA_HOME=<cuda-13> ICUDA_LLVM_PREFIX=/opt/homebrew/opt/llvm \
   bash toolchain/build-cuda-samples.sh            # [--no-run] [NAME...] builds only the named samples
 ```
+
+Every run, including one limited to named samples, first deletes the whole output directory
+(`$ICUDA_OUT/sm_86/cuda-samples`). For the card run, use the binaries of a full run.
 
 Environment overrides:
 
@@ -268,7 +272,7 @@ Runtime features:
 | vectorAdd_nvrtc | 0_Introduction | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | not run |
 | vectorAddDrv | 0_Introduction | B: driver API | driver-api | out of scope | - | not run | - | - | not run |
 | vectorAddMMAP | 0_Introduction | B: driver API virtual memory management (cuMemCreate, cuMemMap) | driver-api | out of scope | - | not run | - | - | not run |
-| deviceQuery | 1_Utilities | B: driver API (cuDeviceGetAttribute through helper_cuda_drvapi.h) | runtime, driver-api | out of scope | - | not run | - | - | not run |
+| deviceQuery | 1_Utilities | A | runtime, p2p | link error | missing: `cudaDriverGetVersion`, `cudaGetErrorName` | not run | - | - | not run |
 | deviceQueryDrv | 1_Utilities | B: driver API | driver-api | out of scope | - | not run | - | - | not run |
 | topologyQuery | 1_Utilities | A | runtime, p2p | link error | missing: `cudaDeviceGetP2PAttribute`, `cudaGetErrorName` | not run | - | - | not run |
 | boxFilter | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | not run |

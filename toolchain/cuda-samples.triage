@@ -45,7 +45,7 @@
 0_Introduction/vectorAdd_nvrtc	B	nvrtc,driver-api	-	NVRTC and the driver API
 0_Introduction/vectorAddDrv	B	driver-api	-	driver API
 0_Introduction/vectorAddMMAP	B	driver-api	-	driver API virtual memory management (cuMemCreate, cuMemMap)
-1_Utilities/deviceQuery	B	runtime,driver-api	-	driver API (cuDeviceGetAttribute through helper_cuda_drvapi.h)
+1_Utilities/deviceQuery	A	runtime,p2p	deviceQuery.cpp	its driver API wrapper is compiled only for CUDART_VERSION < 5000
 1_Utilities/deviceQueryDrv	B	driver-api	-	driver API
 1_Utilities/topologyQuery	A	runtime,p2p	topologyQuery.cu	upstream CMake skips it on aarch64 hosts
 2_Concepts_and_Techniques/boxFilter	B	opengl,glut	-	OpenGL/GLUT window
@@ -90,7 +90,7 @@
 3_CUDA_Features/cdpSimpleQuicksort	A	runtime,cdp	cdpSimpleQuicksort.cu	dynamic parallelism: device-side launches need -rdc and cudadevrt
 3_CUDA_Features/cudaCompressibleMemory	B	driver-api	-	driver API (cuMemCreate with compression)
 3_CUDA_Features/cudaTensorCoreGemm	A	runtime,tensor-cores,func-attrs,event-timing	cudaTensorCoreGemm.cu	includes cuda.h for types only, no driver calls
-3_CUDA_Features/dmmaTensorCoreGemm	A	runtime,tensor-cores,async-copy,func-attrs,event-timing	dmmaTensorCoreGemm.cu	includes cuda.h for types only; FP64 MMA needs sm_80/sm_90 (the sample checks)
+3_CUDA_Features/dmmaTensorCoreGemm	A	runtime,tensor-cores,async-copy,func-attrs,event-timing	dmmaTensorCoreGemm.cu	includes cuda.h for types only; waives below compute 8.0
 3_CUDA_Features/globalToShmemAsyncCopy	A	runtime,async-copy,event-timing	globalToShmemAsyncCopy.cu	-
 3_CUDA_Features/graphConditionalNodes	A	runtime,graphs,graph-conditional	graphConditionalNodes.cu	-
 3_CUDA_Features/graphMemoryFootprint	A	runtime,graphs	graphMemoryFootprint.cu	-
