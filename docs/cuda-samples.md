@@ -2,12 +2,13 @@
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
 offline, with no GPU, and then what the built ones did on the card. The offline counts, the binaries and the
-null-device runs are from build 8d6b5b57b92d (its record says `8d6b5b5`, a clean tree). The card results are from build
+null-device runs are from build ad1336eb1654 (its record says `ad1336e`, a clean tree). The card results are from build
 63cdedafd547 (its record says `63cdeda-dirty`: a docs edit was uncommitted when it ran; `clock` and `simpleHyperQ`
 rebuilt from the committed tree are byte-identical) and cover the 54 samples that build built; they come from one batch
 on 2026-11-28, each sample run once, under "Card run". The 8 samples first built by 8d6b5b57b92d have not been run on
-the card. For the 54, the null-device runs of 8d6b5b57b92d give the same exit status and the same number of launches as
-those of 63cdedafd547.
+the card. For the 54, the null-device runs of ad1336eb1654 give the same exit status and the same number of launches as
+those of 63cdedafd547; for all 62, they are the same as those of 8d6b5b57b92d, which differs from ad1336eb1654 only in
+`cudaGetErrorString`.
 
 ## Result
 
@@ -270,11 +271,13 @@ Each row of the table gives the specific reason.
      `printf` FIFO, `malloc` heap or device runtime to size, and the L2 hints are not provided. So `interval` stops at
      `cudaDeviceSetLimit(cudaLimitStackSize, 8192)` and `newdelete` at `cudaDeviceSetLimit(cudaLimitMallocHeapSize,
      128 MiB)`, before any launch, on the null device. The refusal does not depend on the device, so on the card they
-     are expected to stop at the same call (not yet run). `interval` prints the code as
-     `unrecognized error code (err#215)`: the shim's `cudaGetErrorString` has no string for 215
-     (`cudaGetErrorName` has the name).
+     are expected to stop at the same call (not yet run). `interval` prints
+     `cudaDeviceSetLimit(cudaLimitStackSize, 8192) returned limit is not supported on this architecture (err#215)`.
    - `cudaFuncSetCacheConfig` is a preference, which the header lets the runtime ignore; the shim checks that the
      function has device code and ignores the preference.
+   - `cudaGetErrorString` has a string for each of the header's 134 `cudaError` enumerators. 84 of them were added in
+     build ad1336eb1654, worded from the header's descriptions and from NVIDIA's runtime as remembered; NVIDIA's
+     `libcudart` was not available offline to compare against, so the wording of those 84 may differ from NVIDIA's.
    - `cudaGraphUpload` uploads nothing: it checks the executable graph and the stream and returns. The shim prepares a
      graph at its first `cudaGraphLaunch`, so an upload ahead of time has nothing to do, and the graph runs the same.
      `cudaGraphsPerfScaling`'s `upload_api_time` and `updoad_device_time` columns therefore time an empty call.
@@ -407,8 +410,13 @@ them are not to be run there as they stand:
 - `cudaGraphsPerfScaling`: its `waitWithTimeout` kernels store through pointers into `cudaMallocHost` memory
   (`&hostData->timeElapsed` and the other fields). libicuda allocates that memory with `posix_memalign`
   (`tinynv_host_alloc`, `libicuda/src/drv/tinynv.c`) and maps none of it into the GPU's address space, and the shim
-  reports `cudaDevAttrCanMapHostMemory` and `cudaDevAttrUnifiedAddressing` 0. On the card those stores would go to GPU
-  virtual addresses that do not lead to that memory.
+  reports `cudaDevAttrCanMapHostMemory` and `cudaDevAttrUnifiedAddressing` 0. Nothing checks a kernel's pointer
+  arguments: the shim copies their bytes (`launch_args`, `shim/cudart/cudart_api.c`) and libicuda writes them into the
+  launch's constant buffer (`libicuda/src/exec/launch.c`). On the card those stores would go to whatever the host
+  address means as a GPU virtual address. Unmapped, that is an MMU fault, reported when the wait gives up
+  (`libicuda/src/exec/timeline.c`). Inside one of the process's GPU allocations, which the address allocator places
+  from 0x1000000000 over 2^44 bytes (`libicuda/src/bringup/mmu.c`), it is a silent store into that allocation. Which
+  of the two would happen was not determined.
 
 For each built sample:
 
