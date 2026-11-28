@@ -192,8 +192,7 @@ cudaError_t icudart_dev_free(void *ptr) {
 extern char *icudart_demangle(const char *mangled);
 
 
-static int ident(char c) { return isalnum((unsigned char)c) || c == '_'; }
-static char *canon(const char *mangled, int loose) {
+static char *canon(const char *mangled) {
   char *d = icudart_demangle(mangled);
   if (!d) return NULL;
   char *out = malloc(strlen(d) + 1);
@@ -204,12 +203,9 @@ static char *canon(const char *mangled, int loose) {
       const char *q = p; while (*q && (isalnum((unsigned char)*q) || *q == '_')) q++;
       if (q[0] == ':' && q[1] == ':') { p = q + 2; continue; }
     }
-    if (loose && !strncmp(p, "unsigned long", 13) && strncmp(p + 13, " long", 5)) { p += 9; continue; }
     if (!strncmp(p, "long long", 9)) { memcpy(o, "long", 4); o += 4; p += 9; continue; }
     if (isdigit((unsigned char)*p)) {
-      int literal = p == d || !ident(p[-1]);
       while (isdigit((unsigned char)*p)) *o++ = *p++;
-      if (loose && literal && p[0] == 'u' && p[1] == 'l' && !ident(p[2])) p++;
       if (p[0] == 'u') *o++ = *p++;
       if (p[0] == 'l' && p[1] == 'l' && !isalnum((unsigned char)p[2]) && p[2] != '_') { *o++ = 'l'; p += 2; }
       continue;
@@ -291,7 +287,7 @@ void **__cudaRegisterFatBinary(void *fatCubin) {
   if (h->nnames && (!(h->names = calloc((size_t)h->nnames, sizeof(char *))) || !(h->canon = calloc((size_t)h->nnames, sizeof(char *))))) {
     free(h->names); h->names = NULL; h->nnames = 0;
   }
-  for (int i = 0; i < h->nnames; i++) { h->names[i] = tinynv_module_kernel_name(h->mod, i); h->canon[i] = h->names[i] ? canon(h->names[i], 0) : NULL; }
+  for (int i = 0; i < h->nnames; i++) { h->names[i] = tinynv_module_kernel_name(h->mod, i); h->canon[i] = h->names[i] ? canon(h->names[i]) : NULL; }
   return (void **)h;
 }
 void __cudaRegisterFatBinaryEnd(void **hh) {
@@ -334,26 +330,12 @@ static tinynv_kernel_t resolve(fatbin_handle_t *h, const char *name, int *how) {
       if (ok) { *how = 1; return k; }
     }
   }
-  char *c = canon(name, 0);
+  char *c = canon(name);
   if (!c) return NULL;
   int hit = -1, hits = 0;
   for (int i = 0; i < h->nnames; i++) if (h->canon[i] && !strcmp(h->canon[i], c)) { if (hit < 0) hit = i; hits++; }
   free(c);
   if (hits > 1) { icudart_log("kernel '%s' matches %d kernels in its module by demangled name; refusing to guess", name, hits); return NULL; }
-  if (hit < 0 && (c = canon(name, 1))) {
-    int other = -1;
-    for (int i = 0; i < h->nnames; i++) {
-      char *u = h->canon[i] ? canon(h->names[i], 1) : NULL;
-      if (u && !strcmp(u, c)) { if (hit < 0) hit = i; else if (other < 0) other = i; hits++; }
-      free(u);
-    }
-    free(c);
-    if (hits > 1) {
-      icudart_log("kernel '%s' matches %d kernels in its module with unsigned long read as long ('%s', '%s'%s); refusing to guess", name, hits,
-                  h->names[hit], h->names[other], hits > 2 ? ", ..." : "");
-      return NULL;
-    }
-  }
   k = NULL;
   if (hit >= 0 && tinynv_get_kernel(h->mod, h->names[hit], &k) == TINYNV_OK && k) { *how = 2; return k; }
   return NULL;

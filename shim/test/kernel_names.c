@@ -2,7 +2,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <cuda_runtime_api.h>
 #include "mock_tinynv.h"
 #include "harness.h"
@@ -68,51 +67,8 @@ static const char *launched(const void *fn) {
 #define LANDS(fn, dev, what) do { const char *got_ = launched(fn); CHECK(!strcmp(got_, dev), "%s: launched %s, want %s", what, got_, dev); } while (0)
 #define REFUSED(fn, what) do { int n_ = mock_count(MOCK_LAUNCH, 0); CHECK(launch(fn) == cudaErrorInvalidDeviceFunction && mock_count(MOCK_LAUNCH, 0) == n_, "%s: refused, nothing launched", what); } while (0)
 
-static char g_said[8192];
-static void **said_load(const char *const *dev, int n, const char *const *host, const void *const *fns, int m) {
-  char path[] = "/tmp/icuda-kernel-names.XXXXXX";
-  int fd = mkstemp(path);
-  if (fd < 0) abort();
-  unlink(path);
-  fflush(stderr);
-  int saved = dup(2);
-  dup2(fd, 2);
-  void **h = load(dev, n);
-  for (int i = 0; i < m; i++) reg(h, fns[i], host[i]);
-  __cudaRegisterFatBinaryEnd(h);
-  fflush(stderr);
-  dup2(saved, 2);
-  close(saved);
-  lseek(fd, 0, SEEK_SET);
-  ssize_t r = read(fd, g_said, sizeof g_said - 1);
-  g_said[r > 0 ? r : 0] = 0;
-  close(fd);
-  return h;
-}
+static char k1, k2, k3, k4;
 
-
-static char k1, k2, k3, k4, k5, k6;
-
-static int clock_t_param(void) {
-  const char *dev[] = { "_Z7k_clockPll", "_Z3sumPli", "_Z8kernel_APll" };
-  void **h = load(dev, 3);
-  reg(h, &k1, "_Z7k_clockPmm");
-  reg(h, &k2, "_Z3sumPmi");
-  reg(h, &k3, "_Z8kernel_APmm");
-  __cudaRegisterFatBinaryEnd(h);
-  LANDS(&k1, "_Z7k_clockPll", "clock_t pointer and value (host unsigned long, device long)");
-  LANDS(&k2, "_Z3sumPli", "simpleHyperQ's sum");
-  LANDS(&k3, "_Z8kernel_APll", "simpleHyperQ's kernel_A");
-  return 0;
-}
-static int clock_t_static(void) {
-  const char *dev[] = { "_Z14timedReductionPKfPfPl" };
-  void **h = load(dev, 1);
-  reg(h, &k1, "_ZL14timedReductionPKfPfPm");
-  __cudaRegisterFatBinaryEnd(h);
-  LANDS(&k1, "_Z14timedReductionPKfPfPl", "the clock sample's internal-linkage kernel");
-  return 0;
-}
 static int static_kernels(void) {
   const char *dev[] = { "_Z7acc_f32PKfS0_Pfll", "_Z3fooPf", "_Z3barPKfPm" };
   void **h = load(dev, 3);
@@ -123,16 +79,6 @@ static int static_kernels(void) {
   LANDS(&k1, "_Z7acc_f32PKfS0_Pfll", "ggml's static acc_f32 with int64_t arguments");
   LANDS(&k2, "_Z3fooPf", "a static kernel by its _Z name");
   LANDS(&k3, "_Z3barPKfPm", "a static kernel with a uint64_t pointer");
-  return 0;
-}
-static int clock_t_template_value(void) {
-  const char *dev[] = { "_Z5k_tplIlTnT_Ll7EEvPS0_", "_Z5k_tplIlTnT_Ll5EEvPS0_" };
-  void **h = load(dev, 2);
-  reg(h, &k1, "_Z5k_tplImTnT_Lm7EEvPS0_");
-  reg(h, &k2, "_Z5k_tplIxTnT_Lx5EEvPS0_");
-  __cudaRegisterFatBinaryEnd(h);
-  LANDS(&k1, "_Z5k_tplIlTnT_Ll7EEvPS0_", "k_tpl<clock_t, 7>");
-  LANDS(&k2, "_Z5k_tplIlTnT_Ll5EEvPS0_", "k_tpl<int64_t, 5>");
   return 0;
 }
 static int template_four_ways(void) {
@@ -163,54 +109,14 @@ static int int64_keeps_sign(void) {
   LANDS(&k4, "_Z3k_vPm", "k_v(unsigned long *)");
   return 0;
 }
-static int sign_ambiguous_refused(void) {
-  const char *dev[] = { "_Z4k_llPl", "_Z4k_llPx" };
-  const char *host[] = { "_Z4k_llPx", "_Z4k_llPm" };
-  const void *fns[] = { &k1, &k2 };
-  said_load(dev, 2, host, fns, 2);
-  LANDS(&k1, "_Z4k_llPx", "k_ll(long long *)");
-  REFUSED(&k2, "k_ll(clock_t *) has two candidates with unsigned long read as long");
-  CHECK(strstr(g_said, "_Z4k_llPm") && strstr(g_said, "_Z4k_llPl") && strstr(g_said, "_Z4k_llPx"), "the log names the kernel and both candidates:\n%s", g_said);
-  return 0;
-}
-static int identifier_digits(void) {
-  const char *dev[] = { "_Z4k3ulPl", "_Z3k3lPl", "_Z2k7ILl3EEvPm" };
-  void **h = load(dev, 3);
-  reg(h, &k1, "_Z4k3ulPm");
-  reg(h, &k2, "_Z2k7ILm3EEvPm");
+static int sign_not_guessed(void) {
+  const char *dev[] = { "_Z7k_clockPll", "_Z14timedReductionPKfPfPl" };
+  void **h = load(dev, 2);
+  reg(h, &k1, "_Z7k_clockPmm");
+  reg(h, &k2, "_ZL14timedReductionPKfPfPm");
   __cudaRegisterFatBinaryEnd(h);
-  LANDS(&k1, "_Z4k3ulPl", "k3ul(clock_t *): the ul of k3ul is part of the name, not a literal suffix");
-  LANDS(&k2, "_Z2k7ILl3EEvPm", "k7<(clock_t)3>(unsigned long *): the literal 3ul read as 3l");
-  return 0;
-}
-static int unsigned_long_long_not_loose(void) {
-  const char *dev[] = { "_Z3k_uPl", "_Z5k_tplIlTnT_Ll9EEvPS0_", "_Z2k8ILl3EEvPl" };
-  void **h = load(dev, 3);
-  reg(h, &k1, "_Z3k_uPy");
-  reg(h, &k2, "_Z5k_tplIyTnT_Ly9EEvPS0_");
-  reg(h, &k3, "_Z2k8ILy3EEvPl");
-  __cudaRegisterFatBinaryEnd(h);
-  REFUSED(&k1, "unsigned long long is not read as long");
-  REFUSED(&k2, "nor in a template argument");
-  REFUSED(&k3, "nor is the literal 3ull read as 3l");
-  return 0;
-}
-static int size_mismatch_refused(void) {
-  const char *dev[] = { "_Z6k_wintPj", "_Z6k_fastPl", "_Z6k_modePj", "_Z6k_usecPl", "_Z5k_i32Pl", "_Z5k_dblPe" };
-  void **h = load(dev, 6);
-  reg(h, &k1, "_Z6k_wintPi");
-  reg(h, &k2, "_Z6k_fastPs");
-  reg(h, &k3, "_Z6k_modePt");
-  reg(h, &k4, "_Z6k_usecPi");
-  reg(h, &k5, "_Z5k_i32Pm");
-  reg(h, &k6, "_Z5k_dblPd");
-  __cudaRegisterFatBinaryEnd(h);
-  REFUSED(&k1, "wint_t: int on the host, unsigned int on the device");
-  REFUSED(&k2, "int_fast16_t: short on the host, long on the device");
-  REFUSED(&k3, "mode_t: unsigned short on the host, unsigned int on the device");
-  REFUSED(&k4, "suseconds_t: int on the host, long on the device");
-  CHECK(!strcmp(launched(&k5), "_Z5k_i32Pl"), "control: unsigned long to long still matches");
-  REFUSED(&k6, "double is not long double");
+  REFUSED(&k1, "unsigned long on the host is not matched to long on the device");
+  REFUSED(&k2, "nor for a static kernel");
   return 0;
 }
 static int exact_still_first(void) {
@@ -229,16 +135,10 @@ static int exact_still_first(void) {
 }
 
 static const shim_case_t cases[] = {
-  { "clock_t_param", "names", RED, clock_t_param },
-  { "clock_t_static", "names", RED, clock_t_static },
   { "static_kernels", "names", GREEN, static_kernels },
-  { "clock_t_template_value", "names", RED, clock_t_template_value },
   { "template_four_ways", "names", GREEN, template_four_ways },
   { "int64_keeps_sign", "names", GREEN, int64_keeps_sign },
-  { "sign_ambiguous_refused", "names", RED, sign_ambiguous_refused },
-  { "identifier_digits", "names", RED, identifier_digits },
-  { "unsigned_long_long_not_loose", "names", GREEN, unsigned_long_long_not_loose },
-  { "size_mismatch_refused", "names", RED, size_mismatch_refused },
+  { "sign_not_guessed", "names", GREEN, sign_not_guessed },
   { "exact_still_first", "names", GREEN, exact_still_first },
 };
 int main(int argc, char **argv) {
