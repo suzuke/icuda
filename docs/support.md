@@ -59,29 +59,27 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
   untested. The from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) has been validated in a clean clone on the
   test machine (setup, make, gate, pipeline build steps); it has not been walked on a fresh macOS account or machine.
-- Kernels are matched by mangled name between the device code (nvcc, Linux x86_64) and the host code (clang, macOS
-  arm64), and some C types differ between the two. Measured with the pinned nvcc and clang on a probe kernel per
-  type: `int64_t`, `uint64_t`, `off_t`, `ino_t`, `int_fast64_t` and `int_least64_t` are `long long` (or `unsigned
-  long long`) on macOS and `long` (`unsigned long`) on Linux; `clock_t` is `unsigned long` on macOS and `long` on
-  Linux. All are 8 bytes on both. `size_t`, `ptrdiff_t`, `intptr_t`, `time_t`, `intmax_t`, `wchar_t`, `char` and
-  `long double` (8 bytes in both device and host code) mangle the same on both sides.
-- The shim looks a kernel up by its exact name, then a `_ZL` (static) name as `_Z`, then by demangled name with
-  `long long` read as `long`. Only if all three find nothing, it compares again with `unsigned long` also read as
-  `long` (and a literal `3ul` as `3l`), which is what pairs a `clock_t` parameter. `unsigned long long` is not read
-  as `long`. A demangled comparison that finds two device kernels refuses the kernel and logs a line naming it
-  (the last one names two candidates), for example overloads `k(long long *)` and `k(clock_t *)`: the second is
-  refused although its device kernel exists.
-- Known limit: a kernel can be paired with another kernel's device code. With overloads `k(clock_t *)` and
-  `k(uint64_t *)` in one file, the host name of the first (`_Z1kPm`) is the device name of the second, so the exact
-  lookup launches the `uint64_t` kernel for both; the `clock_t` kernel's own device code (`_Z1kPl`) is never used.
-  The same holds for any two overloads whose parameter types swap names between the platforms. Names alone cannot
-  tell this apart from a template used with `size_t` and `uint64_t`, which legitimately share one device kernel.
-- When the kernel's own device code is in the module, a type whose size or 32-bit sign differs between the
-  platforms is not matched by any of the four steps, and the launch fails with "has no device code in this
-  process": `wint_t` (`int` / `unsigned int`), `int_fast16_t` and `int_fast32_t` (`short`, `int` / `long`),
-  `suseconds_t` and `dev_t` (`int` / `long`, `unsigned long`), `mode_t` (`unsigned short` / `unsigned int`). That
-  is a property of the names, not a size check: if another kernel of the module has the host's name, the exact
-  lookup takes it, as in the limit above.
+- Kernels are paired by mangled name between the device code (nvcc, Linux x86_64) and the host code (clang, macOS
+  arm64). The shim looks a kernel up by its exact name, then a static (`_ZL`) name as `_Z`, then by demangled name
+  with `long long` read as `long`, and refuses a demangled match that finds two kernels. Measured with the pinned
+  nvcc and clang on a probe kernel per type: `int64_t`, `uint64_t`, `off_t`, `ino_t`, `int_fast64_t` and
+  `int_least64_t` are `long long` (`unsigned long long`) on macOS and `long` (`unsigned long`) on Linux, which the
+  third step pairs. `size_t`, `ptrdiff_t`, `intptr_t`, `time_t`, `intmax_t`, `wchar_t`, `char` and `long double`
+  (8 bytes in both device and host code) mangle the same on both sides.
+- `clock_t` is `unsigned long` in device code, as on the macOS host, not `long` as in a stock Linux device compile:
+  `toolchain/tinycc` puts `toolchain/device-include` first on nvcc's include path, and its `bits/types/clock_t.h`
+  replaces glibc's. A kernel taking `clock_t` then has one name on both sides. Device arithmetic and comparisons on
+  `clock_t` are unsigned. Overloads `k(clock_t *)` and `k(uint64_t *)` are one function in device code and fail to
+  build (`function "k" has already been defined`); `k(clock_t *)` and `k(unsigned long long *)` build and launch
+  their own kernels.
+- Known limit: a kernel whose parameters or template arguments include a type whose size or 32-bit sign differs
+  between the two (measured: `int_fast16_t` `short` / `long`, `int_fast32_t` `int` / `long`, `suseconds_t` `int` /
+  `long`, `dev_t` `int` / `unsigned long`, `mode_t` `unsigned short` / `unsigned int`, `wint_t` `int` /
+  `unsigned int`, macOS / Linux) has two different names. It fails at launch with "has no device code in this
+  process", unless its host name, with `long long` read as `long`, is the device name of another kernel of the same
+  file: then the shim launches that kernel. Measured: with `k(int_fast32_t *, int64_t)` beside `k(int *, long)`, the
+  host registers `_Z1kPix` for the first, whose device code is `_Z1kPll`, and the launch runs `_Z1kPil`, the second
+  kernel's code.
 - `GGML_CUDA_GRAPH_OPT=1` is not supported. It captures CUDA graphs across concurrent streams
   (`ggml-cuda.cu:5688` in the pinned llama.cpp), and the shim refuses a cross-stream capture with
   `cudaErrorNotSupported` (`shim/cudart/graph.c:155`). Leave it unset.
