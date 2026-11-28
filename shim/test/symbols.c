@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <cuda_runtime_api.h>
 #include "mock_tinynv.h"
 #include "harness.h"
@@ -25,6 +26,28 @@ static void register_vars(void) {
   __cudaRegisterVar(g_mod, &static_bad, (char *)"_ZL4v16", "_ZL4v16", 0, 16, 0, 0);
   __cudaRegisterFatBinaryEnd(g_mod);
 }
+static char g_said[4096];
+static cudaError_t said(cudaError_t (*fn)(void)) {
+  char path[] = "/tmp/icuda-symbols.XXXXXX";
+  int fd = mkstemp(path);
+  if (fd < 0) return cudaErrorUnknown;
+  unlink(path);
+  fflush(stderr);
+  int saved = dup(2);
+  dup2(fd, 2);
+  cudaError_t e = fn();
+  fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  lseek(fd, 0, SEEK_SET);
+  ssize_t n = read(fd, g_said, sizeof g_said - 1);
+  g_said[n > 0 ? n : 0] = 0;
+  close(fd);
+  return e;
+}
+static unsigned char g_src[32];
+static cudaError_t wrapping_count(void) { return cudaMemcpyToSymbol(&v16, g_src, SIZE_MAX - 7, 8, cudaMemcpyHostToDevice); }
+static cudaError_t wrapping_read(void) { return cudaMemcpyFromSymbol(g_src, &v16, SIZE_MAX - 7, 8, cudaMemcpyDeviceToHost); }
 static int same16(const unsigned char *want) {
   unsigned char got[16];
   memset(got, 0xee, sizeof got);
@@ -73,6 +96,10 @@ static int bounds(void) {
   CHECK(cudaMemcpyToSymbol(&v16, big, 1, SIZE_MAX, cudaMemcpyHostToDevice) == cudaErrorInvalidValue, "a huge offset");
   CHECK(cudaMemcpyToSymbol(&v16, big, SIZE_MAX, 8, cudaMemcpyHostToDevice) == cudaErrorInvalidValue, "offset + count wraps");
   CHECK(cudaMemcpyFromSymbol(big, &v16, 9, 8, cudaMemcpyDeviceToHost) == cudaErrorInvalidValue && big[0] == 0x55, "a read past the end writes nothing");
+  CHECK(said(wrapping_count) == cudaErrorInvalidValue && strstr(g_said, "do not fit the 16-byte symbol"),
+        "offset 8 + count 2^64-8 wraps to 0: refused by the bounds check, not later (%s)", g_said);
+  CHECK(said(wrapping_read) == cudaErrorInvalidValue && strstr(g_said, "do not fit the 16-byte symbol"),
+        "the same for a read (%s)", g_said);
   CHECK(same16(a), "no refused write reached the symbol");
   (void)cudaGetLastError();
   return 0;
@@ -109,7 +136,9 @@ static int forgotten_on_unregister(void) {
   unsigned char a[16] = { 0 };
   CHECK(cudaMemcpyToSymbol(&v16, a, 16, 0, cudaMemcpyHostToDevice) == cudaSuccess, "setup");
   __cudaUnregisterFatBinary(g_mod);
+  int bad = mock_bad();
   CHECK(cudaMemcpyToSymbol(&v16, a, 16, 0, cudaMemcpyHostToDevice) == cudaErrorInvalidSymbol, "the symbol goes with its module");
+  CHECK(mock_bad() == bad, "no lookup reached the unloaded module (%d driver misuses)", mock_bad() - bad);
   (void)cudaGetLastError();
   return 0;
 }

@@ -1,4 +1,5 @@
 // New file (no macuda origin).
+#include <time.h>
 #include <unistd.h>
 #include <cuda_runtime_api.h>
 #include "mock_tinynv.h"
@@ -12,6 +13,16 @@ static int stream_create(void) {
   CHECK(cudaStreamDestroy(s) == cudaSuccess, "the new stream is destroyed");
   CHECK(cudaStreamCreate(NULL) == cudaErrorInvalidValue, "no pointer to answer in");
   (void)cudaGetLastError();
+  cudaStream_t nb = NULL; enum cudaStreamCaptureStatus cs;
+  CHECK(cudaStreamCreate(&s) == cudaSuccess && cudaStreamCreateWithFlags(&nb, cudaStreamNonBlocking) == cudaSuccess, "two streams");
+  CHECK(cudaStreamBeginCapture(nb, cudaStreamCaptureModeRelaxed) == cudaSuccess, "capture the non-blocking stream");
+  CHECK(cudaStreamIsCapturing(0, &cs) == cudaSuccess, "a non-blocking capture does not join the legacy stream");
+  cudaGraph_t g = NULL;
+  CHECK(cudaStreamEndCapture(nb, &g) == cudaSuccess, "end");
+  if (g) cudaGraphDestroy(g);
+  CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) == cudaSuccess, "capture the cudaStreamCreate stream");
+  CHECK(cudaStreamIsCapturing(0, &cs) == cudaErrorStreamCaptureImplicit, "cudaStreamCreate gives a blocking (cudaStreamDefault) stream");
+  (void)cudaGetLastError();
   return 0;
 }
 static int event_create(void) {
@@ -21,23 +32,37 @@ static int event_create(void) {
   CHECK(cudaEventSynchronize(e) == cudaSuccess, "the new event synchronises");
   CHECK(cudaEventDestroy(e) == cudaSuccess, "the new event is destroyed");
   CHECK(cudaEventCreate(NULL) == cudaErrorInvalidValue, "no pointer to answer in");
+  cudaEvent_t a = NULL, b = NULL; float ms = -1;
+  int before = mock_event_syncs();
+  CHECK(cudaEventCreate(&a) == cudaSuccess && cudaEventCreate(&b) == cudaSuccess, "two events");
+  CHECK(cudaEventRecord(a, 0) == cudaSuccess && cudaEventRecord(b, 0) == cudaSuccess && mock_event_syncs() == before + 2, "cudaEventCreate events are timed: each record waits");
+  CHECK(cudaEventElapsedTime(&ms, a, b) == cudaSuccess && ms >= 0, "and have a time (%f)", ms);
   (void)cudaGetLastError();
   return 0;
 }
 
+static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static cudaEvent_t timed(void) { cudaEvent_t e = NULL; CHECK(cudaEventCreate(&e) == cudaSuccess, "create"); return e; }
 
 static int elapsed_between_records(void) {
   cudaStream_t s; cudaEvent_t a = timed(), b = timed();
   CHECK(cudaStreamCreate(&s) == cudaSuccess, "stream");
+  double t0 = now_ms();
   CHECK(cudaEventRecord(a, s) == cudaSuccess, "record start");
+  double t1 = now_ms();
   usleep(20000);
+  double t2 = now_ms();
   CHECK(cudaEventRecord(b, s) == cudaSuccess, "record end");
+  double t3 = now_ms();
   float ms = -1;
-  CHECK(cudaEventElapsedTime(&ms, a, b) == cudaSuccess && ms >= 19.5f && ms < 2000.0f, "20 ms apart, measured %f ms", ms);
+  CHECK(cudaEventElapsedTime(&ms, a, b) == cudaSuccess && ms >= t2 - t1 - 0.01 && ms <= t3 - t0 + 0.01,
+        "measured %f ms, between the %f ms that surely separate the stamps and the %f ms around both records", ms, t2 - t1, t3 - t0);
   usleep(20000);
+  double t4 = now_ms();
   CHECK(cudaEventRecord(a, s) == cudaSuccess, "record start again");
-  CHECK(cudaEventElapsedTime(&ms, b, a) == cudaSuccess && ms >= 19.5f && ms < 2000.0f, "a new record moves the stamp: %f ms", ms);
+  double t5 = now_ms();
+  CHECK(cudaEventElapsedTime(&ms, b, a) == cudaSuccess && ms >= t4 - t3 - 0.01 && ms <= t5 - t2 + 0.01,
+        "a new record moves the stamp: %f ms, within [%f, %f]", ms, t4 - t3, t5 - t2);
   return 0;
 }
 static int stamp_after_completion(void) {
