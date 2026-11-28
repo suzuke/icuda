@@ -82,6 +82,13 @@ static int cublas_vectors(void) {
   CHECK(cublasGetVector(4, sizeof(float), x, 1, back, 1) == CUBLAS_STATUS_MAPPING_ERROR, "a host source for get");
   CHECK(cublasSetVector(64, sizeof(float), x, 1, d + 1, 1) == CUBLAS_STATUS_MAPPING_ERROR, "a range past the end of the allocation");
   CHECK(back[1] == -1.f, "a refused get writes nothing");
+  float *e = NULL;
+  const float last[4] = { 1, 2, 3, 4 };
+  CHECK(cudaMalloc((void **)&e, 10 * sizeof(float)) == cudaSuccess && e, "a 10-element device vector");
+  CHECK(cudaMemset(e, 0xab, 10 * sizeof(float)) == cudaSuccess, "filled with 0xab");
+  CHECK(cublasSetVector(4, sizeof(float), x, 1, e, 3) == CUBLAS_STATUS_SUCCESS, "4 elements at device stride 3 end at its last element");
+  CHECK(strided_ok(mock_shadow(e, 10 * sizeof(float)), 10, 3, 4, last, &gap), "x[0..3] are at e[0], e[3], e[6], e[9]");
+  CHECK(cublasSetVector(4, sizeof(float), x, 1, e + 1, 3) == CUBLAS_STATUS_MAPPING_ERROR, "one element further, the last one is past the end");
   (void)cudaGetLastError();
   return 0;
 }
@@ -118,6 +125,11 @@ static int stream_priorities(void) {
   CHECK(cudaStreamCreateWithPriority(&s, 0x80, 0) == cudaErrorInvalidValue, "unknown flags are refused");
   CHECK(cudaStreamCreateWithPriority(NULL, cudaStreamDefault, 0) == cudaErrorInvalidValue, "no pointer to answer in");
   (void)cudaGetLastError();
+  mock_fail_next_sync();
+  CHECK(cudaDeviceSynchronize() != cudaSuccess, "a failed wait");
+  least = greatest = -7;
+  CHECK(cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaErrorLaunchFailure, "the range reports the sticky error of earlier work");
+  CHECK(least == -7 && greatest == -7, "and writes nothing (%d, %d)", least, greatest);
   return 0;
 }
 
