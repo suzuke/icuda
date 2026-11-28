@@ -372,10 +372,10 @@ void __cudaRegisterVar(void **hh, char *hv, char *dv, const char *n, int ext, si
     var_t *a = realloc(g_vars, cap * sizeof(*a));
     if (a) { g_vars = a; g_vcap = cap; }
   }
-  if (nm && g_nvars < g_vcap) { g_vars[g_nvars++] = (var_t){ hv, h, nm, s }; nm = NULL; }
-  else if (nm) { free(nm); nm = NULL; icudart_log("__cudaRegisterVar(%s): out of memory registering it; copies to or from it fail", dv); }
-  else icudart_log("__cudaRegisterVar(%s): out of memory registering it; copies to or from it fail", dv);
+  int ok = nm && g_nvars < g_vcap;
+  if (ok) g_vars[g_nvars++] = (var_t){ hv, h, nm, s };
   pthread_mutex_unlock(&g_vlock);
+  if (!ok) { free(nm); icudart_log("__cudaRegisterVar(%s): out of memory registering it; copies to or from it fail", dv); }
 }
 
 static const char *static_name(const char *n) {
