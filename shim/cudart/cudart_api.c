@@ -105,6 +105,7 @@ cudaError_t cudaStreamCreateWithFlags(cudaStream_t *out, unsigned flags) {
   *out = (cudaStream_t)s;
   return cudaSuccess;
 }
+cudaError_t cudaStreamCreate(cudaStream_t *out) { return cudaStreamCreateWithFlags(out, cudaStreamDefault); }
 cudaError_t cudaStreamDestroy(cudaStream_t h) {
   cudaError_t e = icudart_enter();
   if (e) return e;
@@ -166,6 +167,7 @@ cudaError_t cudaEventCreateWithFlags(cudaEvent_t *out, unsigned flags) {
   *out = (cudaEvent_t)ev;
   return cudaSuccess;
 }
+cudaError_t cudaEventCreate(cudaEvent_t *out) { return cudaEventCreateWithFlags(out, cudaEventDefault); }
 cudaError_t cudaEventDestroy(cudaEvent_t h) {
   cudaError_t e = icudart_enter();
   if (e) return e;
