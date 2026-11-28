@@ -15,6 +15,7 @@
 | llama.cpp | Runs. Same output bytes as the CPU. Its own test suite passes all 20588 cases the CUDA backend supports. |
 | Karpathy's llm.c (FP32 programs) | Runs. Fine-tunes GPT-2 124M from the unmodified source. [Example](examples/llm-c/README.md) |
 | Your own `.cu` file | Runs. A 40-line example, and the 90-line program that drew the picture above: [hello-cuda](examples/hello-cuda/README.md) |
+| NVIDIA's own cuda-samples | 22 of 197 pass on the card, unmodified. 31 build; the rest need APIs iCuda lacks or a window. [Scoreboard](docs/cuda-samples.md) |
 | stable-diffusion.cpp | Not ported yet. |
 | whisper.cpp | Not tried yet. |
 | PyTorch | Not planned for now. |
