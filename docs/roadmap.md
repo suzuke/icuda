@@ -155,6 +155,9 @@ macuda checkout runs a model.
   load); step 1's loss matches the CPU run to 3e-5; later steps differ (up to 0.30), as expected: the CUDA trainer's
   default learning rate is 3e-4 and `train_gpt2.c` uses 1e-4.
 
+- **Not planned for now: PyTorch.** Owner decision, 2026-11-28: it needs cuDNN and the dynamically linked CUDA
+  libraries, far from the statically linked shim of today. The README says so.
+
 ### Phase 4 — beyond TinyGPU's limits
 
 - The upstream report about the dext not clearing bus master at Stop was filed on 2026-11-23 with the owner's go: tinygrad/tinygpu_releases#3 (the dext fix in `Stop_Impl`, and a server-side clear in `cleanup()` that covers a killed client).
