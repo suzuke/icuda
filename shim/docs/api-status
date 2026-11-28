@@ -76,6 +76,8 @@ cudaStreamBeginCapture|partial|any created stream, several at once, Global/Threa
 cudaStreamEndCapture|complete|Unmatched, WrongThread and Invalidated as CUDA reports them
 cudaStreamIsCapturing|complete|Implicit for the legacy stream during a blocking capture
 cudaGraphInstantiate|partial|flags 0 only
+cudaGraphInstantiateWithFlags|partial|cudaGraphInstantiate: flags 0 only
+cudaGraphUpload|partial|checks the executable graph and the stream and uploads nothing (logged once): the work an upload would do ahead of time happens at the graph's first cudaGraphLaunch, and the graph runs the same either way
 cudaGraphLaunch|partial|replays the nodes in capture order (no dependency graph); the driver's recording always ended
 cudaGraphExecUpdate|partial|replaces the instance's nodes with the graph's; always succeeds for a captured graph
 cudaGraphDestroy|complete|

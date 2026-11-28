@@ -136,6 +136,28 @@ static int limits_are_refused(void) {
   return 0;
 }
 
+static int graph_instantiate_and_upload(void) {
+  cudaStream_t s; cudaGraph_t g = NULL; cudaGraphExec_t x = NULL, x2 = NULL;
+  unsigned char *d = NULL;
+  CHECK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) == cudaSuccess && cudaMalloc((void **)&d, 64) == cudaSuccess, "a stream and 64 bytes");
+  CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) == cudaSuccess && cudaMemsetAsync(d, 7, 64, s) == cudaSuccess &&
+        cudaStreamEndCapture(s, &g) == cudaSuccess && g, "a captured memset");
+  CHECK(cudaGraphInstantiateWithFlags(&x, g, 0) == cudaSuccess && x, "instantiated with flags 0");
+  CHECK(cudaGraphUpload(x, s) == cudaSuccess && cudaStreamSynchronize(s) == cudaSuccess, "uploaded");
+  CHECK(mock_count(MOCK_SET, 0) == 0, "an upload runs nothing (%d memsets)", mock_count(MOCK_SET, 0));
+  CHECK(cudaGraphLaunch(x, s) == cudaSuccess && cudaStreamSynchronize(s) == cudaSuccess, "launched");
+  const unsigned char *sh = mock_shadow(d, 64);
+  CHECK(mock_count(MOCK_SET, 0) == 1 && sh && sh[0] == 7 && sh[63] == 7, "the launch ran the memset (%d)", mock_count(MOCK_SET, 0));
+  CHECK(cudaGraphInstantiateWithFlags(&x2, g, cudaGraphInstantiateFlagAutoFreeOnLaunch) == cudaErrorNotSupported, "other flags are not supported");
+  CHECK(cudaGraphInstantiateWithFlags(&x2, (cudaGraph_t)d, 0) == cudaErrorInvalidValue, "not a graph");
+  CHECK(cudaGraphUpload((cudaGraphExec_t)d, s) == cudaErrorInvalidValue, "not an executable graph");
+  CHECK(cudaGraphUpload(x, (cudaStream_t)d) == cudaErrorInvalidResourceHandle, "not a stream");
+  CHECK(cudaGraphExecDestroy(x) == cudaSuccess && cudaGraphUpload(x, s) == cudaErrorInvalidValue, "a destroyed executable graph");
+  (void)cudaGetLastError();
+  cudaGraphDestroy(g);
+  return 0;
+}
+
 
 static const shim_case_t cases[] = {
   { "profiler_is_a_tool_hook", "matrixMul", RED, profiler_is_a_tool_hook },
@@ -145,6 +167,7 @@ static const shim_case_t cases[] = {
   { "stream_priorities", "StreamPriorities", RED, stream_priorities },
   { "cache_config_is_a_hint", "interval", RED, cache_config_is_a_hint },
   { "limits_are_refused", "interval", RED, limits_are_refused },
+  { "graph_instantiate_and_upload", "cudaGraphsPerfScaling", RED, graph_instantiate_and_upload },
 };
 int main(int argc, char **argv) {
   return run_cases("sample_apis", cases, (int)(sizeof cases / sizeof cases[0]), argc, argv);
