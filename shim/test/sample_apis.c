@@ -4,6 +4,19 @@
 #include <cublas_v2.h>
 #include "mock_tinynv.h"
 #include "harness.h"
+#include "fixture.h"
+
+
+void **__cudaRegisterFatBinary(void *fat);
+void __cudaRegisterFatBinaryEnd(void **h);
+void __cudaRegisterFunction(void **h, const char *hostFun, char *devFun, const char *name, int tl, void *a, void *b, void *c, void *d, int *e);
+static char k_ok, k_unregistered;
+static void register_kernels(void) {
+  make_fatbin();
+  void **mod = __cudaRegisterFatBinary(&g_wrap);
+  __cudaRegisterFunction(mod, &k_ok, (char *)"k_ok", "k_ok", -1, 0, 0, 0, 0, 0);
+  __cudaRegisterFatBinaryEnd(mod);
+}
 
 
 static int profiler_is_a_tool_hook(void) {
@@ -108,6 +121,21 @@ static int stream_priorities(void) {
   return 0;
 }
 
+static int cache_config_is_a_hint(void) {
+  register_kernels();
+  CHECK(cudaFuncSetCacheConfig(&k_ok, cudaFuncCachePreferL1) == cudaSuccess, "a preference for a kernel with device code");
+  CHECK(cudaFuncSetCacheConfig(&k_ok, cudaFuncCachePreferNone) == cudaSuccess, "and back to none");
+  CHECK(cudaFuncSetCacheConfig(&k_unregistered, cudaFuncCachePreferL1) == cudaErrorInvalidDeviceFunction, "a function with no device code is refused");
+  CHECK(cudaGetLastError() == cudaErrorInvalidDeviceFunction, "and is the last error");
+  return 0;
+}
+static int limits_are_refused(void) {
+  for (int l = cudaLimitStackSize; l <= cudaLimitPersistingL2CacheSize; l++)
+    CHECK(cudaDeviceSetLimit((enum cudaLimit)l, 8192) == cudaErrorUnsupportedLimit, "limit %d is refused, not silently accepted", l);
+  CHECK(cudaGetLastError() == cudaErrorUnsupportedLimit, "the refusal is the last error");
+  return 0;
+}
+
 
 static const shim_case_t cases[] = {
   { "profiler_is_a_tool_hook", "matrixMul", RED, profiler_is_a_tool_hook },
@@ -115,6 +143,8 @@ static const shim_case_t cases[] = {
   { "cublas_vectors", "simpleCUBLAS", RED, cublas_vectors },
   { "p2p_attribute", "topologyQuery", RED, p2p_attribute },
   { "stream_priorities", "StreamPriorities", RED, stream_priorities },
+  { "cache_config_is_a_hint", "interval", RED, cache_config_is_a_hint },
+  { "limits_are_refused", "interval", RED, limits_are_refused },
 };
 int main(int argc, char **argv) {
   return run_cases("sample_apis", cases, (int)(sizeof cases / sizeof cases[0]), argc, argv);

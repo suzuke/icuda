@@ -747,6 +747,22 @@ cudaError_t cudaFuncSetAttribute(const void *fn, enum cudaFuncAttribute a, int v
   pthread_mutex_unlock(&g_falock);
   return cudaSuccess;
 }
+cudaError_t cudaFuncSetCacheConfig(const void *fn, enum cudaFuncCache c) {
+  (void)c;
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  const char *name;
+  return icudart_kernel_for(fn, &name) ? cudaSuccess : icudart_err(cudaErrorInvalidDeviceFunction);
+}
+cudaError_t cudaDeviceSetLimit(enum cudaLimit l, size_t v) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  static _Atomic unsigned char said[8];
+  if ((unsigned)l < 8 && !atomic_exchange(&said[(unsigned)l], 1))
+    icudart_log("cudaDeviceSetLimit(%d, %zu) is not supported by iCuda: %s; returning cudaErrorUnsupportedLimit", (int)l, v,
+                l == cudaLimitStackSize ? "the driver sizes each kernel's stack from its cubin and takes no larger request" : "iCuda provides no control of this limit");
+  return icudart_err(cudaErrorUnsupportedLimit);
+}
 cudaError_t cudaFuncGetAttributes(struct cudaFuncAttributes *a, const void *fn) {
   cudaError_t e = icudart_enter();
   if (e) return e;

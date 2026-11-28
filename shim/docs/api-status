@@ -16,6 +16,8 @@ cudaLaunch|partial|InvalidDeviceFunction for an unresolved kernel; geometry chec
 cudaLaunchKernelExC|partial|cluster 1x1x1 and programmatic serialisation accepted; cooperative, larger clusters and unknown attributes are NotSupported (M4)
 cudaLaunchCooperativeKernel|stub|no grid-wide sync on this driver
 cudaFuncSetAttribute|partial|MaxDynamicSharedMemorySize (validated against the card's opt-in limit) and carveout; cluster attributes only at their defaults
+cudaFuncSetCacheConfig|complete|a preference the header lets the runtime ignore; ignored here, after the function is checked for device code (InvalidDeviceFunction otherwise)
+cudaDeviceSetLimit|partial|every limit is refused with cudaErrorUnsupportedLimit (the header's code for a limit the device does not support), logged once per limit: a kernel's stack is sized from its own cubin and a larger stack cannot be requested; no device printf FIFO, heap or device runtime; the L2 hints are not provided either
 cudaFuncGetAttributes|partial|from the cubin's metadata: registers, shared and parameter sizes, ptx/binary version; local memory is 0
 cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags|partial|thread, register and shared-memory limits of the card's profile; inputs validated (L6)
 cudaMalloc|complete|size 0 gives NULL and success; MemoryAllocation when the driver is out of memory (M3); every allocation reads zero, cleared on the card (whole mapping) before cudaMalloc returns, so no earlier client's or earlier allocation's bytes show through
