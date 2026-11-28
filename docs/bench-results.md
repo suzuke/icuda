@@ -52,6 +52,36 @@ Same parameters (`-ngl 99 -p 256 -n 128 -r 3`), same binaries as the 0.5B rerun,
 
 iCuda through icudad vs macuda direct: tg128 -0.45%, pp256 -0.05%. The proxy's share (macuda direct vs via icudad) is -0.6% of tg128, as with 0.5B.
 
+## Card against the Mac's Metal, Qwen2.5-7B-Instruct Q4_K_M, 2026-11-28 (loaded machine)
+
+Same model file and same arguments (`-r 3 -p 2048,8192,16384 -n 128 -fa 1`), both at `nice 19`, run in the order
+C1 M1 C2 M2, never at the same time. The llama.cpp builds differ: the card binary is `401563f10` (iCuda's pin), the
+Metal binary is an older build, `fb7e281b2`, 1549 commits behind (its stdout names it), so part of any difference
+may be llama.cpp itself.
+Card: iCuda 224aaa6 through icudad on the GA106 (RTX 3060). Metal: the M3 Max's own GPU (`MTL,BLAS`, 12 threads).
+The machine was shared and busy the whole time (a virtual machine and CI jobs of another project); a 12-hour wait for
+load under 2 did not get one, and the owner accepted a loaded measurement. Load average (1 min) at the start and end
+of each run: C1 13.7 to 13.8, M1 12.6 to 33.9, C2 29.4 to 25.1, M2 23.7 to 32.4. All card runs valid (preflight OK,
+pids unchanged, 0 kernel lines). Logs: `~/icuda-card-logs/icuda-bench/20261128-093236/`.
+
+| test (t/s) | card C1 | card C2 | Metal M1 | Metal M2 | card / Metal |
+|---|---|---|---|---|---|
+| pp2048 | 2320.5 ± 7.1 | 2300.9 ± 14.0 | 798.7 ± 5.6 | 551.0 ± 6.2 | 2.9 to 4.2 |
+| pp8192 | 2018.1 ± 1.9 | 2001.1 ± 3.1 | 610.0 ± 2.6 | 488.5 ± 5.0 | 3.3 to 4.1 |
+| pp16384 | 1707.5 ± 17.7 | 1703.5 ± 8.3 | 397.0 ± 50.9 | 392.9 ± 13.6 | 4.3 |
+| tg128 | 59.70 ± 0.82 | 50.19 ± 2.17 | 32.35 ± 2.03 | 37.40 ± 1.42 | 1.3 to 1.8 |
+
+- Prefill: the card is about 3 to 4 times faster, and its numbers barely moved between the two runs (under 1%) while
+  the load doubled.
+- Decode: the card was ahead in these runs. That is a loaded-machine result and says nothing about a quiet
+  machine: there is no quiet-machine Metal figure. The earlier Metal figure (14.9 ms per token, about 67 t/s,
+  roadmap.md, 2026-11-25) was itself taken at load 5 to 11 with the same `fb7e281b2` build, and the card's
+  quiet-machine 65.75 t/s (table above) used `-p 256` without `-fa 1`. Against those, the card here is 9% and 24%
+  lower and Metal 52% and 44% lower; neither pair is a like-for-like comparison.
+- Not shown: why Metal was slower here than on 2026-11-25. The load was higher during the Metal runs (and the Metal
+  run itself may add to the load figure), so the two sides did not see the same load; this is not a controlled
+  comparison of sensitivity to load.
+
 ## Policy from here
 The proxy's cost is settled (about 0.5-0.8% of tg128 on both models), so "macuda via icudad" is dropped from routine runs; it comes back only after a change to icudad or its launchd QoS. Routine: iCuda alone against its own recorded numbers (these tables), to catch regressions; after a hot-path change or a new model, iCuda and macuda direct. Once iCuda replaces macuda, macuda drops out and iCuda's history is the baseline.
 
