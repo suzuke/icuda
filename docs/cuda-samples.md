@@ -54,7 +54,8 @@ which it was the only missing symbol:
 None of the 23 has `vprintf` or `__assertfail` in its device code (the method of step 4 below; `deviceQuery` and
 `matrixMulCUBLAS` have no device code of their own). Only `conjugateGradientMultiBlockCG` uses cooperative launch
 (`cudaLaunchCooperativeKernel`), and it waives before reaching it. The two Thrust samples call `cudaLaunchKernelExC`
-for ordinary launches; no Thrust or CUB header in the toolchain sets `cudaLaunchAttributeCooperative`.
+for ordinary launches: nothing under the toolchain's `include/cccl` (Thrust and CUB) names
+`cudaLaunchAttributeCooperative` or `cudaLaunchCooperativeKernel`, and neither null run logged a cooperative refusal.
 
 All 54 start on the null device and run to their exit without a crash or a timeout. Kernels do not execute there, so
 an exit 0 says nothing about results. Several samples exit 0 after a failed check, and some never check. The "pass
