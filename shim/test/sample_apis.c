@@ -85,12 +85,36 @@ static int p2p_attribute(void) {
   return 0;
 }
 
+static int stream_priorities(void) {
+  int least = -7, greatest = -7, sup = -1;
+  CHECK(cudaDeviceGetAttribute(&sup, cudaDevAttrStreamPrioritiesSupported, 0) == cudaSuccess && sup == 0, "the device reports no stream priorities (%d)", sup);
+  CHECK(cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaSuccess && least == 0 && greatest == 0,
+        "so the range is 0 to 0, as the header says for such a device (%d, %d)", least, greatest);
+  least = -7;
+  CHECK(cudaDeviceGetStreamPriorityRange(&least, NULL) == cudaSuccess && least == 0, "either pointer may be NULL");
+  CHECK(cudaDeviceGetStreamPriorityRange(NULL, NULL) == cudaSuccess, "or both");
+  cudaStream_t s = NULL; cudaGraph_t g = NULL; enum cudaStreamCaptureStatus cs;
+  CHECK(cudaStreamCreateWithPriority(&s, cudaStreamDefault, -5) == cudaSuccess && s, "a priority outside the range is clamped, not refused");
+  CHECK(cudaStreamSynchronize(s) == cudaSuccess && cudaStreamDestroy(s) == cudaSuccess, "the stream is a real one");
+  s = NULL;
+  CHECK(cudaStreamCreateWithPriority(&s, cudaStreamNonBlocking, 0) == cudaSuccess && s, "a non-blocking stream");
+  CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed) == cudaSuccess && cudaStreamIsCapturing(0, &cs) == cudaSuccess,
+        "its capture does not join the legacy stream: the flag is kept");
+  CHECK(cudaStreamEndCapture(s, &g) == cudaSuccess, "end capture");
+  if (g) cudaGraphDestroy(g);
+  CHECK(cudaStreamCreateWithPriority(&s, 0x80, 0) == cudaErrorInvalidValue, "unknown flags are refused");
+  CHECK(cudaStreamCreateWithPriority(NULL, cudaStreamDefault, 0) == cudaErrorInvalidValue, "no pointer to answer in");
+  (void)cudaGetLastError();
+  return 0;
+}
+
 
 static const shim_case_t cases[] = {
   { "profiler_is_a_tool_hook", "matrixMul", RED, profiler_is_a_tool_hook },
   { "event_query", "asyncAPI", RED, event_query },
   { "cublas_vectors", "simpleCUBLAS", RED, cublas_vectors },
   { "p2p_attribute", "topologyQuery", RED, p2p_attribute },
+  { "stream_priorities", "StreamPriorities", RED, stream_priorities },
 };
 int main(int argc, char **argv) {
   return run_cases("sample_apis", cases, (int)(sizeof cases / sizeof cases[0]), argc, argv);

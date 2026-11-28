@@ -38,6 +38,8 @@ cudaMemsetAsync|complete|device memory only; recorded under capture
 cudaMemGetInfo|complete|the driver's numbers
 cudaStreamCreateWithFlags|complete|Default and NonBlocking; unknown flags refused (L4)
 cudaStreamCreate|complete|cudaStreamCreateWithFlags with cudaStreamDefault
+cudaStreamCreateWithPriority|complete|cudaStreamCreateWithFlags; the device has one priority level (cudaDevAttrStreamPrioritiesSupported 0), so every priority is clamped to 0 and scheduling is the same as for any stream
+cudaDeviceGetStreamPriorityRange|complete|0 and 0, as the header specifies for a device without stream priorities; either pointer may be NULL
 cudaStreamDestroy|complete|refused while capturing
 cudaStreamSynchronize|complete|legacy, per-thread and created streams (H2); refused inside a capture
 cudaStreamWaitEvent|partial|the driver's stream wait; cudaEventWaitExternal and joining a capture from a non-capturing stream are NotSupported
