@@ -82,6 +82,22 @@ pids unchanged, 0 kernel lines). Logs: `~/icuda-card-logs/icuda-bench/20261128-0
   run itself may add to the load figure), so the two sides did not see the same load; this is not a controlled
   comparison of sensitivity to load.
 
+Metal again with the same llama.cpp as the card (M3, M4, about 40 minutes after M2): a llama-bench built from iCuda's
+pinned `401563f10` (cmake Release, `GGML_METAL=ON`; stdout says `build: 401563f10`), same arguments. Load average
+(1 min) at the start and end: M3 10.4 to 58.4, M4 50.9 to 40.8, so higher than in any card run.
+
+| test (t/s) | Metal M3 | Metal M4 | card (C1, C2) / Metal (M3, M4) |
+|---|---|---|---|
+| pp2048 | 794.9 ± 26.6 | 465.9 ± 1.8 | 2.9 to 5.0 |
+| pp8192 | 566.0 ± 48.0 | 412.1 ± 6.3 | 3.5 to 4.9 |
+| pp16384 | 308.4 ± 39.8 | 376.0 ± 6.1 | 4.5 to 5.5 |
+| tg128 | 33.92 ± 0.19 | 38.87 ± 0.65 | 1.3 to 1.8 |
+
+The same-commit build gives numbers in the range of the older build's (M1, M2), so the llama.cpp version is not what
+separates the card from Metal here; the load moves Metal's numbers more than the version does. The card runs were not
+repeated alongside M3 and M4, and the load was higher for Metal, so this is still not a controlled comparison. What it
+supports: on this busy machine, prefill on the card was about 3 to 5 times Metal's. A quiet-machine pair is still open.
+
 ## Policy from here
 The proxy's cost is settled (about 0.5-0.8% of tg128 on both models), so "macuda via icudad" is dropped from routine runs; it comes back only after a change to icudad or its launchd QoS. Routine: iCuda alone against its own recorded numbers (these tables), to catch regressions; after a hot-path change or a new model, iCuda and macuda direct. Once iCuda replaces macuda, macuda drops out and iCuda's history is the baseline.
 
