@@ -24,6 +24,7 @@ int mock_event_syncs(void);
 int mock_stream_is_legacy(tinynv_stream_t s);
 int mock_any_recording(void);
 void mock_fail_next_sync(void);
+void mock_set_event_pending(int pending);
 void mock_set_lost(int kind);
 int mock_is_device(const void *p);
 const void *mock_shadow(const void *p, size_t n);

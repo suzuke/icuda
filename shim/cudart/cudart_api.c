@@ -227,6 +227,16 @@ cudaError_t cudaEventSynchronize(cudaEvent_t h) {
   ICUDART_TRACE("eventSynchronize %p", (void *)h);
   return icudart_status(tinynv_event_sync(ev->nv), 1, "cudaEventSynchronize");
 }
+cudaError_t cudaEventQuery(cudaEvent_t h) {
+  cudaError_t e = icudart_enter();
+  if (e) return e;
+  event_t *ev = event_get(h);
+  if (!ev) return icudart_err(cudaErrorInvalidResourceHandle);
+  if (icudart_capture_active(ev->cap)) return icudart_err(cudaErrorCapturedEvent);
+  int done = 0;
+  if ((e = icudart_status(tinynv_event_query(ev->nv, &done), 1, "cudaEventQuery"))) return e;
+  return done ? cudaSuccess : cudaErrorNotReady;
+}
 cudaError_t cudaEventElapsedTime(float *ms, cudaEvent_t start, cudaEvent_t end) {
   cudaError_t e = icudart_enter();
   if (e) return e;

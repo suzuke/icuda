@@ -449,7 +449,9 @@ tinynv_status_t tinynv_event_sync(tinynv_event_t e) {
   if (fail) { snprintf(g_err, sizeof g_err, "mock: the queue died (mock_fail_next_sync)"); return TINYNV_ERR_DRIVER; }
   return TINYNV_OK;
 }
-tinynv_status_t tinynv_event_query(tinynv_event_t e, int *c) { *c = 1; return event_ok(e); }
+static _Atomic int g_event_pending;
+void mock_set_event_pending(int pending) { atomic_store(&g_event_pending, pending); }
+tinynv_status_t tinynv_event_query(tinynv_event_t e, int *c) { *c = !atomic_load(&g_event_pending); return event_ok(e); }
 tinynv_status_t tinynv_event_destroy(tinynv_event_t e) {
   pthread_mutex_lock(&g_lock);
   int ok = obj_has(e, MAGIC_EVENT);
