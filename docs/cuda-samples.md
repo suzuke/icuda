@@ -1,9 +1,8 @@
 # NVIDIA cuda-samples on iCuda: offline build triage
 
 How many of NVIDIA's own CUDA samples build unmodified with the iCuda toolchain for the RTX 3060 (sm_86), measured
-offline, with no GPU. One sample has been run on the card: `vectorAdd`, on 2026-11-28, with the earlier build
-c99e5e49b083 (rc 0, `Test PASSED`). Every other row's "card result" says "not run", and nothing here says how those
-samples behave on hardware.
+offline, with no GPU, and then what the built ones did on the card (2026-11-28, build c454a3bca902, 28 samples, one
+run each; logs and the classification: `~/icuda-card-logs/icuda-samples/20261128-145413`, `RESULT.md`).
 
 ## Result
 
@@ -19,6 +18,12 @@ samples behave on hardware.
 | Built, null-device run: exit 1 (failed self-check, expected on the null device) | 16 |
 | Built, null-device run: exit 2 (EXIT_WAIVED: no cooperative launch) | 2 (`simpleAWBarrier`, `reductionMultiBlockCG`) |
 | Built, device code references `vprintf` or `__assertfail` | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
+| Run on the card (the 28 built samples that reference neither) | 28, all runs clean (preflight, pids, kernel log, no error lines) |
+| Card: passed the sample's own check, rc 0 | 22 |
+| Card: ran, rc 0, the sample has no check of its result | 2 (`binaryPartitionCG`, `template`) |
+| Card: waived by the sample, rc 2 (no cooperative launch) | 2 (`simpleAWBarrier`, `reductionMultiBlockCG`) |
+| Card: rc 0 without doing its work | 2 (`clock`: the launch failed; `simpleZeroCopy`: no launch) |
+| Card: not run, deliberately | 3 (`simpleCooperativeGroups`, `simplePrintf`, `simpleAssert`) |
 
 So 31 of 197 samples, and 31 of the 92 candidates, build unmodified. Before the shim exported `cudaGetErrorName` the
 count was 2 (`vectorAdd`, `simpleCooperativeGroups`). Adding that one entry point built exactly the 29 samples for
@@ -149,9 +154,14 @@ Each row of the table gives the specific reason.
    Differences from upstream's CMake build:
    - no `-rdc`: upstream sets `CUDA_SEPARABLE_COMPILATION ON` on almost every sample
    - a single architecture, sm_86
-   - `-O2` instead of `-O3`
-   - `simpleAssert`'s host half keeps `-DNDEBUG`. Upstream drops it from the CUDA flags; nvcc does not get it either
-     way.
+   - nvcc also gets `--extended-lambda --expt-relaxed-constexpr` (`toolchain/tinycc`)
+   - `-O2 -DNDEBUG` for host code. Upstream's README builds with plain `cmake ..`, which sets no build type, so there
+     `NDEBUG` is not defined and there is no `-O3`; only a Release build has both. With `-DNDEBUG` the host-side
+     `assert()` calls are compiled out in `simpleAssert` and in 7 other built samples (`mergeSort`, `eigenvalues`,
+     `histogram`, `scan`, `sortingNetworks`, `dwtHaar1D`, `dxtc`): a failed precondition there would not stop the run.
+     nvcc does not get `-DNDEBUG`.
+   - the host `min`/`max` of `toolchain/cuda-samples-host-compat.h` are plain comparisons, not CUDA's `fmin`/`fmax`
+     forms, so they differ for NaN inputs.
 3. **Null-device run.** The script runs each built sample once in a fresh copy of its sample directory, never inside
    the checkout, under `env -i PATH=/usr/bin:/bin ICUDA_NULL_DEVICE=1`. So `TINYNV_SOCKET` is unset and nothing
    reaches a GPU or icudad. stdin is `/dev/null` and there is a 60 s alarm. It records:
@@ -273,21 +283,21 @@ Runtime features:
 | sample | category | bucket | needs | offline build | first error | null device | device printf/assert | pass criterion on hardware | card command | card result |
 |---|---|---|---|---|---|---|---|---|---|---|
 | asyncAPI | 0_Introduction | A | runtime, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime`, `cudaEventQuery`, `cudaProfilerStart`, `cudaProfilerStop` | not run | - | - | - | not run |
-| clock | 0_Introduction | A | runtime | built | - | exit 0 (0 launches) | none | no host-side check: exit 0 and `Average clocks/block = ...`. Its kernel does not resolve: the device symbol is `_Z14timedReductionPKfPfPl` (`clock_t` is `long` in device code), the host registers `_ZL14timedReductionPKfPfPm` (`unsigned long` on macOS), so the launch fails, and the sample, which checks no launch error, still exits 0 | `bin/clock` | not run |
+| clock | 0_Introduction | A | runtime | built | - | exit 0 (0 launches) | none | no host-side check: exit 0 and `Average clocks/block = ...`. Its kernel does not resolve: the device symbol is `_Z14timedReductionPKfPfPl` (`clock_t` is `long` in device code), the host registers `_ZL14timedReductionPKfPfPm` (`unsigned long` on macOS), so the launch fails, and the sample, which checks no launch error, still exits 0 | `bin/clock` | rc 0 but the launch failed (`has no device code in this process`); `Average clocks/block = 0.000000` |
 | clock_nvrtc | 0_Introduction | B: NVRTC and the driver API (cuModuleLoadData, cuLaunchKernel) | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | cudaOpenMP | 0_Introduction | B: OpenMP host runtime (not part of the toolchain) | runtime, openmp | out of scope | - | not run | - | - | - | not run |
-| fp16ScalarProduct | 0_Introduction | A | runtime, fp16 | built | - | exit 0 (2 launches) | none | exit 0 and `&&&& fp16ScalarProduct PASSED` (the native and intrinsic results agree; on the null device both are 0, so PASSED there means nothing) | `bin/fp16ScalarProduct` | not run |
+| fp16ScalarProduct | 0_Introduction | A | runtime, fp16 | built | - | exit 0 (2 launches) | none | exit 0 and `&&&& fp16ScalarProduct PASSED` (the native and intrinsic results agree; on the null device both are 0, so PASSED there means nothing) | `bin/fp16ScalarProduct` | passed its own check, rc 0 |
 | matrixMul | 0_Introduction | A | runtime, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime`, `cudaProfilerStart`, `cudaProfilerStop` | not run | - | - | - | not run |
 | matrixMul_nvrtc | 0_Introduction | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | matrixMulDrv | 0_Introduction | B: driver API (cuInit, cuModuleLoad, cuLaunchKernel) | driver-api | out of scope | - | not run | - | - | - | not run |
 | matrixMulDynlinkJIT | 0_Introduction | B: driver API loaded at run time from libcuda (dlopen), PTX JIT | driver-api | out of scope | - | not run | - | - | - | not run |
-| mergeSort | 0_Introduction | A | runtime | built | - | exit 1 (49 launches) | none | exit 0 (keys and values checked on the host; `***corrupted!!!***` on a failure) | `bin/mergeSort` | not run |
-| simpleAssert | 0_Introduction | A | runtime, device-assert | built | - | exit 0 (0 launches) | referenced (`__assertfail`): normal path in the kernel (`assert(gtid < N)` fails for threads 60..63), but on macOS the host exits before the launch | none on macOS: it prints `simpleAssert is not current supported on Mac OSX` and exits 0 before any CUDA call, so it tests nothing here | `bin/simpleAssert` | not run |
+| mergeSort | 0_Introduction | A | runtime | built | - | exit 1 (49 launches) | none | exit 0 (keys and values checked on the host; `***corrupted!!!***` on a failure) | `bin/mergeSort` | passed its own check, rc 0 |
+| simpleAssert | 0_Introduction | A | runtime, device-assert | built | - | exit 0 (0 launches) | referenced (`__assertfail`): normal path in the kernel (`assert(gtid < N)` fails for threads 60..63), but on macOS the host exits before the launch | none on macOS: it prints `simpleAssert is not current supported on Mac OSX` and exits 0 before any CUDA call, so it tests nothing here | `bin/simpleAssert` | not run: deliberately (`__assertfail`; on macOS it exits before any CUDA call) |
 | simpleAssert_nvrtc | 0_Introduction | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
-| simpleAtomicIntrinsics | 0_Introduction | A | runtime, atomics | built | - | exit 1 (1 launch) | none | exit 0 and `simpleAtomicIntrinsics completed, returned OK` | `bin/simpleAtomicIntrinsics` | not run |
+| simpleAtomicIntrinsics | 0_Introduction | A | runtime, atomics | built | - | exit 1 (1 launch) | none | exit 0 and `simpleAtomicIntrinsics completed, returned OK` | `bin/simpleAtomicIntrinsics` | passed its own check, rc 0 |
 | simpleAtomicIntrinsics_nvrtc | 0_Introduction | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | simpleAttributes | 0_Introduction | A | runtime, stream-attrs | link error | missing: `cudaCtxResetPersistingL2Cache`, `cudaDeviceSetLimit`, `cudaStreamCreate`, `cudaStreamSetAttribute` | not run | - | - | - | not run |
-| simpleAWBarrier | 0_Introduction | A | runtime, coop-launch, occupancy, async-copy | built | - | exit 2 (0 launches) | none | waives: the shim reports `cudaDevAttrCooperativeLaunch` 0, so it prints `does not support Cooperative Kernel Launch, Waiving the run` and exits 2 (EXIT_WAIVED), on the card too | `bin/simpleAWBarrier` | not run |
+| simpleAWBarrier | 0_Introduction | A | runtime, coop-launch, occupancy, async-copy | built | - | exit 2 (0 launches) | none | waives: the shim reports `cudaDevAttrCooperativeLaunch` 0, so it prints `does not support Cooperative Kernel Launch, Waiving the run` and exits 2 (EXIT_WAIVED), on the card too | `bin/simpleAWBarrier` | waived by the sample, rc 2 (no cooperative launch) |
 | simpleCallback | 0_Introduction | A | runtime, host-callback, host-threads | link error | missing: `cudaStreamAddCallback`, `cudaStreamCreate` | not run | - | - | - | not run |
 | simpleCooperativeGroups | 0_Introduction | A | runtime | built | - | exit 0 (1 launch) | referenced (`vprintf`): normal path, the kernel always prints its sums | exit 0 and `...Done.`; no host-side check: the sums are printed by the kernel (device printf) as `Sum of all ranks 0..63 in threadBlockGroup is 2016 (expected 2016)` and four `... tiledPartition16 group is ...` lines | `bin/simpleCooperativeGroups` | not run: deliberately, its kernel always calls device printf |
 | simpleCubemapTexture | 0_Introduction | A | runtime, texture, 3d-memcpy | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMalloc3DArray`, `cudaMemcpy3D` | not run | - | - | - | not run |
@@ -302,19 +312,19 @@ Runtime features:
 | simpleOccupancy | 0_Introduction | A | runtime, occupancy, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
 | simpleP2P | 0_Introduction | B: two GPUs with peer access (upstream min_gpus 2) | multi-gpu, p2p | out of scope | - | not run | - | - | - | not run |
 | simplePitchLinearTexture | 0_Introduction | A | runtime, texture, pitched, event-timing | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaEventCreate`, `cudaEventElapsedTime`, `cudaFreeArray`, `cudaMallocArray`, `cudaMallocPitch`, `cudaMemcpy2D`, `cudaMemcpyToArray`, `cudaMemset2D` | not run | - | - | - | not run |
-| simplePrintf | 0_Introduction | A | runtime, device-printf | built | - | exit 0 (1 launch) | referenced (`vprintf`): normal path, every thread of the kernel prints | no host-side check: exit 0; the kernel's device printf lines (`[b, t]:\t\tValue is:10`) are the test | `bin/simplePrintf` | not run |
+| simplePrintf | 0_Introduction | A | runtime, device-printf | built | - | exit 0 (1 launch) | referenced (`vprintf`): normal path, every thread of the kernel prints | no host-side check: exit 0; the kernel's device printf lines (`[b, t]:\t\tValue is:10`) are the test | `bin/simplePrintf` | not run: deliberately, its kernel always calls device printf |
 | simpleStreams | 0_Introduction | A | runtime, host-register, event-timing | link error | missing: `cudaEventElapsedTime`, `cudaStreamCreate` | not run | - | - | - | not run |
 | simpleSurfaceWrite | 0_Introduction | A | runtime, texture, surface | link error | missing: `cudaCreateChannelDesc`, `cudaCreateSurfaceObject`, `cudaCreateTextureObject`, `cudaDestroySurfaceObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMallocArray` | not run | - | - | - | not run |
-| simpleTemplates | 0_Introduction | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test Results: 0 Failures` | `bin/simpleTemplates` | not run |
+| simpleTemplates | 0_Introduction | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test Results: 0 Failures` | `bin/simpleTemplates` | passed its own check, rc 0 |
 | simpleTexture | 0_Introduction | A | runtime, texture | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMallocArray`, `cudaMemcpyToArray` | not run | - | - | - | not run |
 | simpleTexture3D | 0_Introduction | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | simpleTextureDrv | 0_Introduction | B: driver API | driver-api | out of scope | - | not run | - | - | - | not run |
-| simpleVoteIntrinsics | 0_Introduction | A | runtime | built | - | exit 1 (3 launches) | none | exit 0 and three `OK` lines (`ERROR` on a mismatch) | `bin/simpleVoteIntrinsics` | not run |
-| simpleZeroCopy | 0_Introduction | A | runtime, mapped-host, host-register | built | - | exit 0 (0 launches) | none | waives: the shim reports `cudaDevAttrCanMapHostMemory` 0, so it prints `does not support mapping CPU host memory!` and exits 0 before any launch, on the card too | `bin/simpleZeroCopy` | not run |
+| simpleVoteIntrinsics | 0_Introduction | A | runtime | built | - | exit 1 (3 launches) | none | exit 0 and three `OK` lines (`ERROR` on a mismatch) | `bin/simpleVoteIntrinsics` | passed its own check, rc 0 |
+| simpleZeroCopy | 0_Introduction | A | runtime, mapped-host, host-register | built | - | exit 0 (0 launches) | none | waives: the shim reports `cudaDevAttrCanMapHostMemory` 0, so it prints `does not support mapping CPU host memory!` and exits 0 before any launch, on the card too | `bin/simpleZeroCopy` | rc 0 but nothing was launched (it stops after `Using CUDA Host Allocated`) |
 | systemWideAtomics | 0_Introduction | B: upstream builds it on Linux x86_64 only (pageable memory access, HMM) | managed, linux-only | out of scope | - | not run | - | - | - | not run |
-| template | 0_Introduction | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 (compared with a host reference; no pass line) | `bin/template` | not run |
+| template | 0_Introduction | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 (compared with a host reference; no pass line) | `bin/template` | ran, rc 0; the sample does not check its result without its regression option |
 | UnifiedMemoryStreams | 0_Introduction | B: OpenMP host runtime (not part of the toolchain) | openmp, cublas, managed | out of scope | - | not run | - | - | - | not run |
-| vectorAdd | 0_Introduction | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test PASSED` (it compares every element on the host and exits 1 on the first mismatch) | `bin/vectorAdd` | rc 0, `Test PASSED` (2026-11-28, earlier build c99e5e49b083; log `~/icuda-card-logs/icuda-samples/20261128-140810`, run V1) |
+| vectorAdd | 0_Introduction | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test PASSED` (it compares every element on the host and exits 1 on the first mismatch) | `bin/vectorAdd` | passed its own check, rc 0 (`Test PASSED`; also on 2026-11-28 with the earlier build c99e5e49b083, run V1 of `20261128-140810`) |
 | vectorAdd_nvrtc | 0_Introduction | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | vectorAddDrv | 0_Introduction | B: driver API | driver-api | out of scope | - | not run | - | - | - | not run |
 | vectorAddMMAP | 0_Introduction | B: driver API virtual memory management (cuMemCreate, cuMemMap) | driver-api | out of scope | - | not run | - | - | - | not run |
@@ -327,34 +337,34 @@ Runtime features:
 | dct8x8 | 2_Concepts_and_Techniques | A | runtime, texture, pitched | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaDestroyTextureObject`, `cudaFreeArray`, `cudaMallocArray`, `cudaMallocPitch`, `cudaMemcpy2D`, `cudaMemcpy2DToArray` | not run | - | - | - | not run |
 | EGLStream_CUDA_CrossGPU | 2_Concepts_and_Techniques | B: EGL streams, driver API, two GPUs | egl, driver-api, multi-gpu | out of scope | - | not run | - | - | - | not run |
 | EGLStream_CUDA_Interop | 2_Concepts_and_Techniques | B: EGL streams and the driver API | egl, driver-api | out of scope | - | not run | - | - | - | not run |
-| eigenvalues | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test Succeeded!` | `bin/eigenvalues` | not run |
+| eigenvalues | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test Succeeded!` | `bin/eigenvalues` | passed its own check, rc 0 |
 | FunctionPointers | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
-| histogram | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (68 launches) | none | exit 0 and `Test passed` | `bin/histogram` | not run |
+| histogram | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (68 launches) | none | exit 0 and `Test passed` | `bin/histogram` | passed its own check, rc 0 |
 | imageDenoising | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
-| inlinePTX | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test Successful.` | `bin/inlinePTX` | not run |
+| inlinePTX | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test Successful.` | `bin/inlinePTX` | passed its own check, rc 0 |
 | inlinePTX_nvrtc | 2_Concepts_and_Techniques | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | interval | 2_Concepts_and_Techniques | A | runtime, event-timing, func-attrs | link error | missing: `cudaDeviceSetLimit`, `cudaEventCreate`, `cudaEventElapsedTime`, `cudaFuncSetCacheConfig` | not run | - | - | - | not run |
-| MC_EstimatePiInlineP | 2_Concepts_and_Techniques | A | runtime, curand-device | built | - | exit 0 (2 launches) | none | no `computed result ... does not match expected result` line; it exits 0 on a mismatch too | `bin/MC_EstimatePiInlineP` | not run |
+| MC_EstimatePiInlineP | 2_Concepts_and_Techniques | A | runtime, curand-device | built | - | exit 0 (2 launches) | none | no `computed result ... does not match expected result` line; it exits 0 on a mismatch too | `bin/MC_EstimatePiInlineP` | passed its own check, rc 0 (no PASSED line; pi 3.140440, relative error 3.7e-4) |
 | MC_EstimatePiInlineQ | 2_Concepts_and_Techniques | B: cuRAND host library (curandGetDirectionVectors32) | curand | out of scope | - | not run | - | - | - | not run |
 | MC_EstimatePiP | 2_Concepts_and_Techniques | B: cuRAND host library (curandCreateGenerator) | curand | out of scope | - | not run | - | - | - | not run |
 | MC_EstimatePiQ | 2_Concepts_and_Techniques | B: cuRAND host library (curandCreateGenerator) | curand | out of scope | - | not run | - | - | - | not run |
-| MC_SingleAsianOptionP | 2_Concepts_and_Techniques | A | runtime, curand-device | built | - | exit 0 (3 launches) | none | no `computed result ... does not match expected result` line; it exits 0 on a mismatch too | `bin/MC_SingleAsianOptionP` | not run |
+| MC_SingleAsianOptionP | 2_Concepts_and_Techniques | A | runtime, curand-device | built | - | exit 0 (3 launches) | none | no `computed result ... does not match expected result` line; it exits 0 on a mismatch too | `bin/MC_SingleAsianOptionP` | passed its own check, rc 0 (no PASSED line; value 5.17636 against the expected 5.16253) |
 | particles | 2_Concepts_and_Techniques | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | radixSortThrust | 2_Concepts_and_Techniques | A | runtime, thrust, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
-| reduction | 2_Concepts_and_Techniques | A | runtime | built | - | exit 0 (201 launches) | none | `Test passed`; it exits 0 on a failure too | `bin/reduction` | not run |
-| reductionMultiBlockCG | 2_Concepts_and_Techniques | A | runtime, coop-launch, occupancy | built | - | exit 2 (0 launches) | none | waives, as simpleAWBarrier: `Waiving the run`, exit 2, on the card too | `bin/reductionMultiBlockCG` | not run |
-| scalarProd | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test passed` | `bin/scalarProd` | not run |
-| scan | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (3300 launches) | none | exit 0 and every `...Results Match` (`DON'T Match` on a failure) | `bin/scan` | not run |
+| reduction | 2_Concepts_and_Techniques | A | runtime | built | - | exit 0 (201 launches) | none | `Test passed`; it exits 0 on a failure too | `bin/reduction` | passed its own check, rc 0 |
+| reductionMultiBlockCG | 2_Concepts_and_Techniques | A | runtime, coop-launch, occupancy | built | - | exit 2 (0 launches) | none | waives, as simpleAWBarrier: `Waiving the run`, exit 2, on the card too | `bin/reductionMultiBlockCG` | waived by the sample, rc 2 (no cooperative launch) |
+| scalarProd | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 and `Test passed` | `bin/scalarProd` | passed its own check, rc 0 |
+| scan | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (3300 launches) | none | exit 0 and every `...Results Match` (`DON'T Match` on a failure) | `bin/scan` | passed its own check, rc 0 |
 | segmentationTreeThrust | 2_Concepts_and_Techniques | A | runtime, thrust, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
 | shfl_scan | 2_Concepts_and_Techniques | A | runtime, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
-| sortingNetworks | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (290 launches) | none | exit 0 and `OK` lines (`***corrupted!!!***` on a failure) | `bin/sortingNetworks` | not run |
+| sortingNetworks | 2_Concepts_and_Techniques | A | runtime | built | - | exit 1 (290 launches) | none | exit 0 and `OK` lines (`***corrupted!!!***` on a failure) | `bin/sortingNetworks` | passed its own check, rc 0 |
 | streamOrderedAllocation | 2_Concepts_and_Techniques | A | runtime, mempool, event-timing | link error | missing: `cudaDeviceGetDefaultMemPool`, `cudaEventCreate`, `cudaEventElapsedTime`, `cudaFreeAsync`, `cudaMallocAsync`, `cudaMemPoolSetAttribute` | not run | - | - | - | not run |
 | streamOrderedAllocationIPC | 2_Concepts_and_Techniques | B: memory-pool IPC between forked processes (Linux only), driver API | ipc, multi-process, driver-api, mempool | out of scope | - | not run | - | - | - | not run |
 | streamOrderedAllocationP2P | 2_Concepts_and_Techniques | B: two GPUs with peer access (upstream min_gpus 2) | multi-gpu, p2p, mempool | out of scope | - | not run | - | - | - | not run |
 | threadFenceReduction | 2_Concepts_and_Techniques | A | runtime, symbols | link error | missing: `cudaMemcpyToSymbol` | not run | - | - | - | not run |
 | threadMigration | 2_Concepts_and_Techniques | B: driver API (contexts moved between threads) | driver-api | out of scope | - | not run | - | - | - | not run |
 | bf16TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
-| binaryPartitionCG | 3_CUDA_Features | A | runtime, occupancy | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `...Done.`; the printed counts and sums are not compared with anything | `bin/binaryPartitionCG` | not run |
+| binaryPartitionCG | 3_CUDA_Features | A | runtime, occupancy | built | - | exit 0 (1 launch) | none | no host-side check: exit 0 and `...Done.`; the printed counts and sums are not compared with anything | `bin/binaryPartitionCG` | ran, rc 0; the sample does not check its result |
 | bindlessTexture | 3_CUDA_Features | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | cdpAdvancedQuicksort | 3_CUDA_Features | A | runtime, cdp, thrust, event-timing | compile error | cdpAdvancedQuicksort.cu (device): /ggml/Samples/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu(263): error: kernel launch from __device__ or __global__ functions requires separate compilation mode /ggml/Samples/3_CUDA_Features/cdpAdvancedQuicksort/cdpAdvancedQuicksort.cu(275): error: k | not run | - | - | - | not run |
 | cdpBezierTessellation | 3_CUDA_Features | A | runtime, cdp | compile error | BezierLineCDP.cu (device): /ggml/Samples/3_CUDA_Features/cdpBezierTessellation/BezierLineCDP.cu(105): error: kernel launch from __device__ or __global__ functions requires separate compilation mode 1 error detected in the compilation of "/ggml/Samples/3_CUDA_Features/cdpBezierTessellation/BezierLine | not run | - | - | - | not run |
@@ -376,7 +386,7 @@ Runtime features:
 | simpleCudaGraphs | 3_CUDA_Features | A | runtime, graphs, host-callback | link error | missing: `cudaEventCreate`, `cudaGraphAddHostNode`, `cudaGraphAddKernelNode`, `cudaGraphAddMemcpyNode`, `cudaGraphAddMemsetNode`, `cudaGraphClone`, `cudaGraphCreate`, `cudaLaunchHostFunc`, `cudaStreamCreate` | not run | - | - | - | not run |
 | StreamPriorities | 3_CUDA_Features | A | runtime, stream-priority, event-timing | link error | missing: `cudaDeviceGetStreamPriorityRange`, `cudaEventCreate`, `cudaEventElapsedTime`, `cudaStreamCreateWithPriority` | not run | - | - | - | not run |
 | tf32TensorCoreGemm | 3_CUDA_Features | A | runtime, tensor-cores, async-copy, func-attrs, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
-| warpAggregatedAtomicsCG | 3_CUDA_Features | A | runtime | built | - | exit 0 (3 launches) | none | `Warp Aggregated Atomics PASSED`; it exits 0 after `FAILED` too | `bin/warpAggregatedAtomicsCG` | not run |
+| warpAggregatedAtomicsCG | 3_CUDA_Features | A | runtime | built | - | exit 0 (3 launches) | none | `Warp Aggregated Atomics PASSED`; it exits 0 after `FAILED` too | `bin/warpAggregatedAtomicsCG` | passed its own check, rc 0 |
 | batchCUBLAS | 4_CUDA_Libraries | A | runtime, cublas | link error | missing: `cublasDgemmBatched`, `cublasDgemm_v2`, `cublasSetMatrix`, `cudaStreamCreate` | not run | - | - | - | not run |
 | boxFilterNPP | 4_CUDA_Libraries | B: NPP and FreeImage | npp, freeimage | out of scope | - | not run | - | - | - | not run |
 | cannyEdgeDetectorNPP | 4_CUDA_Libraries | B: NPP and FreeImage | npp, freeimage | out of scope | - | not run | - | - | - | not run |
@@ -415,12 +425,12 @@ Runtime features:
 | bilateralFilter | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | binomialOptions | 5_Domain_Specific | A | runtime, symbols | link error | missing: `cudaMemcpyFromSymbol`, `cudaMemcpyToSymbol` | not run | - | - | - | not run |
 | binomialOptions_nvrtc | 5_Domain_Specific | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
-| BlackScholes | 5_Domain_Specific | A | runtime | built | - | exit 1 (512 launches) | none | exit 0 and `Test passed` | `bin/BlackScholes` | not run |
+| BlackScholes | 5_Domain_Specific | A | runtime | built | - | exit 1 (512 launches) | none | exit 0 and `Test passed` | `bin/BlackScholes` | passed its own check, rc 0 |
 | BlackScholes_nvrtc | 5_Domain_Specific | B: NVRTC and the driver API | nvrtc, driver-api | out of scope | - | not run | - | - | - | not run |
 | convolutionFFT2D | 5_Domain_Specific | B: cuFFT | cufft | out of scope | - | not run | - | - | - | not run |
-| dwtHaar1D | 5_Domain_Specific | A | runtime | built | - | exit 0 (3 launches) | none | `Test success!`; it exits 0 after `Test failure!` too | `bin/dwtHaar1D` | not run |
-| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The shim logs `__cudaRegisterVar(kColorMetric)` as a stub; the sample never copies to it from the host | `bin/dxtc` | not run |
-| fastWalshTransform | 5_Domain_Specific | A | runtime | built | - | exit 0 (22 launches) | none | `Test passed`; it exits 0 after `Test failed!` too | `bin/fastWalshTransform` | not run |
+| dwtHaar1D | 5_Domain_Specific | A | runtime | built | - | exit 0 (3 launches) | none | `Test success!`; it exits 0 after `Test failure!` too | `bin/dwtHaar1D` | passed its own check, rc 0 |
+| dxtc | 5_Domain_Specific | A | runtime | built | - | exit 1 (2 launches) | none | exit 0 and `Test passed`. The shim logs `__cudaRegisterVar(kColorMetric)` as a stub; the sample never copies to it from the host | `bin/dxtc` | passed its own check, rc 0 (`RMS(reference, result) = 0.000000`), although the shim logged that `kColorMetric` is a stub |
+| fastWalshTransform | 5_Domain_Specific | A | runtime | built | - | exit 0 (22 launches) | none | `Test passed`; it exits 0 after `Test failed!` too | `bin/fastWalshTransform` | passed its own check, rc 0 |
 | FDTD3d | 5_Domain_Specific | A | runtime, symbols, event-timing | link error | missing: `cudaMemcpyToSymbol` | not run | - | - | - | not run |
 | fluidsGL | 5_Domain_Specific | B: cuFFT and OpenGL/GLUT | cufft, opengl, glut | out of scope | - | not run | - | - | - | not run |
 | HSOpticalFlow | 5_Domain_Specific | A | runtime, texture | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject` | not run | - | - | - | not run |
@@ -442,12 +452,12 @@ Runtime features:
 | simpleVulkanMMAP | 5_Domain_Specific | B: Vulkan window, driver API | vulkan, glfw, driver-api, curand | out of scope | - | not run | - | - | - | not run |
 | smokeParticles | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | SobelFilter | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
-| SobolQRNG | 5_Domain_Specific | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 (L1 error below 1e-6; no pass line) | `bin/SobolQRNG` | not run |
+| SobolQRNG | 5_Domain_Specific | A | runtime | built | - | exit 1 (1 launch) | none | exit 0 (L1 error below 1e-6; no pass line) | `bin/SobolQRNG` | passed its own check, rc 0 |
 | stereoDisparity | 5_Domain_Specific | A | runtime, texture, event-timing | link error | missing: `cudaCreateChannelDesc`, `cudaCreateTextureObject`, `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
 | volumeFiltering | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | volumeRender | 5_Domain_Specific | B: OpenGL/GLUT window | opengl, glut | out of scope | - | not run | - | - | - | not run |
 | vulkanImageCUDA | 5_Domain_Specific | B: Vulkan window | vulkan, glfw, driver-api | out of scope | - | not run | - | - | - | not run |
-| alignedTypes | 6_Performance | A | runtime | built | - | exit 1 (384 launches) | none | exit 0 and `Test passed` | `bin/alignedTypes` | not run |
+| alignedTypes | 6_Performance | A | runtime | built | - | exit 1 (384 launches) | none | exit 0 and `Test passed` | `bin/alignedTypes` | passed its own check, rc 0 |
 | cudaGraphsPerfScaling | 6_Performance | A | runtime, graphs, event-timing | link error | missing: `cudaEventElapsedTime`, `cudaGraphInstantiateWithFlags`, `cudaGraphUpload`, `cudaStreamCreate` | not run | - | - | - | not run |
 | LargeKernelParameter | 6_Performance | A | runtime, symbols | link error | missing: `cudaMemcpyToSymbol` | not run | - | - | - | not run |
 | transpose | 6_Performance | A | runtime, event-timing | link error | missing: `cudaEventCreate`, `cudaEventElapsedTime` | not run | - | - | - | not run |
