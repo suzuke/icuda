@@ -52,6 +52,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.reply(503, {"error": {"code": 503, "message": "Loading model"}})
             else:
                 self.reply(200, {"status": "ok"})
+        elif self.path == "/slots" and mode == "no-slots":
+            self.reply(501, {"error": {"message": "This server does not support slots endpoint."}})
         elif self.path == "/slots":
             self.reply(200, [{"id": 0, "is_processing": mode == "busy"}])
         else:

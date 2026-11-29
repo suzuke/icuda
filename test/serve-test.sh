@@ -15,8 +15,8 @@ n=0; f=0
 check() { n=$((n + 1)); if eval "$1"; then :; else f=$((f + 1)); echo "FAIL: $2"; fi; }
 
 mkdir -p "$T/home" "$T/bin" "$T/logs"
-{ printf '#!/usr/bin/python3 -I\n'; cat "$R/test/serve-stub.py"; } > "$T/bin/llama-server"
-chmod +x "$T/bin/llama-server"
+{ printf '#!/usr/bin/python3 -I\n'; cat "$R/test/serve-stub.py"; } > "$T/bin/stub-server"
+chmod +x "$T/bin/stub-server"
 : > "$T/model.gguf"
 /usr/bin/python3 -I -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$T/sock"
 printf '#!/bin/sh\necho "-- stub preflight --"\necho "VERDICT: OK to proceed (one GPU step at a time)"\n' > "$T/pf-ok"
@@ -29,7 +29,7 @@ P1=$(free_port); P2=$(free_port); while [ "$P2" = "$P1" ]; do P2=$(free_port); d
 srv() {
   local d=$1; shift
   mkdir -p "$T/$d"
-  env -i HOME="$T/home" PATH=/usr/bin:/bin LLAMA_SERVER="$T/bin/llama-server" MODEL="$T/model.gguf" \
+  env -i HOME="$T/home" PATH=/usr/bin:/bin LLAMA_SERVER="$T/bin/stub-server" MODEL="$T/model.gguf" \
     TINYNV_SOCKET="$T/sock" ICUDA_PREFLIGHT="$T/pf-ok" ICUDA_LOG_DIR="$T/logs/$d" PORT="$P1" \
     ICUDA_CLIENT_PGREP='^no-such-process-serve-test$' START_TIMEOUT=20 STOP_TIMEOUT=10 STUB_DIR="$T/$d" "$@"
 }
@@ -105,13 +105,13 @@ srv stub4 sh "$S" stop > /dev/null 2>&1
 sh -c 'exit 0' & gone=$!; wait "$gone"
 mkdir -p "$T/logs/stale"
 printf 'pid=%s\nlstart=Mon Jan  1 00:00:00 2024\nbin=%s\nmodel=%s\nhost=127.0.0.1\nport=%s\nlog=%s\nstarted=0\nmode=card\n' \
-  "$gone" "$T/bin/llama-server" "$T/model.gguf" "$P1" "$T/logs/stale/x.log" > "$T/logs/stale/llama-server.pid"
+  "$gone" "$T/bin/stub-server" "$T/model.gguf" "$P1" "$T/logs/stale/x.log" > "$T/logs/stale/llama-server.pid"
 srv stale ICUDA_LOG_DIR="$T/logs/stale" sh "$S" status > "$T/o" 2>&1; rc=$?
 check '[ "$rc" = 2 ] && grep -q "stale" "$T/o" && [ -e "$T/logs/stale/llama-server.pid" ]' "status: a pid file for a dead pid is stale and kept (rc $rc)"
 srv stale ICUDA_LOG_DIR="$T/logs/stale" sh "$S" stop > "$T/o" 2>&1; rc=$?
 check '[ "$rc" = 2 ] && grep -q "stale" "$T/o" && [ ! -e "$T/logs/stale/llama-server.pid" ]' "stop: a stale pid file is removed, nothing signalled (rc $rc)"
 cp "$T/o" "$T/o.keep"
-printf 'pid=%s\nlstart=x\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$gone" "$T/bin/llama-server" "$P1" > "$T/logs/stale/llama-server.pid"
+printf 'pid=%s\nlstart=x\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$gone" "$T/bin/stub-server" "$P1" > "$T/logs/stale/llama-server.pid"
 srv stale ICUDA_LOG_DIR="$T/logs/stale" sh "$S" start > "$T/o" 2>&1; rc=$?
 ps5=$(stubpid stale)
 check '[ "$rc" = 0 ] && grep -q "stale pid file" "$T/o" && alive "$ps5"' "start replaces a stale pid file (rc $rc)"
@@ -119,7 +119,7 @@ srv stale ICUDA_LOG_DIR="$T/logs/stale" sh "$S" stop > /dev/null 2>&1
 
 mkdir -p "$T/logs/other"
 ls_=$(ps -p "$decoy" -o lstart= | sed 's/^ *//')
-printf 'pid=%s\nlstart=%s\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$decoy" "$ls_" "$T/bin/llama-server" "$P1" > "$T/logs/other/llama-server.pid"
+printf 'pid=%s\nlstart=%s\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$decoy" "$ls_" "$T/bin/stub-server" "$P1" > "$T/logs/other/llama-server.pid"
 srv other ICUDA_LOG_DIR="$T/logs/other" sh "$S" stop > "$T/o" 2>&1; rc=$?
 check '[ "$rc" = 2 ] && grep -q "another program" "$T/o" && alive "$decoy"' "stop refuses a pid whose command is not the recorded server (rc $rc)"
 printf 'pid=%s\nlstart=Mon Jan  1 00:00:00 2024\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$decoy" "sleep" "$P1" > "$T/logs/other/llama-server.pid"
@@ -142,6 +142,12 @@ p7=$(stubpid stub7)
 srv stub7 sh "$S" stop > "$T/o" 2>&1; rc=$?
 check '[ "$rc" = 1 ] && grep -q "is processing a request" "$T/o" && alive "$p7" && [ ! -e "$T/stub7/terms" ]' "stop does not signal a server in the middle of a request (rc $rc)"
 kill -KILL "$p7" 2>/dev/null
+
+srv stub11 STUB_MODE=no-slots sh "$S" start > /dev/null 2>&1
+p11=$(stubpid stub11)
+srv stub11 sh "$S" stop > "$T/o" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && grep -q "did not say whether a request is running" "$T/o" && alive "$p11" && [ ! -e "$T/stub11/terms" ]' "stop does not signal when /slots does not answer (rc $rc)"
+kill -KILL "$p11" 2>/dev/null
 
 srv stub8 STUB_MODE=ignore-term STOP_TIMEOUT=2 sh "$S" start > /dev/null 2>&1
 p8=$(stubpid stub8)

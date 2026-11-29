@@ -49,6 +49,7 @@ Otherwise it starts the server in the background with `-ngl 99` at `nice 19`, an
 | `TINYNV_SOCKET`, `TINYNV_FW_DIR`, `TINYGPU_APP` | as in [llama-bench](../llama-bench/README.md) | |
 | `START_TIMEOUT` | `300` | seconds to wait for `/health` |
 | `STOP_TIMEOUT` | `60` | seconds to wait after SIGTERM |
+| `ICUDA_PREFLIGHT` | `$ICUDA/tools/preflight.sh` | the preflight `start` runs, also with `ICUDA_NULL_DEVICE=1` |
 | `ICUDA_LOG_DIR` | `~/Library/Logs/icuda` | where the logs and `llama-server.pid` go, next to `icudad.log` |
 
 The server's output goes to `~/Library/Logs/icuda/llama-server-<date>-<time>.log`, one file per start.
@@ -87,6 +88,8 @@ Nothing else is tested on the card yet, so `stop` does not do it. It prints the 
 of these cases:
 - **The model is still loading.** llama-server installs its own SIGTERM handler only after the model has loaded.
 - **A request is being processed.**
+- **`/slots` does not answer**, for example with `--no-slots`, or with `--api-key` (only `/health` is public, per
+  `tools/server/server-http.cpp` in llama.cpp; `stop` and `test` send no key, so `test` fails there too).
 - **The server is still running after the wait.** A second SIGTERM makes llama-server call `exit(1)` from its signal
   handler. `kill -9` was tested on the card for a client in the middle of decoding (README, "Is it safe"), but not for
   llama-server. After either one, run `tools/preflight.sh` before the next GPU program.
@@ -109,4 +112,5 @@ with `status`, and `stop` it once it is healthy.
   libicuda connects to the service once, when the program starts (`libicuda/src/drv/tinynv.c:375-382`). After a
   service restart, check `status` and start the server again.
 - `ICUDA_NULL_DEVICE=1` runs the server on the null device, with no service socket passed to it. The model loads and
-  `/health` answers, but no kernel runs, so the replies are meaningless. It is for testing the script, not for use.
+  `/health` answers, but no kernel runs, so the replies are meaningless. It is for testing the script, not for use. `start` still runs the preflight, which aborts with no card present;
+  point `ICUDA_PREFLIGHT` at a stub for such a test.
