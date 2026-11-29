@@ -326,11 +326,15 @@ ICUDA_LIB_DIR="$PWD/build/sm86" nice -n 19 bash toolchain/sd.sh --arch sm_86 --j
   `third_party/stable-diffusion.cpp`, replaces the empty `ggml` submodule directory with a symlink to
   `../llama.cpp/ggml`, and refuses a destination outside `third_party` or an existing checkout at another commit. The
   webp, webm and web-frontend submodules are not fetched.
-- `sd.sh` refuses a checkout off the pin, a `ggml` that is not a symlink into a clean llama.cpp checkout at
-  `ICUDA_LLAMA_COMMIT`, and any edit besides `toolchain/patches/stable-diffusion.cpp-upstream-ggml.patch` (macuda's, 5
-  files). It applies the patch, or sees it already applied. The patch renames ggml's precision calls
-  (`ggml_prec_set_acc`), replaces the removed `ggml_diag_mask_inf`, makes the loader refuse fp8 weight files and makes
-  the int8 tensorwise and convrot paths abort: those exist only in leejet's ggml fork.
+- `sd.sh` checks, before any step: the checkout's HEAD is `ICUDA_SD_COMMIT`; `ggml` is a symlink that resolves to the
+  `ggml` directory at the top of a llama.cpp checkout, which is at `ICUDA_LLAMA_COMMIT` with no tracked edits and no
+  untracked (or ignored) file under `ggml`; the checkout has no untracked or ignored file outside `ggml` and the build
+  directory; and its working tree, compared with HEAD (`ggml` excluded), is either identical or byte for byte what
+  `toolchain/patches/stable-diffusion.cpp-upstream-ggml.patch` (macuda's, 5 files) produces on the pinned commit. It
+  applies the patch in the first case. The index is not compared: staged changes count only through the working tree.
+  `--sd` and `--build` take any path; only `fetch-sd.sh` keeps the checkout inside `third_party`. The patch renames
+  ggml's precision calls (`ggml_prec_set_acc`), replaces the removed `ggml_diag_mask_inf`, makes the loader refuse fp8
+  weight files and makes the int8 tensorwise and convrot paths abort: those exist only in leejet's ggml fork.
 - `build`: `cmake -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DGGML_NATIVE=ON` (macuda's)
   plus `-DSD_WEBP=OFF -DSD_WEBM=OFF -DSD_SERVER_BUILD_FRONTEND=OFF`, so configure reads no submodule and runs no pnpm;
   target `sd-cli` only, in `<checkout>/build-null` (`--build`). ggml's BLAS default (Accelerate) is kept as macuda had

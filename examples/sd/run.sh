@@ -13,6 +13,14 @@ STEPS="${STEPS:-4}"
 SEED="${SEED:-42}"
 OUT="${OUT:-$PWD/sd-s$SEED.png}"
 
+for a in "$@"; do
+  case "$a" in
+    -m|--model|--model=*|-p|--prompt|--prompt=*|--steps|--steps=*|-W|--width|--width=*|-H|--height|--height=*|\
+    -s|--seed|--seed=*|--sampling-method|--sampling-method=*|--scheduler|--scheduler=*|--cfg-scale|--cfg-scale=*|\
+    --rng|--rng=*|-o|--output|--output=*)
+      echo "$a is set by run.sh (MODEL, PROMPT, STEPS, SEED, OUT and the card-run settings); do not pass it" >&2; exit 2 ;;
+  esac
+done
 case "$STEPS" in ''|*[!0-9]*) echo "STEPS must be a positive integer (got '$STEPS')" >&2; exit 2;; esac
 case "$SEED" in ''|*[!0-9]*) echo "SEED must be a non-negative integer (got '$SEED')" >&2; exit 2;; esac
 [ "$STEPS" -gt 0 ] || { echo "STEPS must be a positive integer (got '$STEPS')" >&2; exit 2; }

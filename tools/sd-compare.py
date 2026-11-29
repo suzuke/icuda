@@ -104,8 +104,8 @@ def main():
         mae, psnr = diff(cand, ref)
         bmae, bpsnr = diff(blocks(w, h, cand, 8), blocks(w, h, ref, 8))
         print(f"vs {args[1]}: full-res MAE {mae:.2f} PSNR {psnr:.2f} dB; 8x8-block MAE {bmae:.2f} PSNR {bpsnr:.2f} dB")
-        close = bpsnr >= 20 and psnr >= 16
-        print(f"match: {'ok' if close else 'FAIL'} (8x8-block PSNR >= 20 dB and full-res PSNR >= 16 dB)")
+        close = bpsnr >= 30 and psnr >= 30
+        print(f"match: {'ok' if close else 'FAIL'} (8x8-block PSNR >= 30 dB and full-res PSNR >= 30 dB)")
         ok = ok and close
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)

@@ -28,7 +28,7 @@ iCuda 先建在它上面，把它當成一條「生命週期不可信」的通�
 ## 架構
 
 ```
-應用（llama.cpp / stable-diffusion.cpp，原封不動）
+應用（llama.cpp 原封不動；stable-diffusion.cpp 加一個 patch 才能用 llama.cpp 的 ggml）
   └─ shim：libcudart / libcublas 相容層（靜態連結）
        └─ libicuda：使用者空間 NVIDIA 驅動（C）
             └─ socket ──► icudad ──► TinyGPU 伺服器 ──► dext ──► 卡

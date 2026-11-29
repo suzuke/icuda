@@ -33,30 +33,54 @@ case "$B" in /*) ;; *) icb_die "--build must be an absolute path";; esac
 if [ -z "$jobs" ]; then if [ "$ICB_DRY" = 1 ]; then jobs=8; else jobs=$(sysctl -n hw.ncpu); fi; fi
 case "$jobs" in *[!0-9]*|0) icb_die "--jobs must be a positive integer";; esac
 
-edited() { git -C "$d" diff --name-only --ignore-submodules=all HEAD | sort; }
+diff_head() { git -C "$d" diff --binary --no-color --no-ext-diff HEAD "$@" -- . ':!ggml'; }
+
+untracked() {
+  local rel=""
+  case "$B/" in "$d"/*) rel=${B#"$d"/}/;; esac
+  git -C "$d" ls-files --others -- . ':!ggml' | while IFS= read -r f; do
+    case "$f" in "$rel"*) [ -n "$rel" ] && continue;; esac
+    printf '%s\n' "$f"
+  done
+}
+
+patched_tree() {
+  local idx tree
+  idx=$(mktemp "${TMPDIR:-/tmp}/sd-index.XXXXXX")
+  GIT_INDEX_FILE=$idx git -C "$d" read-tree HEAD && GIT_INDEX_FILE=$idx git -C "$d" apply --cached "$P" \
+    && tree=$(GIT_INDEX_FILE=$idx git -C "$d" write-tree) || { rm -f -- "$idx"; icb_die "$(basename "$P") does not apply to the pinned commit"; }
+  rm -f -- "$idx"
+  printf '%s\n' "$tree"
+}
 
 prepare() {
-  local head llama want
+  local head llama target extra tree
   head=$(git -C "$d" rev-parse HEAD 2>/dev/null) || icb_die "$d is not a git checkout"
   [ "$head" = "$ICUDA_SD_COMMIT" ] || icb_die "$d is at $head, not the pinned $ICUDA_SD_COMMIT"
   [ -L "$d/ggml" ] && [ -d "$d/ggml/" ] || icb_die "$d/ggml must be a symlink to a pinned llama.cpp checkout's ggml:
   rmdir $(printf '%q' "$d/ggml") && ln -s ../llama.cpp/ggml $(printf '%q' "$d/ggml")"
-  llama=$(dirname "$(cd "$d/ggml/" && pwd -P)")
+  target=$(cd "$d/ggml/" && pwd -P)
+  llama=$(dirname "$target")
+  [ "$(basename "$target")" = ggml ] && [ "$(git -C "$llama" rev-parse --show-toplevel 2>/dev/null)" = "$llama" ] || \
+    icb_die "$d/ggml resolves to $target, not the ggml directory at the top of a llama.cpp checkout"
   ICB_DRY=0 icb_check_llama "$llama"
   [ -z "${ICB_LLAMA_DIRTY:-}" ] || icb_die "$llama has local edits; sd.cpp is built against the pinned ggml unmodified"
+  extra=$(git -C "$llama" ls-files --others -- ggml)
+  [ -z "$extra" ] || icb_die "$llama/ggml holds untracked files; sd.cpp is built against the pinned ggml unmodified:
+$(printf '%s\n' "$extra" | sed 's/^/  /')"
   SD_LLAMA=$llama
-  want=$(sed -n 's|^diff --git a/\([^ ]*\) b/.*|\1|p' "$P" | sort)
-  if git -C "$d" apply --check "$P" 2>/dev/null; then
-    [ -z "$(edited)" ] || icb_die "$d has edits besides $(basename "$P"):
-$(edited | sed 's/^/  /')"
+  extra=$(untracked)
+  [ -z "$extra" ] || icb_die "$d holds untracked files (CMake would see them):
+$(printf '%s\n' "$extra" | sed 's/^/  /')"
+  tree=$(patched_tree)
+  if [ -z "$(diff_head)" ]; then
     icb_run git -C "$d" apply "$P"
     icb_log "applied $(basename "$P")"
-  elif git -C "$d" apply --check --reverse "$P" 2>/dev/null; then
-    [ "$(edited)" = "$want" ] || icb_die "$d has edits besides $(basename "$P"):
-$(comm -13 <(printf '%s\n' "$want") <(edited) | sed 's/^/  /')"
-    icb_log "$(basename "$P") already applied"
+  elif [ "$(diff_head)" = "$(git -C "$d" diff --binary --no-color --no-ext-diff HEAD "$tree" -- . ':!ggml')" ]; then
+    icb_log "$(basename "$P") already applied, and nothing else"
   else
-    icb_die "$P neither applies nor is already applied to $d: the checkout holds other edits (git -C $(printf '%q' "$d") diff)"
+    icb_die "$d is neither the pinned commit nor the pinned commit plus exactly $(basename "$P"):
+$(git -C "$d" diff --stat "$tree" -- . ':!ggml' | sed 's/^/  /')"
   fi
 }
 

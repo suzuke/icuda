@@ -42,6 +42,10 @@ check '[ "$rc" = 2 ] && grep -q "SEED must be" "$T/o" && [ ! -e "$T/args" ]' "re
 run OUT="$T/work/taken.png" sh "$S"; rc=$?
 check '[ "$rc" = 1 ] && grep -q "already exists" "$T/o" && [ ! -e "$T/args" ]' "refuses to overwrite an existing image (rc $rc)"
 
+for o in -o --output --output=x.png -m --model=x -p --steps --steps=9 -W -H -s --seed=1 --sampling-method --scheduler --cfg-scale --rng=std_default; do
+  run sh "$S" -v "$o" "$T/work/taken.png"; rc=$?
+  check '[ "$rc" = 2 ] && grep -q "is set by run.sh" "$T/o" && [ ! -e "$T/args" ]' "refuses $o among the extra arguments (rc $rc)"
+done
 run sh "$S" -v --threads 2; rc=$?
 want="-m
 $T/model.safetensors

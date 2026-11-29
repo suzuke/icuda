@@ -1,6 +1,7 @@
 # stable-diffusion.cpp (sd-cli) on iCuda
 
-Generate an image with stable-diffusion.cpp's unmodified `sd-cli` on the NVIDIA card through iCuda.
+Generate an image with stable-diffusion.cpp's `sd-cli`, built with the patch described below, on the NVIDIA card
+through iCuda.
 
 ## Prerequisites
 
@@ -31,7 +32,9 @@ examples/sd/run.sh
 ```
 
 It runs the settings of the card run below: 512x512, 4 steps, `euler`, `discrete` scheduler, cfg 7, seed 42,
-`--rng cuda`, and writes `./sd-s42.png`. It refuses to overwrite an existing image.
+`--rng cuda`, and writes `./sd-s42.png`. It refuses to overwrite an existing image, and refuses the options it sets
+itself (`-m`, `-p`, `--steps`, `-W`, `-H`, `-s`, `--sampling-method`, `--scheduler`, `--cfg-scale`, `--rng`, `-o`, and
+their long forms) among the extra arguments: use the variables instead.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -46,11 +49,12 @@ It runs the settings of the card run below: 512x512, 4 steps, `euler`, `discrete
 | `TINYNV_FW_DIR` | `$ICUDA/build/firmware` | firmware image directory |
 | `TINYGPU_APP` | `/Applications/TinyGPU.app/Contents/MacOS/TinyGPU` | TinyGPU binary the client may use to reach the card |
 
-Extra arguments go to `sd-cli` after the defaults (for example `-v`).
+Other extra arguments go to `sd-cli` after the defaults (for example `-v`).
 
 ## On the card (2026-11-29)
 
-One run each, on a loaded machine (load about 5). Binary build `icuda a2038a7143b3`, GA106 (sm_86),
+One run each, on a loaded machine (load about 5), made by calling `sd-cli` directly from a test harness, not through
+`run.sh`; `run.sh` itself has not been run on the card (only against stubs in `test/sd-run-test.sh`). Binary build `icuda a2038a7143b3`, GA106 (sm_86),
 SD 1.5 `v1-5-pruned-emaonly`, 512x512, 4 steps, euler/discrete, cfg 7, seed 42, `--rng cuda`.
 
 | Run | Result |
@@ -60,7 +64,8 @@ SD 1.5 `v1-5-pruned-emaonly`, 512x512, 4 steps, euler/discrete, cfg 7, seed 42, 
 
 - The two PNGs are byte-identical (sha256 `8b9b61fbc0142cfc21732a987495541bac094cab2d41f17e892a53463e5ca0ba`).
 - Against the CPU reference (the same settings with the unlinked CPU `sd-cli`): full-res PSNR 44.51 dB, 8x8-block
-  PSNR 51.53 dB, `tools/sd-compare.py` PASS.
+  PSNR 51.53 dB. The run was judged with the thresholds then in `tools/sd-compare.py` (20 dB block, 16 dB full-res, as
+  its RULES.md records); it also clears the current 30 / 30 dB.
 - The timings are single runs on a busy machine, not benchmarks. G1's include the trace output, so G1 against G2 does not
   show that graphs are slower.
 - Logs: `~/icuda-card-logs/icuda-sd/20261129-163337/` (RULES.md, G1, G2).
@@ -73,9 +78,15 @@ python3 -I tools/sd-compare.py sd-s42.png              # not blank, not noise
 python3 -I tools/sd-compare.py sd-s42.png cpu-ref.png  # and close to a reference
 ```
 
-It passes when the image is not blank (luma standard deviation at least 10 and at least 256 colours), not noise
-(mean neighbour difference at most 0.6 of the standard deviation) and, with a reference, the PSNR of 8x8-block averages
-is at least 20 dB and the full-resolution PSNR at least 16 dB. An image of another seed scored about 11 dB on both; the
-card image above scored 44.5 / 51.5 dB. The card and the CPU do not compute bit-identical results, so compare with this
-script, not with a hash. A CPU reference comes from the unlinked `bin/sd-cli` of the CPU-only build tree
-(`third_party/stable-diffusion.cpp/build-null/bin/sd-cli` by default), run with the same arguments and no socket; it took 78 s at 4 steps on the M3 Max with `-t 4`.
+Single-image checks: not blank (luma standard deviation at least 10 and at least 256 colours) and a roughness check
+(mean difference between horizontally adjacent pixels at most 0.6 of the luma standard deviation). The roughness check
+catches per-pixel noise only: noise made of larger blocks passes it, and only the comparison with a reference catches
+that. With a reference it also needs the PSNR of 8x8-block averages and the full-resolution PSNR to be at least 30 dB
+each. These thresholds are provisional, set from four measured points against the seed-42 CPU reference
+(full-res / block): another seed 11.2 / 11.5 dB, the reference mirrored 15.4 / 16.0 dB, an 8x8 thumbnail of the reference
+upscaled 20.3 / 21.2 dB, the card image 44.51 / 51.53 dB. The card and the CPU do not compute bit-identical results, so
+compare with this script, not with a hash.
+
+A CPU reference comes from the unlinked `bin/sd-cli` of the CPU-only build tree
+(`third_party/stable-diffusion.cpp/build-null/bin/sd-cli` by default), run with the same arguments and no socket. The
+one recorded run (4 steps, on the M3 Max, loaded host) took 77.85 s wall, sampling 56.36 s.

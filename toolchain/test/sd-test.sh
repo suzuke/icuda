@@ -12,15 +12,15 @@ mkdir -p "$T/repo/toolchain/patches" "$T/repo/third_party" "$T/up"
 cp "$R/toolchain/lib.sh" "$R/toolchain/sd.sh" "$R/toolchain/fetch-sd.sh" "$R/toolchain/link-llama.sh" "$T/repo/toolchain/"
 
 L=$T/repo/third_party/llama.cpp
-mkdir -p "$L/ggml" && echo 'project(ggml)' > "$L/ggml/CMakeLists.txt"
+mkdir -p "$L/ggml" "$L/src" && echo 'project(ggml)' > "$L/ggml/CMakeLists.txt" && echo x > "$L/src/y"
 g init -q "$L" && g -C "$L" add -A && g -C "$L" commit -qm llama
 LSHA=$(git -C "$L" rev-parse HEAD)
 
 U=$T/up/sd
-mkdir -p "$U/src" && printf 'int a = 1;\n' > "$U/src/a.c" && printf 'int b = 1;\n' > "$U/src/b.c"
+mkdir -p "$U/src" && seq 1 40 | sed 's/^/int a/;s/$/;/' > "$U/src/a.c" && printf 'int b = 1;\n' > "$U/src/b.c"
 g init -q "$U" && g -C "$U" add -A && g -C "$U" update-index --add --cacheinfo "160000,$LSHA,ggml" && g -C "$U" commit -qm sd
 SSHA=$(git -C "$U" rev-parse HEAD)
-printf 'int a = 2;\n' > "$U/src/a.c"
+sed -i '' 's/^int a3;/int a3x;/' "$U/src/a.c"
 { echo "Origin: sd-test synthetic patch."; git -C "$U" diff -- src; } > "$T/repo/toolchain/patches/stable-diffusion.cpp-upstream-ggml.patch"
 git -C "$U" checkout -q -- src/a.c
 printf 'int b = 9;\n' > "$T/b-edit"
@@ -50,15 +50,28 @@ sdrun; rc=$?
 check '[ "$rc" = 0 ] && grep -q "already applied" "$T/out"' "sd.sh: the patch already applied is accepted (rc $rc)"
 cp "$T/b-edit" "$D/src/b.c"
 sdrun; rc=$?
-check '[ "$rc" != 0 ] && grep -q "edits besides" "$T/out" && grep -q "src/b.c" "$T/out"' "sd.sh: a foreign edit beside the applied patch is refused (rc $rc)"
+check '[ "$rc" != 0 ] && grep -q "neither the pinned commit" "$T/out" && grep -q "src/b.c" "$T/out"' "sd.sh: a foreign edit beside the applied patch is refused (rc $rc)"
 git -C "$D" checkout -q -- src/a.c
 sdrun; rc=$?
-check '[ "$rc" != 0 ] && grep -q "edits besides" "$T/out"' "sd.sh: a foreign edit on an unpatched checkout is refused (rc $rc)"
+check '[ "$rc" != 0 ] && grep -q "neither the pinned commit" "$T/out"' "sd.sh: a foreign edit on an unpatched checkout is refused (rc $rc)"
 git -C "$D" checkout -q -- src/b.c
-printf 'int a = 7;\n' > "$D/src/a.c"
+sed -i '' 's/^int a3;/int a3y;/' "$D/src/a.c"
 sdrun; rc=$?
-check '[ "$rc" != 0 ] && grep -q "neither applies nor is already applied" "$T/out"' "sd.sh: an edit that conflicts with the patch is refused (rc $rc)"
+check '[ "$rc" != 0 ] && grep -q "neither the pinned commit" "$T/out"' "sd.sh: an edit that conflicts with the patch is refused (rc $rc)"
 git -C "$D" checkout -q -- src/a.c
+git -C "$D" apply "$T/repo/toolchain/patches/stable-diffusion.cpp-upstream-ggml.patch"
+sed -i '' 's/^int a30;/int EVIL;/' "$D/src/a.c"
+sdrun; rc=$?
+check '[ "$rc" != 0 ] && grep -q "neither the pinned commit" "$T/out"' "sd.sh: the patch applied plus a foreign edit elsewhere in a patched file is refused (P1, rc $rc)"
+git -C "$D" checkout -q -- src/a.c
+echo evil > "$D/src/new.c"
+sdrun; rc=$?
+check '[ "$rc" != 0 ] && grep -q "untracked files" "$T/out" && grep -q "src/new.c" "$T/out"' "sd.sh: an untracked source file is refused (P2, rc $rc)"
+rm "$D/src/new.c"
+mkdir -p "$D/build-null/CMakeFiles" && echo x > "$D/build-null/CMakeFiles/x.cpp"
+bash "$SD" --dry-run --jobs 1 build > "$T/out" 2>&1; rc=$?
+check '[ "$rc" = 0 ]' "sd.sh: files in its own build directory inside the checkout are not edits (rc $rc)"
+rm -rf "$D/build-null"
 
 cp "$T/repo/toolchain/pins.env" "$T/pins.good"
 sed -i '' "s/^ICUDA_SD_COMMIT=.*/ICUDA_SD_COMMIT=$OSHA/" "$T/repo/toolchain/pins.env"
@@ -76,7 +89,16 @@ check '[ "$rc" != 0 ] && grep -q "must be a symlink" "$T/out"' "sd.sh: the empty
 rmdir "$D/ggml" && ln -s ../no-such/ggml "$D/ggml"
 sdrun; rc=$?
 check '[ "$rc" != 0 ] && grep -q "must be a symlink" "$T/out"' "sd.sh: a dangling ggml symlink is refused (rc $rc)"
+rm "$D/ggml" && ln -s ../llama.cpp/src "$D/ggml"
+sdrun; rc=$?
+check '[ "$rc" != 0 ] && grep -q "not the ggml directory" "$T/out"' "sd.sh: a ggml link to another directory of the pinned llama.cpp is refused (P3, rc $rc)"
 rm "$D/ggml" && ln -s ../llama.cpp/ggml "$D/ggml"
+echo extra > "$L/ggml/untracked.c"
+sdrun; rc=$?
+check '[ "$rc" != 0 ] && grep -q "untracked files" "$T/out" && grep -q "ggml/untracked.c" "$T/out"' "sd.sh: an untracked file inside llama.cpp/ggml is refused (P4, rc $rc)"
+rm "$L/ggml/untracked.c"
+sdrun; rc=$?
+check '[ "$rc" = 0 ]' "sd.sh: the restored checkout is accepted again (rc $rc)"
 echo 'x' >> "$L/ggml/CMakeLists.txt"
 sdrun; rc=$?
 check '[ "$rc" != 0 ] && grep -q "local edits" "$T/out"' "sd.sh: an edited llama.cpp ggml is refused (rc $rc)"

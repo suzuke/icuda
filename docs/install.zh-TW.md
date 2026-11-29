@@ -267,7 +267,7 @@ nice -n 19 bash toolchain/sd.sh --arch sm_86 --jobs 2
 examples/sd/run.sh
 ```
 
-`sd.sh` 會套用 `toolchain/patches/` 裡的 patch（stable-diffusion.cpp 才能用 llama.cpp 的 ggml 編譯）；checkout 不在釘選版本、ggml 不是連到釘選的 llama.cpp、或有 patch 以外的修改，它都會拒絕。
+`sd.sh` 會套用 `toolchain/patches/` 裡的 patch（stable-diffusion.cpp 才能用 llama.cpp 的 ggml 編譯）。以下情況它會拒絕：checkout 不在釘選版本；`ggml` 不是連到釘選、沒有修改的 llama.cpp 頂層的 `ggml`，或那個 `ggml` 裡有未追蹤的檔案；checkout 裡（`ggml` 和 build 目錄以外）有未追蹤的檔案；工作目錄和釘選版本比，既不是完全相同，也不是剛好等於套上這個 patch 的結果。`--sd`、`--build` 接受任何路徑，只有 `fetch-sd.sh` 會限制在 `third_party` 裡。
 在卡上只跑過一種設定，各一次（2026-11-29：SD 1.5、512x512、4 步、txt2img）。結果、限制和比對方法見 [examples/sd/README.md](../examples/sd/README.md)。
 
 ## 故障排除
