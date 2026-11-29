@@ -16,7 +16,7 @@
 | Karpathy's llm.c (FP32 programs) | Runs. Fine-tunes GPT-2 124M from the unmodified source. [Example](examples/llm-c/README.md) |
 | Your own `.cu` file | Runs. A 40-line example, and the 90-line program that drew the picture above: [hello-cuda](examples/hello-cuda/README.md) |
 | NVIDIA's own cuda-samples | 42 of 197 pass their own check on the card, unmodified. 62 build; most of the rest need APIs iCuda lacks or a window. [Scoreboard](docs/cuda-samples.md) |
-| stable-diffusion.cpp | Not ported yet. |
+| stable-diffusion.cpp | `sd-cli` runs (SD 1.5, 512x512, 4 steps; one card run). The image is close to the CPU's (PSNR 44.5 dB) and byte-identical with CUDA graphs on and off. Built against llama.cpp's ggml with a small source patch (API renames; fp8 weights and int8 tensorwise/convrot paths refused). Other models and modes not tried. [Example](examples/sd/README.md) |
 | whisper.cpp | Not tried yet. |
 | PyTorch | Not planned for now. |
 
@@ -56,6 +56,7 @@ Reading a long prompt: **about 3 to 5 times faster than the Mac's own GPU** in t
 2. Smallest example: [hello-cuda](examples/hello-cuda/README.md)
 3. A real model: [llama-bench](examples/llama-bench/README.md)
 4. A local OpenAI-compatible server: [llama-server](examples/llama-server/README.md)
+5. An image: [sd-cli](examples/sd/README.md)
 
 ## Why a daemon
 

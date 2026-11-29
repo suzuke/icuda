@@ -335,6 +335,8 @@ test: verify-driver-fixtures all
 	bash test/install-test.sh $(B)
 	bash test/own-crash-test.sh $(B)
 	bash test/serve-test.sh
+	bash test/sd-run-test.sh
+	bash test/sd-compare-test.sh
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
@@ -354,6 +356,7 @@ test-toolchain:
 	bash toolchain/test/pins-test.sh
 	bash toolchain/test/fetch-firmware-test.sh
 	bash toolchain/test/fetch-llama-test.sh
+	bash toolchain/test/sd-test.sh
 	bash toolchain/test/fetch-model-test.sh
 	bash toolchain/test/fetch-llmc-test.sh
 	bash toolchain/test/build-llmc-test.sh

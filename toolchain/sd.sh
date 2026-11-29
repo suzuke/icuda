@@ -3,8 +3,8 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 
-usage() { echo 'usage: toolchain/sd.sh --sd DIR [--build DIR] [--jobs N] [--arch ARCH --out FILE] [--dry-run] [build] [link]  (link env: ICUDA_LIB_DIR required; ICUDA_OUT)'; }
-d="" bdir="" jobs="" arch=${ICUDA_ARCH:-} out="" steps=() dry=()
+usage() { echo 'usage: toolchain/sd.sh --arch sm_86|sm_89|sm_120a|multi [--sd DIR] [--build DIR] [--jobs N] [--out FILE] [--dry-run] [build] [link]  (link env: ICUDA_LIB_DIR required; ICUDA_OUT)'; }
+d=$ICB_ROOT/third_party/stable-diffusion.cpp bdir="" jobs="" arch=${ICUDA_ARCH:-} out="" steps=() dry=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -21,12 +21,11 @@ while [ $# -gt 0 ]; do
 done
 icb_not_root
 icb_load_pins
-[ -n "$d" ] || icb_die "--sd is required"
 [ "${#steps[@]}" -gt 0 ] || steps=(build link)
+case " ${steps[*]} " in *" link "*) icb_arch "$arch";; esac
 P=$ICB_DIR/patches/stable-diffusion.cpp-upstream-ggml.patch
 if [ ! -d "$d" ]; then
-  icb_die "no checkout at $d. Make one (network):
-  git clone --no-checkout https://github.com/leejet/stable-diffusion.cpp.git $(printf '%q' "$d") && git -C $(printf '%q' "$d") checkout --detach $ICUDA_SD_COMMIT"
+  icb_die "no checkout at $d. Make one: toolchain/fetch-sd.sh (network) or toolchain/fetch-sd.sh --from LOCAL_GIT_REPO"
 fi
 d=$(cd "$d" && pwd -P)
 B=${bdir:-$d/build-null}
@@ -34,29 +33,31 @@ case "$B" in /*) ;; *) icb_die "--build must be an absolute path";; esac
 if [ -z "$jobs" ]; then if [ "$ICB_DRY" = 1 ]; then jobs=8; else jobs=$(sysctl -n hw.ncpu); fi; fi
 case "$jobs" in *[!0-9]*|0) icb_die "--jobs must be a positive integer";; esac
 
+edited() { git -C "$d" diff --name-only --ignore-submodules=all HEAD | sort; }
+
 prepare() {
-  local head llama want got
+  local head llama want
   head=$(git -C "$d" rev-parse HEAD 2>/dev/null) || icb_die "$d is not a git checkout"
   [ "$head" = "$ICUDA_SD_COMMIT" ] || icb_die "$d is at $head, not the pinned $ICUDA_SD_COMMIT"
   [ -L "$d/ggml" ] && [ -d "$d/ggml/" ] || icb_die "$d/ggml must be a symlink to a pinned llama.cpp checkout's ggml:
   rmdir $(printf '%q' "$d/ggml") && ln -s ../llama.cpp/ggml $(printf '%q' "$d/ggml")"
   llama=$(dirname "$(cd "$d/ggml/" && pwd -P)")
-  icb_check_llama "$llama"
+  ICB_DRY=0 icb_check_llama "$llama"
   [ -z "${ICB_LLAMA_DIRTY:-}" ] || icb_die "$llama has local edits; sd.cpp is built against the pinned ggml unmodified"
   SD_LLAMA=$llama
+  want=$(sed -n 's|^diff --git a/\([^ ]*\) b/.*|\1|p' "$P" | sort)
   if git -C "$d" apply --check "$P" 2>/dev/null; then
+    [ -z "$(edited)" ] || icb_die "$d has edits besides $(basename "$P"):
+$(edited | sed 's/^/  /')"
     icb_run git -C "$d" apply "$P"
     icb_log "applied $(basename "$P")"
   elif git -C "$d" apply --check --reverse "$P" 2>/dev/null; then
+    [ "$(edited)" = "$want" ] || icb_die "$d has edits besides $(basename "$P"):
+$(comm -13 <(printf '%s\n' "$want") <(edited) | sed 's/^/  /')"
     icb_log "$(basename "$P") already applied"
   else
     icb_die "$P neither applies nor is already applied to $d: the checkout holds other edits (git -C $(printf '%q' "$d") diff)"
   fi
-  [ "$ICB_DRY" = 1 ] && return 0
-  want=$(sed -n 's|^diff --git a/\([^ ]*\) b/.*|\1|p' "$P" | sort)
-  got=$(git -C "$d" diff --name-only --ignore-submodules=all HEAD | sort)
-  [ "$got" = "$want" ] || icb_die "$d differs from the pin by more than $(basename "$P"):
-$(comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/  /')"
 }
 
 build() {
@@ -75,8 +76,8 @@ build() {
 }
 
 link() {
-  [ -n "$arch" ] && [ -n "$out" ] || icb_die "link needs --arch and --out"
-  "$ICB_DIR/link-llama.sh" ${dry[@]+"${dry[@]}"} --arch "$arch" --llama-build "$B" \
+  if [ -z "$out" ]; then icb_out; out=$ICB_OUT/$ICB_ARCH/bin/sd-cli; fi
+  "$ICB_DIR/link-llama.sh" ${dry[@]+"${dry[@]}"} --arch "$ICB_ARCH" --llama-build "$B" \
     --target-dir examples/cli --target sd-cli --out "$out" || icb_die "link of sd-cli failed"
 }
 
