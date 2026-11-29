@@ -41,17 +41,28 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
 - **A kernel cannot use host memory.** Memory from `cudaMallocHost`, `malloc` or the stack is not mapped for the
   GPU: `cudaMallocHost` memory comes from `posix_memalign` (`libicuda/src/drv/tinynv.c:1053`), and the runtime
   reports `cudaDevAttrUnifiedAddressing` and `cudaDevAttrCanMapHostMemory` as 0 (`shim/cudart/cudart_api.c:568`).
-  Only the copy calls reach host memory. The runtime does not check a kernel's pointer arguments: the shim copies
-  their bytes as given (`shim/cudart/cudart_api.c:850`) and libicuda writes them into the launch's constant buffer
-  (`libicuda/src/exec/launch.c:299`). A kernel given a host address therefore uses it as a GPU virtual address. If
-  nothing is mapped there, the GPU should fault; from the code, the fault would surface as a sticky
-  `cudaErrorLaunchFailure`, either at a later submit that polls the GSP (`libicuda/src/exec/flush.c:316`,
-  `libicuda/src/exec/graph.c:121`) or when the wait for the work gives up after 30 s
-  (`libicuda/src/exec/timeline.c:358`, `:506`). If the address falls inside a mapped range of the process's GPU
+  `cudaHostAlloc` hands out the same plain host memory (`shim/cudart/cudart.c:568`), and with `cudaHostAllocMapped`
+  returns `cudaErrorNotSupported` (`:567`). Only the copy calls reach host memory. cuBLAS checks its matrix pointers
+  itself: each must lie in a device allocation (`in_device`, `shim/cublas/cublas.c:252`). The runtime does not check
+  a kernel's pointer arguments: the shim copies their bytes as given (`shim/cudart/cudart_api.c:850`) and libicuda
+  writes them into the launch's constant buffer (`libicuda/src/exec/launch.c:299`). A kernel given a host address
+  therefore uses it as a GPU virtual address. If nothing is mapped there, the GPU should fault; from the code, the
+  fault would surface as a sticky `cudaErrorLaunchFailure`, either at a later submit that polls the GSP
+  (`libicuda/src/exec/flush.c:316`, `libicuda/src/exec/graph.c:121`) or when the wait for the work gives up after 30
+  s (`libicuda/src/exec/timeline.c:358`, `:506`). If the address falls inside a mapped range of the process's GPU
   address space (placed from 0x1000000000 over 2^44 bytes, `libicuda/src/bringup/mmu.c:241`; the program's
   allocations, and libicuda's own kernel images and rings, come from it), the kernel reads or writes that memory
   without any error. None of this was measured on the card. With NVIDIA's runtime a kernel may use page-locked
   memory from `cudaMallocHost` directly; here it may not. This is an iCuda limit.
+
+  Why launches are not checked, as measured on this machine with Homebrew clang 23.1.5 and Apple clang 17. An
+  argument's value does not tell a pointer from anything else: a by-value struct or an 8-byte integer can hold a
+  number that is also an address inside a `cudaMallocHost` block. The cubin's parameter table gives offsets and sizes
+  only: in an sm_86 probe built through `toolchain/tinycc`, every 8-byte parameter carried the same flags, pointer or not. The kernel's
+  mangled name does not give the parameter types reliably, because the host compiler and LLVM's demangler number the
+  name's back-references differently around vendor types and vendor qualifiers: `void k(__bf16 *, S, S)` mangles as
+  `_Z1kPu6__bf161SS0_`, which the demangler reads as `(__bf16*, S, __bf16*)`, and `_Z2r1PFvU8noescapePiEPS_1HS3_`,
+  whose last parameter is a by-value struct, is read with that parameter as a pointer.
 - `cudaMalloc` memory reads zero. libicuda clears the whole new mapping on the card with the copy engine before the
   call returns, so a program does not see what an earlier client or an earlier allocation left in VRAM (a crashed
   client's leftovers too, by the same path; only a client that exited normally was tested). The cuBLAS split-K
