@@ -55,6 +55,7 @@ Reading a long prompt: **about 3 to 5 times faster than the Mac's own GPU** in t
 1. Install: [guide (Traditional Chinese)](docs/install.zh-TW.md)
 2. Smallest example: [hello-cuda](examples/hello-cuda/README.md)
 3. A real model: [llama-bench](examples/llama-bench/README.md)
+4. A local OpenAI-compatible server: [llama-server](examples/llama-server/README.md)
 
 ## Why a daemon
 

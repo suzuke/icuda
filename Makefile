@@ -333,6 +333,7 @@ test: verify-driver-fixtures all
 	bash test/bmclear-test.sh $(B)
 	bash test/install-test.sh $(B)
 	bash test/own-crash-test.sh $(B)
+	bash test/serve-test.sh
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
