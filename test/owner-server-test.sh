@@ -271,6 +271,68 @@ kill -TERM "$F"; wait "$F" 2>/dev/null || :
 
 fi
 
+TEXT="$B/FakeTinyGPU server"
+CANDIDATES='(^|/)FakeTinyGPU server([[:space:]]|$)'
+holds_text() { local p; for p in "$@"; do case "$(ps -ww -o command= -p "$p" 2>/dev/null)" in *"$TEXT"*) ;; *) return 1 ;; esac; done; }
+are_candidates() { local p c; c=" $(pgrep -f "$CANDIDATES" | tr '\n' ' ') "; for p in "$@"; do case "$c" in *" $p "*) ;; *) return 1 ;; esac; done; }
+stop_decoys() { local p c; for p in "$@"; do c=$(pgrep -P "$p"); kill -KILL "$p" 2>/dev/null; wait "$p" 2>/dev/null; [ -n "$c" ] && kill -KILL $c 2>/dev/null; done; :; }
+
+if want decoy-loop; then
+start_sup decoy-loop
+wait_log "$D/decoy-loop.log" 'upstream session 1 confirmed in'
+bash -c 'while :; do pgrep -f "$0" >/dev/null; done' "$TEXT" "$D/decoy-loop" & P3=$!; PIDS+=("$P3")
+sleep 3
+check 'kill -0 "$SPID" 2>/dev/null && ! grep -q "ALERT" "$D/decoy-loop.log" && holds_text "$P3"' 'a pgrep loop for the server text started during a session does not end it'
+stop_decoys "$P3"
+kill -TERM "$SPID"; wait_exit "$SPID"
+check '[ "$ST" = 0 ]' 'that session stops normally'
+fi
+
+if want decoy; then
+perl -e 'sleep 60' "$TEXT" "$D/decoy" & P1=$!; PIDS+=("$P1")
+/bin/sh -c 'sleep 60; :' "$TEXT" "$D/decoy" & P2=$!; PIDS+=("$P2")
+bash -c 'while :; do pgrep -f "$0" >/dev/null; done' "$TEXT" "$D/decoy" & P3=$!; PIDS+=("$P3")
+sleep .3
+check 'holds_text "$P1" "$P2" "$P3" && are_candidates "$P1" "$P2" "$P3"' 'decoys hold the stand-in server text and are pgrep candidates'
+start_sup decoy
+wait_log "$D/decoy.log" 'upstream session 1 confirmed in'
+sleep 3
+check 'kill -0 "$SPID" 2>/dev/null && grep -q "upstream session 1 confirmed in" "$D/decoy.log" && ! grep -Eq "ALERT|refusing" "$D/decoy.log" && holds_text "$P1" "$P2" "$P3"' 'processes holding the server text but running another executable neither block the start nor end the session over six scans'
+kill -TERM "$SPID"; wait_exit "$SPID"
+check '[ "$ST" = 0 ] && grep -q "owned server stopped after a verified clear" "$D/decoy.log"' 'the session with decoys present stops normally'
+
+mkdir -p "$D/decoy-refuse"
+"$B/FakeTinyGPU" server "$D/decoy-refuse/foreign.sock" >"$D/decoy-refuse-foreign.log" 2>&1 & F=$!; PIDS+=("$F")
+for ((i=0;i<400;i++)); do [ -S "$D/decoy-refuse/foreign.sock" ] && break; sleep .01; done
+start_sup decoy-refuse
+wait_exit "$SPID"
+check '[ "$ST" = 3 ] && grep -q "server process already exists" "$D/decoy-refuse.log" && ! grep -q "owned server started" "$D/decoy-refuse.log" && kill -0 "$F" 2>/dev/null' 'with decoys present a genuine foreign server still refuses the start'
+kill -TERM "$F"; wait "$F" 2>/dev/null || :
+
+start_sup decoy-dup
+wait_log "$D/decoy-dup.log" 'upstream session 1 confirmed in'
+"$B/FakeTinyGPU" server "$D/decoy-dup-foreign.sock" >"$D/decoy-dup-foreign.log" 2>&1 & F=$!; PIDS+=("$F")
+wait_exit "$SPID" 200
+check '[ "$ST" = 3 ] && grep -q "ALERT: expected exactly owned server" "$D/decoy-dup.log" && grep -q "icudad exited 0: its own verified clear" "$D/decoy-dup.log" && kill -0 "$F" 2>/dev/null && holds_text "$P1" "$P2" "$P3"' 'with decoys present a genuine second server is still detected'
+kill -TERM "$F"; wait "$F" 2>/dev/null || :
+stop_decoys "$P1" "$P2" "$P3"
+fi
+
+if want exe-unknown; then
+start_sup exe-unknown ICUDA_OWNER_TEST_EXE_UNKNOWN=1
+wait_log "$D/exe-unknown.log" 'upstream session 1 confirmed in'
+sleep 1.5
+check 'kill -0 "$SPID" 2>/dev/null && ! grep -q "ALERT" "$D/exe-unknown.log"' 'a server whose executable cannot be read is still counted as the owned server'
+kill -TERM "$SPID"; wait_exit "$SPID"
+check '[ "$ST" = 0 ]' 'that session stops normally'
+perl -e 'sleep 60' "$TEXT" "$D/exe-unknown" & P1=$!; PIDS+=("$P1")
+sleep .3
+start_sup exe-unknown-decoy ICUDA_OWNER_TEST_EXE_UNKNOWN=1
+wait_exit "$SPID"
+check 'holds_text "$P1" && [ "$ST" = 3 ] && grep -q "server process already exists" "$D/exe-unknown-decoy.log" && ! grep -q "owned server started" "$D/exe-unknown-decoy.log"' 'a candidate whose executable cannot be read is counted as a server'
+stop_decoys "$P1"
+fi
+
 if want inode-stop; then
 start_sup inode-stop
 wait_log "$D/inode-stop.log" 'upstream session 1 confirmed in'
