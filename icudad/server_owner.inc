@@ -1,5 +1,6 @@
 // Optional ownership of a TinyGPU server. Included by supervise.c so the original mode and its tests keep their helpers.
 // See launchd/README.md for the cooperative lock, foreign-server limitation, restart limit and stop policy.
+#include <libproc.h>
 #include <limits.h>
 #include <poll.h>
 #include <sys/file.h>
@@ -33,6 +34,23 @@ static void owner_kill_scanner(pid_t child) {
     usleep(10000);
   }
   say("process scan child could not be reaped; refusing ownership");
+}
+
+static int owner_is_server(pid_t pid) {
+#ifdef ICUDAD_OWNER_TEST
+  const char *name = "FakeTinyGPU";
+#else
+  const char *name = "TinyGPU";
+#endif
+  char path[PROC_PIDPATHINFO_MAXSIZE];
+  errno = 0;
+  int len = proc_pidpath(pid, path, sizeof(path));
+#ifdef ICUDAD_OWNER_TEST
+  if (getenv("ICUDA_OWNER_TEST_EXE_UNKNOWN")) { len = 0; errno = EPERM; }
+#endif
+  if (len <= 0) return errno != ESRCH;
+  const char *base = strrchr(path, '/');
+  return !base || !strcasecmp(base + 1, name);
 }
 
 // pgrep searches the full command line card-wide, not merely this socket. The test-only executable searches a
@@ -83,6 +101,7 @@ static int owner_servers(pid_t *only) {
   for (char *s = strtok_r(buf, "\n", &save); s; s = strtok_r(NULL, "\n", &save)) {
     char *end; long v = strtol(s, &end, 10);
     if (*end || v <= 0 || v > INT_MAX) return -1;
+    if (!owner_is_server((pid_t)v)) continue;
     if (only) *only = (pid_t)v;
     count++;
   }

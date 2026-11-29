@@ -192,14 +192,32 @@ job is active, do not run macuda programs directly or `tools/tinygpu-server.sh`;
 coordinates cooperating starters. An uncooperative program can race between the checks and its own bind, and detection
 afterwards does not prevent a momentary duplicate. The private mock reproduction is documented in the queue 7 report.
 
-**The duplicate check reads command-line text.** Every 500 ms the supervisor counts server processes with
-`pgrep -f '(^|/)TinyGPU server([[:space:]]|$)'` (`icudad/server_owner.inc`). Any process whose arguments hold a
-path ending in `TinyGPU`, then ` server`, is counted, not only a server: a `pgrep -f` or `grep` for that path, or a shell
-command that quotes it. A count other than one ends the session (verified clear, owned server stopped), and the job
-then refuses to start until the socket file is removed by hand. While the job is active, spell such patterns
-`TinyGPU[ ]server`. `test/pgrep-pattern-test.sh` (part of `make test`) fails when a script in this repository holds
-the literal. Measured on 2026-11-29 with a stand-in name (`XyzGPU`): a loop of `pgrep -f` with the literal path was
-counted in 73 of 100 scans; with the `[ ]` spelling, in 0 of 100.
+**The duplicate check reads command-line text, then the executable.** Before starting a server and every 500 ms
+after, the supervisor lists candidates with `pgrep -f '(^|/)TinyGPU server([[:space:]]|$)'` (`icudad/server_owner.inc`)
+and asks the kernel for each candidate's executable (`proc_pidpath`). A candidate is counted as a server when the
+file name of its executable is `TinyGPU` (letter case ignored), in whatever directory, so a server started from another copy of
+the app is still counted. It is not counted when its executable is another program (a `pgrep -f` or `grep` for that
+path, a shell or `perl` holding it as an argument), or when it no longer exists by the time it is checked (the
+kernel reports a zombie the same way). Every other outcome counts it: if its executable cannot be read for any other
+reason, for example because the file was deleted while the process runs, it is treated as a server. A child forked
+by a server runs the server's executable until it executes another program, so it is counted as before. A shell
+that is about to `exec` the server is not counted, but the server is counted at the next scan after the `exec`. Not
+detected, as before: a server whose command line lacks that text. Newly not detected: a server started through a
+link named `TinyGPU` that points to a file with another name, and a server whose executable file was renamed while
+it runs, because the kernel reports the file's current name. For the same reason `--server` must name a file whose
+own name, after symlinks, is `TinyGPU` (`install.sh` passes the app's binary); otherwise the supervisor does not
+count its own server, and startup fails as if the socket never appeared (exit 3). A count other than one ends the
+session (verified clear, owned server stopped), and the job then refuses to start until the socket file is removed
+by hand. `test/owner-server-test.sh` (sections `decoy`, `decoy-loop`, `exe-unknown`) exercises these rules with the
+stand-in `FakeTinyGPU`.
+
+**An installed supervisor keeps the text-only check until it is replaced.** A supervisor built before the executable
+check counts every process whose arguments hold that text. The copy in `~/.local/libexec/icuda/` keeps that
+behaviour until the owner rebuilds `icuda-supervise`, installs it and restarts the job; rebuilding the repository
+alone changes nothing that is running. With such a supervisor active, spell such patterns `TinyGPU[ ]server`.
+`test/pgrep-pattern-test.sh` (part of `make test`) still fails when a script in this repository holds the literal.
+Measured on 2026-11-29 with a stand-in name (`XyzGPU`) against the text-only check: a loop of `pgrep -f` with the
+literal path was counted in 73 of 100 scans; with the `[ ]` spelling, in 0 of 100.
 Checked on the card on 2026-11-23, owner present (docs/roadmap.md, the note "Owned server, cold helper and stage 3 on
 the card"): the supervisor started TinyGPU as a LaunchAgent child and dext access worked; a 32-token model ran, exit 0.
 A SIGKILL of the idle owned server gave a restart, a clear and a confirmed session within about 1 s (one run). The same
