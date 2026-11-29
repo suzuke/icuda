@@ -314,6 +314,7 @@ test-xport-red: $(MACUDA_STAMP)
 
 
 test: verify-driver-fixtures all
+	bash test/pgrep-pattern-test.sh
 	+MAKE="$(MAKE)" bash test/macuda-pin-test.sh
 	@d=$$(mktemp -d /tmp/icuda-preflight-selftest.XXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	  env -u DART_STALE -u DEXT_SEEN -u ICUDA_STATE_DIR HOME="$$d" sh tools/preflight.sh --selftest
@@ -334,7 +335,6 @@ test: verify-driver-fixtures all
 	bash test/install-test.sh $(B)
 	bash test/own-crash-test.sh $(B)
 	bash test/serve-test.sh
-	bash test/pgrep-pattern-test.sh
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh
