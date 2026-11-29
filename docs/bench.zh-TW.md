@@ -12,7 +12,7 @@ A（`macuda-bench.sh`）和 C（`--macuda-client`）都是選用的開發比較�
 | 代號 | 跑什麼 | 路徑 | 腳本 |
 |---|---|---|---|
 | A | macuda 的 `llama-bench-null` | 直接連 TinyGPU 的 socket，macuda 的安全網全開 | `test/card/macuda-bench.sh` |
-| B | iCuda 的 `llama-bench`（`build/first-model/sm_86/bin`） | 經過 icudad | `test/card/kill-client.sh --run-bench` |
+| B | iCuda 的 `llama-bench`（`build/cuda/sm_86/bin`） | 經過 icudad | `test/card/kill-client.sh --run-bench` |
 | C（可選） | macuda 的 `llama-bench-null` | 經過 icudad | `test/card/kill-client.sh --run-bench --macuda-client` |
 
 - **A 對 B**：使用者實際感受到的差距（驅動加路徑）。
@@ -58,11 +58,11 @@ bash toolchain/setup.sh --with-tests
 bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
 git log -1 --format=%h                                    # 記下 commit
 make -B -j2 && make -B -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
-ICUDA_OUT="$PWD/build/first-model" ICUDA_LIB_DIR="$PWD/build/sm86" \
+ICUDA_OUT="$PWD/build/cuda" ICUDA_LIB_DIR="$PWD/build/sm86" \
   nice -n 19 bash toolchain/pipeline.sh --arch sm_86 --llama "$PWD/third_party/llama.cpp" --jobs 2
-strings -a build/first-model/sm_86/bin/llama-bench | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
-python3 test/card/bin-sm.py build/first-model/sm_86/bin/llama-bench    # sm=86 images=208 ... other_entries=0
-otool -L build/first-model/sm_86/bin/llama-bench                       # 只能有 /usr/lib 和 /System 的東西
+strings -a build/cuda/sm_86/bin/llama-bench | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
+python3 test/card/bin-sm.py build/cuda/sm_86/bin/llama-bench    # sm=86 images=208 ... other_entries=0
+otool -L build/cuda/sm_86/bin/llama-bench                       # 只能有 /usr/lib 和 /System 的東西
 test/card/macuda-bench.sh --dry-run                        # A 的完整計畫，什麼都不會執行
 test/card/kill-client.sh --dry-run --run-bench             # B 的完整計畫
 ```

@@ -17,7 +17,7 @@ watch 指令、`THE RUN DIED WITHOUT DONE`、`NO RUN PID` 的處理方式，和�
 
 多出來的只有三件事：
 
-- 用戶端換成 `build/first-model/sm_86/bin/llama-simple`，不經過 macuda 的 `pick-bin.sh`。
+- 用戶端換成 `build/cuda/sm_86/bin/llama-simple`，不經過 macuda 的 `pick-bin.sh`。
 - 用戶端帶 `TINYNV_FW_DIR=${ICUDA_FW_DIR:-$PWD/build/firmware}`（libicuda 沒有內建韌體路徑，
   每個檔案都會先對 sha256 pin），並且拿掉 `ICUDA_NULL_DEVICE`，不可能以 null 模式「假裝成功」。
 - preflight 通過後，先用同一個 binary、同樣的參數、**不設 `TINYNV_SOCKET`** 跑一次 CPU 參考（`cpu-ref.out`）。
@@ -37,11 +37,11 @@ git log -1 --format=%h                         # 記下 commit
 bash toolchain/setup.sh --with-tests
 bash toolchain/fetch-llama.sh --from /path/to/local/llama.cpp
 make -j2 && make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a
-ICUDA_OUT="$PWD/build/first-model" ICUDA_LIB_DIR="$PWD/build/sm86" \
+ICUDA_OUT="$PWD/build/cuda" ICUDA_LIB_DIR="$PWD/build/sm86" \
   nice -n 19 bash toolchain/pipeline.sh --arch sm_86 --llama "$PWD/third_party/llama.cpp" --jobs 2
-strings -a build/first-model/sm_86/bin/llama-simple | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
-python3 test/card/bin-sm.py build/first-model/sm_86/bin/llama-simple   # sm=86 images=208 ... other_entries=0
-otool -L build/first-model/sm_86/bin/llama-simple                      # 只能有 /usr/lib 和 /System 的東西
+strings -a build/cuda/sm_86/bin/llama-simple | grep '^icuda '   # 必須是上面那個 commit，而且沒有 -dirty
+python3 test/card/bin-sm.py build/cuda/sm_86/bin/llama-simple   # sm=86 images=208 ... other_entries=0
+otool -L build/cuda/sm_86/bin/llama-simple                      # 只能有 /usr/lib 和 /System 的東西
 test/card/kill-client.sh --dry-run --run-model                   # 完整計畫，這一步什麼都不會執行
 ```
 
@@ -62,7 +62,7 @@ ICUDAD_REAL_CARD_OK=1 ICUDAD_REAL_READONLY_OK=1 test/card/kill-client.sh --owner
 env -u <呼叫端環境裡每一個 TINYNV_*、ICUDA_*、ICUDAD_* 變數> \
   TINYNV_FW_DIR="${ICUDA_FW_DIR:-$PWD/build/firmware}" \
   TINYNV_SOCKET=/tmp/icuda-card.XXXXXX/icudad.sock TINYGPU_APP=/nonexistent/icuda-card-test/TinyGPU \
-  <setsid> build/first-model/sm_86/bin/llama-simple -m "$PWD/models/qwen2.5-0.5b-instruct-q8_0.gguf" -ngl 99 -n 32 "The capital of France is"
+  <setsid> build/cuda/sm_86/bin/llama-simple -m "$PWD/models/qwen2.5-0.5b-instruct-q8_0.gguf" -ngl 99 -n 32 "The capital of France is"
 ```
 
 `KC_MODEL` 只是在需要別的既有模型時才用的 override；腳本不會下載到 override 路徑。預設模型不存在時，第一次真正執行會在碰卡或 detach 前以前景執行 `toolchain/fetch-model.sh`；檔案存在時則先驗證 size 與 SHA-256，錯誤即拒絕。

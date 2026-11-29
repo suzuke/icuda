@@ -146,7 +146,7 @@ WORST_S=$(( ( $(ms_env ICUDAD_DRAIN_MS 30000) + 3 * $(ms_env ICUDAD_CLEAR_MS 500
 [ "$TEARDOWN_TIMEOUT" -ge "$WORST_S" ] || die0 "KC_TEARDOWN_TIMEOUT_S=$TEARDOWN_TIMEOUT is under icudad's worst teardown plus 10 s ($WORST_S s)"
 
 
-PIPELINE_CMD="ICUDA_OUT=$HERE/build/first-model ICUDA_LIB_DIR=$HERE/build/sm86 nice -n 19 bash $HERE/toolchain/pipeline.sh --arch sm_86 --llama $HERE/third_party/llama.cpp --jobs 2"
+PIPELINE_CMD="ICUDA_OUT=$HERE/build/cuda ICUDA_LIB_DIR=$HERE/build/sm86 nice -n 19 bash $HERE/toolchain/pipeline.sh --arch sm_86 --llama $HERE/third_party/llama.cpp --jobs 2"
 CLIENT_BUILD_HINT="bash $HERE/toolchain/fetch-cuda-headers.sh; bash $HERE/toolchain/build-cubins.sh --install; bash $HERE/toolchain/fetch-llama.sh [--from LOCAL_LLAMA_CLONE]; make -j2 B=build/sm86 SHIM_ARCH=sm_86 build/sm86/libicuda.a build/sm86/libicudart.a build/sm86/libicublas.a; $PIPELINE_CMD"
 BOOTREC_BUILD_HINT="make -j2 build/bootrec build/drv/test_dev"
 CLIENT_MISSING=0 MISSING_HINT=
@@ -158,11 +158,11 @@ if [ -n "${KC_FAKE_CLIENT:-}" ]; then
 else
   if [ -n "${KC_BIN:-}" ]; then BIN=$KC_BIN
   elif [ "$RECBOOT" = 1 ]; then BIN=$B
-  elif [ "$RUNMODEL" = 1 ]; then BIN=$B/first-model/sm_86/bin
-  elif [ "$ICLIENT" = 1 ]; then BIN=$B/first-model/sm_86/bin
+  elif [ "$RUNMODEL" = 1 ]; then BIN=$B/cuda/sm_86/bin
+  elif [ "$ICLIENT" = 1 ]; then BIN=$B/cuda/sm_86/bin
   elif [ "$MCCLIENT" = 1 ] && [ "$DRY" = 1 ]; then BIN="\$(sh $MACUDA/tools/pick-bin.sh)"
   elif [ "$MCCLIENT" = 1 ]; then BIN=$(sh "$MACUDA/tools/pick-bin.sh") || die0 "macuda's pick-bin.sh found no binaries for the connected card (set KC_BIN)"
-  else BIN=$B/first-model/sm_86/bin
+  else BIN=$B/cuda/sm_86/bin
   fi
   CLIENT_BIN=$BIN/llama-simple
   ARGS_KILL=(-m "$MODEL" -ngl 99 -n "$TOKENS_KILL" "$PROMPT")
