@@ -221,7 +221,23 @@ launchctl bootout "gui/$(id -u)/local.icuda.icudad"
 
 ## 10. 跑第一個模型
 
-確認服務在跑，然後：
+確認服務在跑。最短的路是 repo 根目錄的 `icuda`：
+
+```sh
+./icuda doctor                  # 就是 tools/preflight.sh，最後一行要是 VERDICT: OK
+./icuda run build/cuda/sm_86/bin/llama-simple \
+  -m models/qwen2.5-0.5b-instruct-q8_0.gguf -p "The capital of France is" -n 32
+```
+
+`icuda run` 會先檢查：程式是可執行的檔案、服務的 socket 存在、`build/firmware` 存在、preflight 最後一行是
+`VERDICT: OK`（`--no-preflight` 只跳過 preflight 這一項）。通過後用 `nice -n 19` 跑你的程式，並帶上
+`TINYNV_SOCKET`、`TINYNV_FW_DIR`、`TINYGPU_APP`，參數原封不動傳給程式。自己 build 的程式也一樣：`./icuda run ./your-program`。
+
+想在任何目錄都能打 `icuda`，就在一個已經在 PATH 裡的目錄放一個符號連結，例如
+`ln -s "$PWD/icuda" ~/bin/icuda`；它會沿著連結找到 repo。`quiesce`、`smi`、`install` 還沒寫。
+`icuda` 只用 stub 測過（`test/icuda-cli-test.sh`），還沒在卡上跑過。
+
+不用 `icuda` 的寫法（這樣不會先跑 preflight，也沒有 `nice -n 19`）：
 
 ```sh
 TINYNV_SOCKET="$HOME/Library/Application Support/icuda/icudad.sock" \
@@ -238,7 +254,8 @@ TINYNV_FW_DIR="$PWD/build/firmware" \
 
 ## 11. 本機 OpenAI 相容伺服器（選用）
 
-步驟 8 有 build 出 `llama-server` 的話，可以用 `examples/llama-server/serve.sh` 在卡上開一個只聽 127.0.0.1 的伺服器：
+步驟 8 有 build 出 `llama-server` 的話，可以用 `examples/llama-server/serve.sh` 在卡上開一個只聽 127.0.0.1 的伺服器。
+`./icuda serve start`、`./icuda serve stop` 等會把參數原封不動交給這支腳本，效果一樣：
 
 ```sh
 examples/llama-server/serve.sh start     # 先跑 preflight，等 /health 回 200
@@ -264,7 +281,7 @@ export ICUDA_LIB_DIR="$PWD/build/sm86"
 nice -n 19 bash toolchain/sd.sh --arch sm_86 --jobs 2
 
 # 在卡上產生一張圖（SD 1.5 模型檔要自己準備，預設路徑 models/sd/v1-5-pruned-emaonly.safetensors）
-examples/sd/run.sh
+examples/sd/run.sh                  # 或 ./icuda sd（同一支腳本，參數原封不動）
 ```
 
 `sd.sh` 會套用 `toolchain/patches/` 裡的 patch（stable-diffusion.cpp 才能用 llama.cpp 的 ggml 編譯）。以下情況它會拒絕：checkout 不在釘選版本；`ggml` 不是連到釘選、沒有修改的 llama.cpp 頂層的 `ggml`，或那個 `ggml` 裡有未追蹤的檔案；checkout 裡（`ggml` 和 build 目錄以外）有未追蹤的檔案；工作目錄和釘選版本比，既不是完全相同，也不是剛好等於套上這個 patch 的結果。`--sd`、`--build` 接受任何路徑，只有 `fetch-sd.sh` 會限制在 `third_party` 裡。

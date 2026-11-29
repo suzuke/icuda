@@ -1,0 +1,114 @@
+#!/bin/sh
+# New file (no macuda origin).
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+ICUDA="${ICUDA:-$(cd "$(dirname "$self")" && pwd -P)}"
+SOCKET="${TINYNV_SOCKET:-$HOME/Library/Application Support/icuda/icudad.sock}"
+FWDIR="${TINYNV_FW_DIR:-$ICUDA/build/firmware}"
+APP="${TINYGPU_APP:-/Applications/TinyGPU.app/Contents/MacOS/TinyGPU}"
+PREFLIGHT="${ICUDA_PREFLIGHT:-$ICUDA/tools/preflight.sh}"
+NULLDEV=0; [ "${ICUDA_NULL_DEVICE:-}" = 1 ] && NULLDEV=1
+
+usage_text() {
+  cat <<EOF
+usage: icuda <command> [args]
+  doctor [args]                      run tools/preflight.sh
+  run [--no-preflight] <program> [args]
+                                     preflight, then run a CUDA program built against iCuda
+  serve start|stop|status|test [...] examples/llama-server/serve.sh
+  sd [args]                          examples/sd/run.sh
+  bench [args]                       examples/llama-bench/run.sh
+  version                            the checkout's git revision
+  help                               this text
+not implemented: quiesce, smi, install
+EOF
+}
+
+usage() { usage_text >&2; exit 2; }
+
+do_run() {
+  check_pf=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-preflight) check_pf=0; shift ;;
+      --) shift; break ;;
+      -*) echo "icuda run: unknown option $1" >&2; usage ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || usage
+  prog=$1; shift
+  case "$prog" in
+    */*) bin=$prog ;;
+    *) bin=""; oldifs=$IFS; IFS=:; set -f
+       for d in $PATH; do
+         [ -n "$d" ] || d=.
+         if [ -f "$d/$prog" ] && [ -x "$d/$prog" ]; then bin=$d/$prog; break; fi
+       done
+       IFS=$oldifs; set +f
+       [ -n "$bin" ] || { echo "program not found: $prog (no executable file of that name on PATH)" >&2; exit 1; } ;;
+  esac
+  if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+    echo "program not found or not executable: $bin" >&2
+    exit 1
+  fi
+  case "$bin" in
+    *=*) echo "program path contains '=', which env would read as a variable: $bin" >&2; exit 1 ;;
+  esac
+  if [ "$NULLDEV" = 1 ]; then
+    echo "ICUDA_NULL_DEVICE=1: null device, no service socket is passed; launches are not executed, results are meaningless" >&2
+  else
+    if [ ! -S "$SOCKET" ]; then
+      echo "icudad socket not found at $SOCKET" >&2
+      echo "is icudad running? check: pgrep -fl icudad" >&2
+      exit 1
+    fi
+    if [ ! -d "$FWDIR" ]; then
+      echo "firmware directory not found at $FWDIR (set TINYNV_FW_DIR)" >&2
+      exit 1
+    fi
+  fi
+  if [ "$check_pf" = 1 ]; then
+    pf=$(sh "$PREFLIGHT" < /dev/null 2>&1); pfrc=$?
+    if [ "$pfrc" != 0 ] || ! printf '%s\n' "$pf" | tail -n 1 | grep -q '^VERDICT: OK'; then
+      printf '%s\n' "$pf" | tail -n 15 | sed 's/^/   /' >&2
+      echo "preflight did not end in VERDICT: OK (rc $pfrc): not touching the GPU" >&2
+      exit 1
+    fi
+  fi
+  if [ "$NULLDEV" = 1 ]; then
+    exec nice -n 19 env -u TINYNV_SOCKET -u TINYNV_PCI ICUDA_NULL_DEVICE=1 TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
+      "$bin" "$@"
+  fi
+  exec nice -n 19 env TINYNV_SOCKET="$SOCKET" TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
+    "$bin" "$@"
+}
+
+do_version() {
+  rev=""
+  command -v git > /dev/null 2>&1 && rev=$(git -C "$ICUDA" describe --always --dirty 2>/dev/null)
+  echo "icuda ${rev:-unknown} ($ICUDA)"
+}
+
+[ $# -gt 0 ] || usage
+cmd=$1; shift
+case "$cmd" in
+  doctor) exec sh "$PREFLIGHT" "$@" ;;
+  run) do_run "$@" ;;
+  serve) exec sh "$ICUDA/examples/llama-server/serve.sh" "$@" ;;
+  sd) exec sh "$ICUDA/examples/sd/run.sh" "$@" ;;
+  bench) exec sh "$ICUDA/examples/llama-bench/run.sh" "$@" ;;
+  version) do_version ;;
+  help|-h|--help) usage_text ;;
+  quiesce|smi) echo "icuda $cmd: not implemented" >&2; exit 2 ;;
+  install) echo "icuda install: not implemented; follow docs/install.zh-TW.md and launchd/README.md" >&2; exit 2 ;;
+  *) echo "icuda: unknown command $cmd" >&2; usage ;;
+esac
