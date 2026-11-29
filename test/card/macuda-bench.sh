@@ -57,7 +57,7 @@ fi
 [ "$IS_REAL" = 1 ] && [ "$FG" = 1 ] && [ "$DETACHED" != 1 ] && die0 "refusing: --foreground with the real server's socket $SOCK (the real run always launches detached)"
 
 PREFLIGHT=${MB_PREFLIGHT:-$HERE/tools/preflight.sh}
-SERVER_PAT=${MB_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server $SOCK\$}
+SERVER_PAT=${MB_SERVER_PGREP:-^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU[ ]server $SOCK\$}
 GPU_PAT=${MB_GPU_PGREP:-'(^|/)(llama-[a-z-]+|sd-cli[a-z-]*|test-backend-ops[a-z-]*|tinynv-bmclear|tinynv-smi|icudad|robench|tgbench)( |$)|nv_shim_step|tools/(serve|disagg-[a-z]+)\.sh|nvmini\.py|nv_e[0-9]_[a-z]+\.py|nv_quiesce'}
 BMCLEAR_PAT='(^|/)tinynv-bmclear( |$)'
 KERNLOG=${MB_KERNLOG:-1}

@@ -13,7 +13,7 @@ cleanup() { for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p" 2>/dev/null; wa
 trap cleanup EXIT
 echo "test-bmclear: working in $D"
 for x in mock_tg icuda-bmclear; do [ -x "$B/$x" ] || { echo "test-bmclear: $B/$x missing"; exit 1; }; done
-TG_BEFORE=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server' | tr '\n' ' ')
+TG_BEFORE=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU[ ]server' | tr '\n' ' ')
 
 
 start_mock() {
@@ -174,7 +174,7 @@ echo "19: the source starts, signals and spawns nothing"
 check '! grep -vE "^[[:space:]]*//" "$HERE/icudad/bmclear.c" | grep -nE "(^|[^a-z_])(fork|vfork|posix_spawn[a-z_]*|exec[lv][pe]*|system|popen|kill|killpg|unlink|flock)[[:space:]]*\("' \
   "no fork/exec/spawn/kill/unlink/flock call in icudad/bmclear.c (comments aside)"
 
-TG_AFTER=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server' | tr '\n' ' ')
+TG_AFTER=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU[ ]server' | tr '\n' ' ')
 echo "test-bmclear: TinyGPU server pid(s) before: ${TG_BEFORE:-none}, after: ${TG_AFTER:-none}"
 check '[ "$TG_BEFORE" = "$TG_AFTER" ]' "the TinyGPU server's pid is unchanged"
 echo "test-bmclear: $checks checks run, $fails failed (logs in $D)"
