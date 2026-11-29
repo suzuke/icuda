@@ -39,12 +39,12 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
 - One client at a time. While the LaunchAgent with an owned server is active, every CUDA program has to go through
   icudad. Do not run macuda programs or a second TinyGPU server alongside it.
 - **A kernel cannot use host memory.** Memory from `cudaMallocHost`, `malloc` or the stack is not mapped for the
-  GPU: `cudaMallocHost` memory comes from `posix_memalign` (`libicuda/src/drv/tinynv.c:1051`), and the runtime
+  GPU: `cudaMallocHost` memory comes from `posix_memalign` (`libicuda/src/drv/tinynv.c:1053`), and the runtime
   reports `cudaDevAttrUnifiedAddressing` and `cudaDevAttrCanMapHostMemory` as 0 (`shim/cudart/cudart_api.c:568`).
   `cudaHostAlloc` hands out the same plain host memory (`shim/cudart/cudart.c:568`), and with `cudaHostAllocMapped`
   returns `cudaErrorNotSupported` (`:567`). Only the copy calls reach host memory. cuBLAS checks its matrix pointers
   itself: each must lie in a device allocation (`in_device`, `shim/cublas/cublas.c:252`). The runtime does not check
-  a kernel's pointer arguments: the shim copies their bytes as given (`shim/cudart/cudart_api.c:848`) and libicuda
+  a kernel's pointer arguments: the shim copies their bytes as given (`shim/cudart/cudart_api.c:850`) and libicuda
   writes them into the launch's constant buffer (`libicuda/src/exec/launch.c:299`). A kernel given a host address
   therefore uses it as a GPU virtual address. If nothing is mapped there, the GPU should fault; from the code, the
   fault would surface as a sticky `cudaErrorLaunchFailure`, either at a later submit that polls the GSP
@@ -58,7 +58,7 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   Why launches are not checked, as measured on this machine with Homebrew clang 23.1.5 and Apple clang 17. An
   argument's value does not tell a pointer from anything else: a by-value struct or an 8-byte integer can hold a
   number that is also an address inside a `cudaMallocHost` block. The cubin's parameter table gives offsets and sizes
-  only: in the sm_86 ggml-cuda build every 8-byte parameter carries the same flags, pointer or not. The kernel's
+  only: in an sm_86 probe built through `toolchain/tinycc`, every 8-byte parameter carried the same flags, pointer or not. The kernel's
   mangled name does not give the parameter types reliably, because the host compiler and LLVM's demangler number the
   name's back-references differently around vendor types and vendor qualifiers: `void k(__bf16 *, S, S)` mangles as
   `_Z1kPu6__bf161SS0_`, which the demangler reads as `(__bf16*, S, __bf16*)`, and `_Z2r1PFvU8noescapePiEPS_1HS3_`,
