@@ -286,7 +286,7 @@ The output is linked to a temporary name and renamed on success.
 | build/spike-cubin.sh | keep, minor fix | ported: H6, L21; needed when libtinynv's tests are imported |
 | libtinycublas/bf16-20260921/build-gemm-cubin.sh | basis for M15 | generalised into build-cubins.sh, in the pinned image |
 | cuda-shim/Makefile | fix | **deferred to module E's import**: it builds the shim; its `coverage` check is in link-llama.sh and its cubin hash check is verify-cubins.sh |
-| setup.sh | fix | build and link parts ported as llama.sh and pipeline.sh (M17, L18, L19). **Not ported**: `deps`' NVIDIA headers (libicuda's import), `sd`, `split`, `stage`. The GSP firmware is fetched by `toolchain/fetch-firmware.sh` (written for iCuda: pins in `toolchain/firmware.manifest`, checked against the driver's by `toolchain/test/fetch-firmware-test.sh`) |
+| setup.sh | fix | build and link parts ported as llama.sh and pipeline.sh (M17, L18, L19); `sd` and its sd-cli link ported as sd.sh (pin `ICUDA_SD_COMMIT`, macuda's patch in `toolchain/patches/`). **Not ported**: `deps`' NVIDIA headers (libicuda's import), `split`, `stage`. The GSP firmware is fetched by `toolchain/fetch-firmware.sh` (written for iCuda: pins in `toolchain/firmware.manifest`, checked against the driver's by `toolchain/test/fetch-firmware-test.sh`) |
 | install.sh | fix | **not ported**: an installer, not the build. Its M18 fix (TinyGPU.app sha256, codesign and Team ID, staging, trap) and H6's `image pull` belong to phase 3's `icuda install`; the pull line becomes the digest command above |
 | tools/pick-bin.sh | keep | **obsolete**: design.zh-TW.md ships one multi-arch binary set, with no `bin`/`bin-<arch>` split to choose between |
 
