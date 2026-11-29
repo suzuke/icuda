@@ -334,6 +334,7 @@ test: verify-driver-fixtures all
 	bash test/install-test.sh $(B)
 	bash test/own-crash-test.sh $(B)
 	bash test/serve-test.sh
+	bash test/pgrep-pattern-test.sh
 	$(B)/xporttest $(B)
 	$(B)/replaytest
 	bash libicuda/test/handler_reach.sh

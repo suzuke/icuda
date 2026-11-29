@@ -191,6 +191,15 @@ bootstrap it. The installer only writes files and prints commands; it does not p
 job is active, do not run macuda programs directly or `tools/tinygpu-server.sh`; use icudad's socket. The lock only
 coordinates cooperating starters. An uncooperative program can race between the checks and its own bind, and detection
 afterwards does not prevent a momentary duplicate. The private mock reproduction is documented in the queue 7 report.
+
+**The duplicate check reads command-line text.** Every 500 ms the supervisor counts server processes with
+`pgrep -f '(^|/)TinyGPU server([[:space:]]|$)'` (`icudad/server_owner.inc`). Any process whose arguments hold the
+server's path followed by ` server` is counted, not only a server: a `pgrep -f` or `grep` for that path, or a shell
+command that quotes it. A count other than one ends the session (verified clear, owned server stopped), and the job
+then refuses to start until the socket file is removed by hand. While the job is active, spell such patterns
+`TinyGPU[ ]server`. `test/pgrep-pattern-test.sh` (part of `make test`) fails when a script in this repository holds
+the literal. Measured on 2026-11-29 with a stand-in name (`XyzGPU`): a loop of `pgrep -f` with the literal path was
+counted in 73 of 100 scans; with the `[ ]` spelling, in 0 of 100.
 Checked on the card on 2026-11-23, owner present (docs/roadmap.md, the note "Owned server, cold helper and stage 3 on
 the card"): the supervisor started TinyGPU as a LaunchAgent child and dext access worked; a 32-token model ran, exit 0.
 A SIGKILL of the idle owned server gave a restart, a clear and a confirmed session within about 1 s (one run). The same

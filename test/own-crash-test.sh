@@ -11,7 +11,7 @@ cleanup() { for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p" 2>/dev/null; wa
 trap cleanup EXIT
 echo "test-own-crash: working in $D"
 for x in mock_tg icudad icuda-bmclear icuda-supervise icuda-supervise-watchfail card_fakeclient; do [ -x "$B/$x" ] || { echo "test-own-crash: $B/$x missing"; exit 1; }; done
-TG_BEFORE=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server' | tr '\n' ' ')
+TG_BEFORE=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU[ ]server' | tr '\n' ' ')
 
 
 export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}handle_segv=0:handle_abort=0:handle_sigbus=0"
@@ -251,7 +251,7 @@ check '[ "$r6" = 1 ] && has "$D/ref6.log" "cannot watch supervisor" && [ ! -S "$
 check '! has "$D/ref.mock.log" "mock: client connected"' "nothing connected to the server"
 kill $MPID; wait $MPID 2>/dev/null
 
-TG_AFTER=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU server' | tr '\n' ' ')
+TG_AFTER=$(pgrep -f '^/Applications/TinyGPU\.app/Contents/MacOS/TinyGPU[ ]server' | tr '\n' ' ')
 check '[ "$TG_BEFORE" = "$TG_AFTER" ]' "TinyGPU.app's server untouched (pids before: '${TG_BEFORE}', after: '${TG_AFTER}')"
 echo "test-own-crash: $checks checks run, $fails failed (logs in $D)"
 [ $fails = 0 ] && [ $checks -gt 0 ]

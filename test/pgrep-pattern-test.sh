@@ -1,0 +1,15 @@
+#!/bin/bash
+# New file (no macuda origin).
+set -u
+R=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$R" || exit 2
+hits=$(grep -rnE '/TinyGPU[ ]server' --include='*.sh' --include='*.py' --include='*.mk' --include=Makefile \
+  Makefile test tools bench examples toolchain launchd shim 2>/dev/null)
+n=$(find Makefile test tools bench examples toolchain launchd shim -type f \( -name '*.sh' -o -name '*.py' -o -name '*.mk' -o -name Makefile \) | wc -l | tr -d ' ')
+if [ "$n" -lt 20 ]; then echo "pgrep-pattern-test: only $n files scanned"; exit 1; fi
+if [ -n "$hits" ]; then
+  echo "pgrep-pattern-test: FAIL: a command line holding this text is counted as a second server by icuda-supervise:"
+  echo "$hits"
+  exit 1
+fi
+echo "pgrep-pattern-test: $n files scanned, 0 hold the server's command-line text"
