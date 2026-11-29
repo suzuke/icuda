@@ -104,7 +104,8 @@ check '[ "$rc" = 0 ] && cmp -s "$T/want" "$T/args"' "run passes awkward argument
 check '[ "$(cat "$T/o")" = PROG-STDOUT ]' "run: the program's stdout is all that reaches stdout"
 check 'grep -qxF "TINYNV_SOCKET=$DEFSOCK" "$T/env" && grep -qxF "TINYNV_FW_DIR=$TR/build/firmware" "$T/env" && grep -qxF "TINYGPU_APP=/Applications/TinyGPU.app/Contents/MacOS/TinyGPU" "$T/env" && ! grep -q "^ICUDA_NULL_DEVICE" "$T/env"' \
   "run: default socket (with its space), firmware dir and TinyGPU app reach the program"
-check '[ "$(cat "$T/nice")" = 19 ]' "run: the program runs at nice 19"
+base=$(ps -o nice= -p $$ | tr -d ' '); exp=$((base + 19)); [ "$exp" -gt 20 ] && exp=20
+check '[ "$(cat "$T/nice")" = "$exp" ]' "run: the program runs 19 nicer than the caller, at most 20 (caller $base, got $(cat "$T/nice"))"
 check '[ -e "$T/pf-ran" ]' "run: preflight ran"
 ic PROG_RC=7 "$I" run prog; rc=$?
 check '[ "$rc" = 7 ]' "run passes the program's exit status through (rc $rc)"

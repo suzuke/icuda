@@ -10,7 +10,7 @@ while [ -L "$self" ]; do
     *) self=$(dirname "$self")/$link ;;
   esac
 done
-ICUDA="${ICUDA:-$(cd "$(dirname "$self")" && pwd -P)}"
+ICUDA="${ICUDA:-$(CDPATH= cd "$(dirname "$self")" && pwd -P)}"
 SOCKET="${TINYNV_SOCKET:-$HOME/Library/Application Support/icuda/icudad.sock}"
 FWDIR="${TINYNV_FW_DIR:-$ICUDA/build/firmware}"
 APP="${TINYGPU_APP:-/Applications/TinyGPU.app/Contents/MacOS/TinyGPU}"
@@ -85,16 +85,16 @@ do_run() {
     fi
   fi
   if [ "$NULLDEV" = 1 ]; then
-    exec nice -n 19 env -u TINYNV_SOCKET -u TINYNV_PCI ICUDA_NULL_DEVICE=1 TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
+    exec nice -n 19 env -u TINYNV_SOCKET -u TINYNV_PCI ICUDA_NULL_DEVICE=1 TINYGPU_APP="$APP" TINYNV_FW_DIR="$FWDIR" \
       "$bin" "$@"
   fi
-  exec nice -n 19 env TINYNV_SOCKET="$SOCKET" TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
+  exec nice -n 19 env TINYNV_SOCKET="$SOCKET" TINYGPU_APP="$APP" TINYNV_FW_DIR="$FWDIR" \
     "$bin" "$@"
 }
 
 do_version() {
   rev=""
-  command -v git > /dev/null 2>&1 && rev=$(git -C "$ICUDA" describe --always --dirty 2>/dev/null)
+  command -v git > /dev/null 2>&1 && rev=$(git -C "$ICUDA" rev-parse --short HEAD 2>/dev/null)
   echo "icuda ${rev:-unknown} ($ICUDA)"
 }
 
