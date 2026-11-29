@@ -54,7 +54,8 @@ Other extra arguments go to `sd-cli` after the defaults (for example `-v`).
 ## On the card (2026-11-29)
 
 One run each, on a loaded machine (load about 5), made by calling `sd-cli` directly from a test harness, not through
-`run.sh`; `run.sh` itself has not been run on the card (only against stubs in `test/sd-run-test.sh`). Binary build `icuda a2038a7143b3`, GA106 (sm_86),
+`run.sh`. `run.sh` ran on the card once later that day, through `icuda sd` (logs `~/icuda-card-logs/icuda-cli/20261129-210158`, K3):
+rc 0, 0 error lines, and a PNG byte-identical to those two runs. Binary build `icuda a2038a7143b3`, GA106 (sm_86),
 SD 1.5 `v1-5-pruned-emaonly`, 512x512, 4 steps, euler/discrete, cfg 7, seed 42, `--rng cuda`.
 
 | Run | Result |

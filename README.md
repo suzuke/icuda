@@ -74,7 +74,10 @@ The short path, from the repository root once the service runs:
 - Not written: `icuda quiesce`, `icuda smi`, `icuda install`.
 - To call it from anywhere, link it into a directory already on your PATH, for example
   `ln -s "$PWD/icuda" ~/bin/icuda`. It finds the repository through the link.
-- Tested with stubs only (`test/icuda-cli-test.sh`). The CLI has not been run on the card.
+- Tested with stubs (`test/icuda-cli-test.sh`) and run once on the card on 2026-11-29 (GA106, main `727bb9d`, logs
+  `~/icuda-card-logs/icuda-cli/20261129-210158`): `icuda doctor`; `icuda run` with `llama-simple` (25/25 layers offloaded, 32 tokens,
+  the text begins "The capital of France is Paris"); `icuda sd` (the PNG is byte-identical to the earlier `sd-cli` run).
+  `icuda serve` and `icuda bench` have not been run on the card through `icuda`.
 
 ## Why a daemon
 
