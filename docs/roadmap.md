@@ -111,7 +111,9 @@ macuda checkout runs a model.
   requests; its default log shows neither the device nor the offload line, and a rerun with `-v` shows both
   (`using device CUDA0 (GA106 (sm_86))`, `offloaded 25/25 layers to GPU`). The `icuda` CLI (row 3 of the table below) is not written; `tools/preflight.sh` already detects a
   re-enumerated card, and the persisted state machine of design.zh-TW.md is not there. The re-enumeration count guard is: preflight counts the live dext processes (leaked instances only die on reboot, so the live count is the per-boot count), warns at 2 to 4 and ABORTs at 5 or more with a reboot-the-Mac reason (hardcoded thresholds; source: tinygrad/tinygpu_releases#2, kernel panic after 8 leaked instances).
-  stable-diffusion.cpp is not ported (`sd` in build.md). Tensor unlock was measured on this card with macuda on
+  stable-diffusion.cpp: ported 2026-11-29 (`toolchain/fetch-sd.sh`, `toolchain/sd.sh`, [examples/sd](../examples/sd/README.md));
+  one card run each with CUDA graphs on and off, SD 1.5 512x512 4 steps, byte-identical PNGs, PSNR 44.51 dB against the
+  CPU (support.md). Tensor unlock was measured on this card with macuda on
   2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) has no
   recorded card run yet.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs

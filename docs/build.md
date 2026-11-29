@@ -286,7 +286,7 @@ The output is linked to a temporary name and renamed on success.
 | build/spike-cubin.sh | keep, minor fix | ported: H6, L21; needed when libtinynv's tests are imported |
 | libtinycublas/bf16-20260921/build-gemm-cubin.sh | basis for M15 | generalised into build-cubins.sh, in the pinned image |
 | cuda-shim/Makefile | fix | **deferred to module E's import**: it builds the shim; its `coverage` check is in link-llama.sh and its cubin hash check is verify-cubins.sh |
-| setup.sh | fix | build and link parts ported as llama.sh and pipeline.sh (M17, L18, L19). **Not ported**: `deps`' NVIDIA headers (libicuda's import), `sd`, `split`, `stage`. The GSP firmware is fetched by `toolchain/fetch-firmware.sh` (written for iCuda: pins in `toolchain/firmware.manifest`, checked against the driver's by `toolchain/test/fetch-firmware-test.sh`) |
+| setup.sh | fix | build and link parts ported as llama.sh and pipeline.sh (M17, L18, L19); `sd` and its sd-cli link ported as sd.sh, with fetch-sd.sh (pin `ICUDA_SD_COMMIT`, macuda's patch in `toolchain/patches/`; see the stable-diffusion.cpp section below). **Not ported**: `deps`' NVIDIA headers (libicuda's import), `split`, `stage`. The GSP firmware is fetched by `toolchain/fetch-firmware.sh` (written for iCuda: pins in `toolchain/firmware.manifest`, checked against the driver's by `toolchain/test/fetch-firmware-test.sh`) |
 | install.sh | fix | **not ported**: an installer, not the build. Its M18 fix (TinyGPU.app sha256, codesign and Team ID, staging, trap) and H6's `image pull` belong to phase 3's `icuda install`; the pull line becomes the digest command above |
 | tools/pick-bin.sh | keep | **obsolete**: design.zh-TW.md ships one multi-arch binary set, with no `bin`/`bin-<arch>` split to choose between |
 
@@ -309,6 +309,45 @@ programs read it from their working directory.
 
 Built 2026-11-26 (iCuda `6ae82fd`): 21 and 22 shim symbols needed, all defined. The result on the card is in
 [support.md](support.md).
+
+## stable-diffusion.cpp (sd-cli)
+
+macuda's method (`setup.sh` `sd()` and `link()`): stable-diffusion.cpp is built CPU-only against llama.cpp's ggml, then
+`sd-cli`'s CMake link line is replayed with the CUDA objects of the llama.cpp pipeline. No Docker step: the
+`libggml-cuda.a` and `ggml-backend-reg.cuda.o` that `pipeline.sh ggml reg` wrote under `ICUDA_OUT` are reused, so run
+the llama.cpp pipeline first.
+
+```sh
+bash toolchain/fetch-sd.sh [--from LOCAL_GIT_REPO]       # third_party/stable-diffusion.cpp at ICUDA_SD_COMMIT
+ICUDA_LIB_DIR="$PWD/build/sm86" nice -n 19 bash toolchain/sd.sh --arch sm_86 --jobs 2   # build, then link
+```
+
+- `fetch-sd.sh` clones leejet/stable-diffusion.cpp at `ICUDA_SD_COMMIT` (59c23bce, the commit macuda built) into
+  `third_party/stable-diffusion.cpp`, replaces the empty `ggml` submodule directory with a symlink to
+  `../llama.cpp/ggml`, and refuses a destination outside `third_party` or an existing checkout at another commit. The
+  webp, webm and web-frontend submodules are not fetched.
+- `sd.sh` checks, before any step: the checkout's HEAD is `ICUDA_SD_COMMIT`; `ggml` is a symlink that resolves to the
+  `ggml` directory at the top of a llama.cpp checkout, which is at `ICUDA_LLAMA_COMMIT` with no tracked edits and no
+  untracked (or ignored) file under `ggml`; the checkout has no untracked or ignored file outside `ggml` and the build
+  directory; and its working tree, compared with HEAD (`ggml` excluded), is either identical or byte for byte what
+  `toolchain/patches/stable-diffusion.cpp-upstream-ggml.patch` (macuda's, 5 files) produces on the pinned commit. It
+  applies the patch in the first case. The index is not compared: staged changes count only through the working tree.
+  `--sd` and `--build` take any path; only `fetch-sd.sh` keeps the checkout inside `third_party`. The patch renames
+  ggml's precision calls (`ggml_prec_set_acc`), replaces the removed `ggml_diag_mask_inf`, makes the loader refuse fp8
+  weight files and makes the int8 tensorwise and convrot paths abort: those exist only in leejet's ggml fork.
+- `build`: `cmake -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DGGML_NATIVE=ON` (macuda's)
+  plus `-DSD_WEBP=OFF -DSD_WEBM=OFF -DSD_SERVER_BUILD_FRONTEND=OFF`, so configure reads no submodule and runs no pnpm;
+  target `sd-cli` only, in `<checkout>/build-null` (`--build`). ggml's BLAS default (Accelerate) is kept as macuda had
+  it; the reused registry object, built from llama.cpp's BLAS-off tree, does not register it.
+- `link`: `link-llama.sh --llama-build <build> --target-dir examples/cli --target sd-cli`, into
+  `<ICUDA_OUT>/<arch>/bin/sd-cli` (`--out`). The binary carries the libicuda build id of `ICUDA_LIB_DIR`.
+
+Built 2026-11-29 (iCuda `a2038a7`, sm_86): all 84 `cuda*`/`cublas*` symbols `libggml-cuda.a` needs are defined, no
+non-system dylib. The archive and registry object were the existing ones, built at `3bcd545` (2026-11-25); that
+archive's `fatbins.sha256` matches 202 of the 208 manifest rows, and the 6 that differ are fattn-tile instances (dkq96,
+dkq112, dkq256, dkq320, dkq512, dkq576), the class "Cubin provenance" shows nvcc does not reproduce. A user's own
+`pipeline.sh ggml` builds a fresh archive, which `sd.sh` links instead. The card result is in
+[support.md](support.md) and [examples/sd](../examples/sd/README.md).
 
 ## Not run, or untested
 

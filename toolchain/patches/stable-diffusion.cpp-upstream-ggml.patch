@@ -1,0 +1,139 @@
+Origin: macuda patches/stable-diffusion.cpp-upstream-ggml.patch @ 4dfe821 (last changed in d8e9559).
+diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
+index 79e3ea9..ab9622b 100644
+--- a/src/core/ggml_extend.cpp
++++ b/src/core/ggml_extend.cpp
+@@ -222,13 +222,13 @@ ggml_tensor* ggml_ext_linear(ggml_context* ctx,
+         x           = ggml_reshape_2d(ctx, x, x->ne[0], x->ne[1] * x->ne[2] * x->ne[3]);
+         x           = ggml_mul_mat(ctx, w, x);
+         if (force_prec_f32) {
+-            ggml_mul_mat_set_prec(x, GGML_PREC_F32);
++            ggml_prec_set_acc(x, GGML_PREC_F32);
+         }
+         x = ggml_reshape_4d(ctx, x, x->ne[0], x->ne[1] / ne2 / ne3, ne2, ne3);
+     } else {
+         x = ggml_mul_mat(ctx, w, x);
+         if (force_prec_f32) {
+-            ggml_mul_mat_set_prec(x, GGML_PREC_F32);
++            ggml_prec_set_acc(x, GGML_PREC_F32);
+         }
+     }
+     if (scale != 1.f) {
+@@ -257,10 +257,11 @@ ggml_tensor* ggml_ext_linear_i8_tensorwise(ggml_context* ctx,
+         int64_t ne2 = x->ne[2];
+         int64_t ne3 = x->ne[3];
+         x           = ggml_reshape_2d(ctx, x, x->ne[0], x->ne[1] * x->ne[2] * x->ne[3]);
+-        x           = ggml_mul_mat_i8_tensorwise(ctx, w, x, weight_scale, fused_bias, convrot_group_size);
+-        x           = ggml_reshape_4d(ctx, x, x->ne[0], x->ne[1] / ne2 / ne3, ne2, ne3);
++        (void)ne2; (void)ne3; (void)fused_bias; (void)convrot_group_size; (void)weight_scale;
++        GGML_ABORT("int8 tensorwise linear needs ggml_mul_mat_i8_tensorwise, which exists only in leejet's ggml fork; this build uses upstream ggml (EGPU shim)");
+     } else {
+-        x = ggml_mul_mat_i8_tensorwise(ctx, w, x, weight_scale, fused_bias, convrot_group_size);
++        (void)fused_bias; (void)convrot_group_size; (void)weight_scale;
++        GGML_ABORT("int8 tensorwise linear needs ggml_mul_mat_i8_tensorwise, which exists only in leejet's ggml fork; this build uses upstream ggml (EGPU shim)");
+     }
+ 
+     if (scale != 1.f) {
+@@ -461,7 +462,7 @@ ggml_tensor* ggml_ext_conv_3d(ggml_context* ctx,
+         x          = ggml_mul_mat(ctx,
+                                   ggml_reshape_2d(ctx, im2col, im2col->ne[0], im2col->ne[3] * im2col->ne[2] * im2col->ne[1]),
+                                   ggml_reshape_2d(ctx, w, w->ne[0] * w->ne[1] * w->ne[2] * IC, OC));
+-        ggml_mul_mat_set_prec(x, GGML_PREC_F32);
++        ggml_prec_set_acc(x, GGML_PREC_F32);
+ 
+         int64_t OD = im2col->ne[3] / N;
+         x          = ggml_reshape_4d(ctx, x, im2col->ne[1] * im2col->ne[2], OD, N, OC);
+@@ -675,7 +676,7 @@ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
+         if (!ggml_backend_supports_op(backend, out)) {
+             return nullptr;
+         }
+-        ggml_flash_attn_ext_set_prec(out, GGML_PREC_F32);
++        ggml_prec_set_acc(out, GGML_PREC_F32);
+         if (kv_scale != 1.0f) {
+             out = ggml_ext_scale(ctx, out, 1.0f / kv_scale);
+         }
+@@ -715,7 +716,7 @@ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
+         v = ggml_reshape_3d(ctx, v, L_k, d_head, n_kv_head * N);   // [N * n_kv_head, d_head, L_k]
+ 
+         auto kq = ggml_mul_mat(ctx, k, q);  // [N * n_head, L_q, L_k]
+-        ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
++        ggml_prec_set_acc(kq, GGML_PREC_F32);
+         kq = ggml_scale_inplace(ctx, kq, scale);
+         if (mask) {
+             kq = ggml_add_inplace(ctx, kq, mask);
+diff --git a/src/model/common/ggml_block.hpp b/src/model/common/ggml_block.hpp
+index 2aca72f..0259fa9 100644
+--- a/src/model/common/ggml_block.hpp
++++ b/src/model/common/ggml_block.hpp
+@@ -208,12 +208,12 @@ public:
+         ggml_tensor* w            = params["weight"];
+         const float scale         = ctx->linear_scale > 0.f ? ctx->linear_scale : this->scale;
+         ggml_tensor* weight_scale = has_weight_scale ? params["weight_scale"] : nullptr;
+-        if (w->type == GGML_TYPE_F8_E4M3 || w->type == GGML_TYPE_F8_E5M2) {
++        if (false) {  // fp8 weight types exist only in leejet's ggml fork (EGPU shim build uses upstream ggml)
+             bool supports_fp8_matmul = false;
+             if (ctx->backend != nullptr) {
+                 ggml_tensor* fp8_matmul = ggml_mul_mat(ctx->ggml_ctx, w, x);
+                 if (force_prec_f32) {
+-                    ggml_mul_mat_set_prec(fp8_matmul, GGML_PREC_F32);
++                    ggml_prec_set_acc(fp8_matmul, GGML_PREC_F32);
+                 }
+                 supports_fp8_matmul = ggml_backend_supports_op(ctx->backend, fp8_matmul);
+             }
+@@ -242,7 +242,7 @@ public:
+                 const auto cache_key = std::make_pair(x, int8_convrot_group_size);
+                 auto cached          = ctx->int8_convrot_cache.find(cache_key);
+                 if (cached == ctx->int8_convrot_cache.end()) {
+-                    x = ggml_quantize_i8_convrot(ctx->ggml_ctx, x, int8_convrot_group_size);
++                    GGML_ABORT("int8 convrot quantisation needs ggml_quantize_i8_convrot, which exists only in leejet's ggml fork (EGPU shim build uses upstream ggml)");
+                     ctx->int8_convrot_cache.emplace(cache_key, x);
+                 } else {
+                     x = cached->second;
+diff --git a/src/model/te/llm.hpp b/src/model/te/llm.hpp
+index 03deb61..5b578ef 100644
+--- a/src/model/te/llm.hpp
++++ b/src/model/te/llm.hpp
+@@ -1363,7 +1363,7 @@ namespace LLM {
+                 v_attn      = ggml_reshape_3d(ctx->ggml_ctx, v_attn, n_token, head_dim, num_kv_heads * N);
+ 
+                 auto kq = ggml_mul_mat(ctx->ggml_ctx, k, q);
+-                ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
++                ggml_prec_set_acc(kq, GGML_PREC_F32);
+                 kq = ggml_scale_inplace(ctx->ggml_ctx, kq, 1.0f / std::sqrt(static_cast<float>(head_dim)));
+                 if (attention_mask != nullptr) {
+                     kq = ggml_add_inplace(ctx->ggml_ctx, kq, attention_mask);
+diff --git a/src/model/vae/minimax_h3_audio_vae.hpp b/src/model/vae/minimax_h3_audio_vae.hpp
+index a4fc144..eb7bb38 100644
+--- a/src/model/vae/minimax_h3_audio_vae.hpp
++++ b/src/model/vae/minimax_h3_audio_vae.hpp
+@@ -171,9 +171,10 @@ namespace MiniMaxH3 {
+             auto v = ggml_add(ctx->ggml_ctx, qkv[2], bias_shape(params["v_bias"]));
+ 
+             int64_t sequence = x->ne[1];
+-            auto mask        = ggml_diag_mask_inf(ctx->ggml_ctx,
+-                                                  ggml_ext_zeros(ctx->ggml_ctx, sequence, sequence, 1, 1),
+-                                                  0);
++            // upstream ggml removed ggml_diag_mask_inf (29dbbad2b): -inf strictly above the diagonal, 0 elsewhere
++            auto mask        = ggml_tri(ctx->ggml_ctx,
++                                        ggml_fill(ctx->ggml_ctx, ggml_ext_zeros(ctx->ggml_ctx, sequence, sequence, 1, 1), -INFINITY),
++                                        GGML_TRI_TYPE_UPPER);
+             auto attn_out    = ggml_ext_attention_ext(ctx,
+                                                       q,
+                                                       k,
+diff --git a/src/model_io/safetensors_io.cpp b/src/model_io/safetensors_io.cpp
+index d8b8dc5..7924827 100644
+--- a/src/model_io/safetensors_io.cpp
++++ b/src/model_io/safetensors_io.cpp
+@@ -86,10 +86,8 @@ static ggml_type safetensors_dtype_to_ggml_type(const std::string& dtype) {
+         ttype = GGML_TYPE_F32;
+     } else if (dtype == "F64") {
+         ttype = GGML_TYPE_F32;
+-    } else if (dtype == "F8_E4M3") {
+-        ttype = GGML_TYPE_F8_E4M3;
+-    } else if (dtype == "F8_E5M2") {
+-        ttype = GGML_TYPE_F8_E5M2;
++    } else if (dtype == "F8_E4M3" || dtype == "F8_E5M2") {
++        ttype = GGML_TYPE_COUNT;  // fp8 tensors need leejet's ggml fork; upstream ggml (EGPU shim build) has no fp8 type, so the loader refuses them
+     } else if (dtype == "I32") {
+         ttype = GGML_TYPE_I32;
+     } else if (dtype == "I64") {

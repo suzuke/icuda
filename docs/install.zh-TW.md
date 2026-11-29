@@ -250,6 +250,26 @@ examples/llama-server/serve.sh stop      # 只送一次 SIGTERM 給記錄的 pid
 用戶端的 base URL 是 `http://127.0.0.1:8080/v1`。同一時間只能有一個 `start`（有鎖）。伺服器在跑的時候，不要再開其他 GPU 程式。
 這支腳本在卡上跑過一次（2026-11-29，0.5B 模型：啟動、測試、狀態、閒置時停止）。哪些情況有測過、哪些沒有，見 [examples/llama-server/README.md](../examples/llama-server/README.md)。
 
+## 12. 產生圖片：stable-diffusion.cpp 的 sd-cli（選用）
+
+需要先完成步驟 8（sd-cli 沿用那次 pipeline 產生的 `libggml-cuda.a` 和 `ggml-backend-reg.cuda.o`，不用再跑 Docker）。
+
+```sh
+# 取得 stable-diffusion.cpp（釘選版本 59c23bce），ggml 會連到 third_party/llama.cpp/ggml
+bash toolchain/fetch-sd.sh          # 從 GitHub clone（需要網路），或
+bash toolchain/fetch-sd.sh --from /path/to/existing/stable-diffusion.cpp  # 從本機 git repo 複製
+
+# build CPU 版的 sd-cli，再和 iCuda 的庫連結成 build/cuda/sm_86/bin/sd-cli
+export ICUDA_LIB_DIR="$PWD/build/sm86"
+nice -n 19 bash toolchain/sd.sh --arch sm_86 --jobs 2
+
+# 在卡上產生一張圖（SD 1.5 模型檔要自己準備，預設路徑 models/sd/v1-5-pruned-emaonly.safetensors）
+examples/sd/run.sh
+```
+
+`sd.sh` 會套用 `toolchain/patches/` 裡的 patch（stable-diffusion.cpp 才能用 llama.cpp 的 ggml 編譯）。以下情況它會拒絕：checkout 不在釘選版本；`ggml` 不是連到釘選、沒有修改的 llama.cpp 頂層的 `ggml`，或那個 `ggml` 裡有未追蹤的檔案；checkout 裡（`ggml` 和 build 目錄以外）有未追蹤的檔案；工作目錄和釘選版本比，既不是完全相同，也不是剛好等於套上這個 patch 的結果。`--sd`、`--build` 接受任何路徑，只有 `fetch-sd.sh` 會限制在 `third_party` 裡。
+在卡上只跑過一種設定，各一次（2026-11-29：SD 1.5、512x512、4 步、txt2img）。結果、限制和比對方法見 [examples/sd/README.md](../examples/sd/README.md)。
+
 ## 故障排除
 
 | 問題 | 原因 | 解法 |
