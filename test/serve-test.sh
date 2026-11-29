@@ -7,7 +7,7 @@ T=$(mktemp -d "/private/tmp/serve-test.XXXXXX") || exit 2
 mine=()
 cleanup() {
   for p in "${mine[@]}"; do { kill -KILL "$p"; wait "$p"; } 2>/dev/null; done
-  for f in "$T"/stub*/pid; do [ -f "$f" ] && kill -KILL "$(cat "$f")" 2>/dev/null; done
+  for f in "$T"/*/pid; do [ -f "$f" ] && kill -KILL "$(cat "$f")" 2>/dev/null; done
   rm -rf -- "$T"
 }
 trap cleanup EXIT
@@ -52,9 +52,9 @@ check '[ "$rc" != 0 ] && grep -q "not a loopback address" "$T/o" && [ ! -e "$T/s
 srv stub0 HOST=192.168.1.5 ICUDA_ALLOW_NON_LOOPBACK=1 ICUDA_PREFLIGHT="$T/pf-abort" sh "$S" start > "$T/o" 2>&1; rc=$?
 check '[ "$rc" != 0 ] && ! grep -q "not a loopback address" "$T/o" && grep -q "preflight did not" "$T/o"' \
   "ICUDA_ALLOW_NON_LOOPBACK=1 lets a non-loopback HOST past the host check (rc $rc)"
-for a in --host --host=0.0.0.0 --port -m --model; do
+for a in --host --host=0.0.0.0 --port -m --model --connect; do
   srv stub0 sh "$S" start "$T/model.gguf" -- -v "$a" x > "$T/o" 2>&1; rc=$?
-  check '[ "$rc" = 2 ] && grep -q "is set by serve.sh" "$T/o" && [ ! -e "$T/stub0/args" ]' "an extra $a is refused (rc $rc)"
+  check '[ "$rc" = 2 ] && grep -Eq "is set by serve.sh|opens a tunnel" "$T/o" && [ ! -e "$T/stub0/args" ]' "an extra $a is refused (rc $rc)"
 done
 sleep 600 & decoy=$!; mine+=("$decoy")
 srv stub0 ICUDA_CLIENT_PGREP="^sleep 600$" sh "$S" start > "$T/o" 2>&1; rc=$?
@@ -118,13 +118,50 @@ check '[ "$rc" = 0 ] && grep -q "stale pid file" "$T/o" && alive "$ps5"' "start 
 srv stale ICUDA_LOG_DIR="$T/logs/stale" sh "$S" stop > /dev/null 2>&1
 
 mkdir -p "$T/logs/other"
-ls_=$(ps -p "$decoy" -o lstart= | sed 's/^ *//')
+ls_=$(LC_ALL=C TZ=UTC ps -p "$decoy" -o lstart= | sed 's/^ *//; s/ *$//')
 printf 'pid=%s\nlstart=%s\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$decoy" "$ls_" "$T/bin/stub-server" "$P1" > "$T/logs/other/llama-server.pid"
 srv other ICUDA_LOG_DIR="$T/logs/other" sh "$S" stop > "$T/o" 2>&1; rc=$?
-check '[ "$rc" = 2 ] && grep -q "another program" "$T/o" && alive "$decoy"' "stop refuses a pid whose command is not the recorded server (rc $rc)"
+check '[ "$rc" = 4 ] && grep -q "another program" "$T/o" && alive "$decoy" && [ -e "$T/logs/other/llama-server.pid" ]' "stop refuses a pid whose command is not the recorded server, and keeps the pid file (rc $rc)"
 printf 'pid=%s\nlstart=Mon Jan  1 00:00:00 2024\nbin=%s\nmodel=m\nhost=127.0.0.1\nport=%s\nlog=x\nstarted=0\nmode=card\n' "$decoy" "sleep" "$P1" > "$T/logs/other/llama-server.pid"
 srv other ICUDA_LOG_DIR="$T/logs/other" sh "$S" stop > "$T/o" 2>&1; rc=$?
-check '[ "$rc" = 2 ] && alive "$decoy"' "stop refuses a pid whose start time is not the recorded one (rc $rc)"
+check '[ "$rc" = 4 ] && alive "$decoy" && [ -e "$T/logs/other/llama-server.pid" ]' "stop refuses a pid whose start time is not the recorded one, and keeps the pid file (rc $rc)"
+for bad in 'pid=%s\nlstart=x\nbin=sleep\nhost=127.0.0.1\nport=1\n' 'pid=%s\nstarted=zz\n' 'garbage %s\n'; do
+  printf "$bad" "$decoy" > "$T/logs/other/llama-server.pid"
+  srv other ICUDA_LOG_DIR="$T/logs/other" sh "$S" status > "$T/o" 2>&1; rc=$?
+  srv other ICUDA_LOG_DIR="$T/logs/other" sh "$S" stop > "$T/o2" 2>&1; rc2=$?
+  check '[ "$rc" = 4 ] && [ "$rc2" = 4 ] && grep -q "malformed" "$T/o" && ! grep -qi "syntax error\|not running" "$T/o" "$T/o2" && alive "$decoy" && [ -e "$T/logs/other/llama-server.pid" ]' \
+    "a malformed pid file ($(echo "$bad" | cut -c1-20)) is refused by status and stop, and kept (rc $rc, $rc2)"
+done
+
+srv tz TZ=Asia/Tokyo LC_ALL=C sh "$S" start > /dev/null 2>&1
+ptz=$(stubpid tz)
+srv tz TZ=UTC LC_ALL=fr_FR.UTF-8 sh "$S" status > "$T/o" 2>&1; rc=$?
+srv tz TZ=America/Los_Angeles LC_ALL=de_DE.UTF-8 sh "$S" stop > "$T/o2" 2>&1; rc2=$?
+check '[ "$rc" = 0 ] && [ "$rc2" = 0 ] && ! alive "$ptz"' "start and stop under different TZ and LC_ALL agree on the start time (rc $rc, $rc2)"
+
+srv conn LLAMA_ARG_CONNECT=1 LLAMA_ARG_HOST=0.0.0.0 sh "$S" start > /dev/null 2>&1
+check '! grep -q "^LLAMA_ARG_CONNECT=\|^LLAMA_ARG_HOST=" "$T/conn/env"' "LLAMA_ARG_CONNECT and LLAMA_ARG_HOST do not reach the server"
+srv conn sh "$S" stop > /dev/null 2>&1
+
+ls2=$(LC_ALL=C TZ=UTC ps -p "$decoy" -o lstart= | sed 's/^ *//; s/ *$//')
+mkdir -p "$T/logs/lk/llama-server.pid.lock"; echo "$decoy" > "$T/logs/lk/llama-server.pid.lock/pid"; echo "$ls2" > "$T/logs/lk/llama-server.pid.lock/lstart"
+srv lk ICUDA_LOG_DIR="$T/logs/lk" sh "$S" start > "$T/o" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && grep -q "another start is running (pid $decoy" "$T/o" && [ ! -e "$T/lk/args" ] && [ -d "$T/logs/lk/llama-server.pid.lock" ]' "start refuses while another start holds the lock (rc $rc)"
+echo "$gone" > "$T/logs/lk/llama-server.pid.lock/pid"
+srv lk ICUDA_LOG_DIR="$T/logs/lk" sh "$S" start > "$T/o" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && grep -q "left by a start that is gone" "$T/o" && [ ! -e "$T/lk/args" ] && [ -d "$T/logs/lk/llama-server.pid.lock" ]' "a lock left by a dead start is reported, not taken (rc $rc)"
+
+srv ca ICUDA_LOG_DIR="$T/logs/cc" sh "$S" start > "$T/oa" 2>&1 & ja=$!
+srv cb ICUDA_LOG_DIR="$T/logs/cc" sh "$S" start > "$T/ob" 2>&1 & jb=$!
+wait "$ja"; ra=$?; wait "$jb"; rb=$?
+nst=0; for d in ca cb; do [ -e "$T/$d/args" ] && nst=$((nst + 1)); done
+win=ca; [ "$ra" = 0 ] || win=cb
+check '[ "$nst" = 1 ] && { [ "$ra$rb" = 01 ] || [ "$ra$rb" = 10 ]; } && grep -Eq "only one start at a time|already running" "$T/oa" "$T/ob" && grep -q "^pid=$(stubpid $win)$" "$T/logs/cc/llama-server.pid" && [ ! -d "$T/logs/cc/llama-server.pid.lock" ]' \
+  "two concurrent starts: one server, the pid file names it, the other start refused (rc $ra, $rb)"
+srv cc ICUDA_LOG_DIR="$T/logs/cc" sh "$S" stop > /dev/null 2>&1
+
+srv sw STUB_MODE=swap STUB_OTHER_PID="$decoy" sh "$S" start > "$T/o" 2>&1; rc=$?
+check '[ "$rc" = 1 ] && grep -q "exited during start" "$T/o" && grep -q "^pid=$decoy$" "$T/logs/sw/llama-server.pid"' "a start whose server died does not remove a pid file it did not write (rc $rc)"
 
 srv stub6 STUB_MODE=slow START_TIMEOUT=2 sh "$S" start > "$T/o" 2>&1; rc=$?
 p6=$(stubpid stub6)

@@ -32,6 +32,11 @@ def on_term(sig, frame):
 signal.signal(signal.SIGTERM, on_term)
 if mode == "die":
     sys.exit(3)
+if mode == "swap":
+    time.sleep(1)
+    with open(os.path.join(os.environ["ICUDA_LOG_DIR"], "llama-server.pid"), "w") as f:
+        f.write("pid=%s\n" % os.environ["STUB_OTHER_PID"])
+    sys.exit(3)
 
 
 class H(http.server.BaseHTTPRequestHandler):

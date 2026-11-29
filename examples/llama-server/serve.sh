@@ -31,19 +31,45 @@ url_of() { case "$1" in *:*) echo "http://[$1]:$2" ;; *) echo "http://$1:$2" ;; 
 
 health_code() { curl -s -m 3 -o /dev/null -w '%{http_code}' "$1/health" 2>/dev/null; }
 
+lstart_of() { LC_ALL=C TZ=UTC ps -p "$1" -o lstart= 2>/dev/null | sed 's/^ *//; s/ *$//'; }
+
 identity() {
   [ -f "$PIDF" ] || { echo none; return; }
   pid=$(field pid); want_ls=$(field lstart); want_bin=$(field bin)
-  case "$pid" in ''|*[!0-9]*) echo "stale: the pid file holds no pid"; return ;; esac
+  for v in "$pid" "$(field port)" "$(field started)"; do
+    case "$v" in ''|*[!0-9]*) echo "unknown: $PIDF is malformed"; return ;; esac
+  done
+  [ -n "$want_ls" ] && [ -n "$want_bin" ] && [ -n "$(field host)" ] || { echo "unknown: $PIDF is malformed"; return; }
   if ! kill -0 "$pid" 2>/dev/null; then echo "stale: pid $pid is not running"; return; fi
-  got_ls=$(ps -p "$pid" -o lstart= 2>/dev/null | sed 's/^ *//')
+  got_ls=$(lstart_of "$pid")
   got_cmd=$(ps -p "$pid" -o command= 2>/dev/null)
   case "$got_cmd" in
     "$want_bin "*|*" $want_bin "*) ;;
-    *) echo "stale: pid $pid is now another program ($(echo "$got_cmd" | cut -c1-80))"; return ;;
+    *) echo "unknown: pid $pid is running another program ($(echo "$got_cmd" | cut -c1-80))"; return ;;
   esac
-  [ "$got_ls" = "$want_ls" ] || { echo "stale: pid $pid started at $got_ls, not at the recorded $want_ls (another program)"; return; }
+  [ "$got_ls" = "$want_ls" ] || { echo "unknown: pid $pid started at $got_ls UTC, not at the recorded $want_ls"; return; }
   echo ours
+}
+
+refuse_unknown() {
+  echo "${1#unknown: }: not acting on it. Check it by hand (ps -p $(field pid)); remove $PIDF only once you know no server of ours runs" >&2
+  exit 4
+}
+
+LOCKD="$PIDF.lock"
+take_lock() {
+  mkdir -p "$LOGDIR" || exit 1
+  if ! mkdir "$LOCKD" 2>/dev/null; then
+    h=$(cat "$LOCKD/pid" 2>/dev/null); hl=$(cat "$LOCKD/lstart" 2>/dev/null)
+    case "$h" in ''|*[!0-9]*) echo "another start holds $LOCKD (its pid is not recorded yet); only one start at a time. If no start is running, remove that directory" >&2; exit 1 ;; esac
+    if kill -0 "$h" 2>/dev/null && [ "$(lstart_of "$h")" = "$hl" ]; then
+      echo "another start is running (pid $h holds $LOCKD); only one start at a time" >&2; exit 1
+    fi
+    echo "$LOCKD is left by a start that is gone (pid $h); remove that directory, then start again" >&2; exit 1
+  fi
+  trap 'rm -rf "$LOCKD"' EXIT
+  trap 'exit 1' INT TERM HUP
+  echo $$ > "$LOCKD/pid.tmp"; lstart_of $$ > "$LOCKD/lstart"; mv "$LOCKD/pid.tmp" "$LOCKD/pid"
 }
 
 tail_log() { [ -n "$1" ] && [ -f "$1" ] && tail -n "$2" "$1" | cut -c1-200 | sed 's/^/   /'; }
@@ -55,6 +81,8 @@ do_start() {
     case "$a" in
       --host|--host=*|--port|--port=*|-m|--model|--model=*)
         echo "$a is set by serve.sh (HOST, PORT, the model argument); do not pass it after --" >&2; exit 2 ;;
+      --connect|--connect=*)
+        echo "$a opens a tunnel to other machines; serve.sh does not pass it" >&2; exit 2 ;;
     esac
   done
   case "$HOST" in
@@ -72,8 +100,10 @@ do_start() {
     exit 1
   fi
   [ -f "$MODEL" ] || { echo "model not found at $MODEL" >&2; exit 1; }
+  take_lock
   id=$(identity)
   case "$id" in
+    unknown*) refuse_unknown "$id" ;;
     ours) echo "already running (pid $(field pid), $(url_of "$(field host)" "$(field port)")); stop it first" >&2; exit 1 ;;
     stale*) echo "removing a stale pid file ($PIDF: ${id#stale: })"; rm -f "$PIDF" ;;
   esac
@@ -105,20 +135,20 @@ do_start() {
     exit 1
   fi
 
-  mkdir -p "$LOGDIR" || exit 1
+  noexp=""; [ "${ICUDA_ALLOW_NON_LOOPBACK:-}" = 1 ] || noexp="-u LLAMA_ARG_CONNECT -u LLAMA_ARG_HOST"
   log="$LOGDIR/llama-server-$(date +%Y%m%d-%H%M%S).log"
   if [ "$NULLDEV" = 1 ]; then
-    nohup nice -n 19 env -u TINYNV_SOCKET -u TINYNV_PCI ICUDA_NULL_DEVICE=1 TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
+    nohup nice -n 19 env $noexp -u TINYNV_SOCKET -u TINYNV_PCI ICUDA_NULL_DEVICE=1 TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
       "$BIN" -m "$MODEL" -ngl 99 -c "$CTX" --parallel "$PARALLEL" --host "$HOST" --port "$PORT" "$@" \
       < /dev/null > "$log" 2>&1 &
   else
-    nohup nice -n 19 env TINYNV_SOCKET="$SOCKET" TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
+    nohup nice -n 19 env $noexp TINYNV_SOCKET="$SOCKET" TINYNV_FW_DIR="$FWDIR" TINYGPU_APP="$APP" \
       "$BIN" -m "$MODEL" -ngl 99 -c "$CTX" --parallel "$PARALLEL" --host "$HOST" --port "$PORT" "$@" \
       < /dev/null > "$log" 2>&1 &
   fi
   pid=$!
   t0=$(date +%s)
-  ls_=$(ps -p "$pid" -o lstart= 2>/dev/null | sed 's/^ *//')
+  ls_=$(lstart_of "$pid")
   mode=card; [ "$NULLDEV" = 1 ] && mode=null
   printf 'pid=%s\nlstart=%s\nbin=%s\nmodel=%s\nhost=%s\nport=%s\nlog=%s\nstarted=%s\nmode=%s\n' \
     "$pid" "$ls_" "$BIN" "$MODEL" "$HOST" "$PORT" "$log" "$t0" "$mode" > "$PIDF.tmp" && mv "$PIDF.tmp" "$PIDF"
@@ -127,7 +157,7 @@ do_start() {
     if ! kill -0 "$pid" 2>/dev/null; then
       echo "llama-server exited during start; tail of $log:" >&2
       tail_log "$log" 20 >&2
-      rm -f "$PIDF"
+      [ "$(field pid)" = "$pid" ] && rm -f "$PIDF"
       exit 1
     fi
     [ "$(health_code "$url")" = 200 ] && break
@@ -146,6 +176,7 @@ do_stop() {
   id=$(identity)
   case "$id" in
     none) echo "not running (no pid file at $PIDF)"; return 0 ;;
+    unknown*) refuse_unknown "$id" ;;
     stale*) echo "${id#stale: }: stale pid file, nothing signalled; removed $PIDF"; rm -f "$PIDF"; exit 2 ;;
   esac
   pid=$(field pid); url=$(url_of "$(field host)" "$(field port)")
@@ -188,6 +219,7 @@ do_status() {
   id=$(identity)
   case "$id" in
     none) echo "not running (no pid file at $PIDF)"; exit 1 ;;
+    unknown*) refuse_unknown "$id" ;;
     stale*) echo "${id#stale: }: stale pid file $PIDF ($0 start or stop removes it)"; exit 2 ;;
   esac
   pid=$(field pid); url=$(url_of "$(field host)" "$(field port)")

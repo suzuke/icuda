@@ -37,6 +37,14 @@ examples/llama-server/serve.sh start models/other.gguf -- --jinja
 
 Otherwise it starts the server in the background with `-ngl 99` at `nice 19`, and waits for `/health` to answer 200.
 `--host`, `--port` and `-m` are not accepted after `--`. Use `HOST`, `PORT` and the model argument instead.
+`--connect` (llama.cpp's peer-to-peer tunnel) is refused, and `LLAMA_ARG_CONNECT` and `LLAMA_ARG_HOST` are removed from
+the server's environment unless `ICUDA_ALLOW_NON_LOOPBACK=1` is set.
+
+Only one `start` runs at a time: a second one finds the lock directory `llama-server.pid.lock` next to the pid file
+and refuses.
+
+`start` runs `tools/preflight.sh`, which records the dext instance on first sighting (`tools/preflight.sh:99-100`). It
+does so in null-device mode too, unless `ICUDA_PREFLIGHT` points elsewhere.
 
 | Variable | Default | |
 |---|---|---|
@@ -61,7 +69,8 @@ The server's output goes to `~/Library/Logs/icuda/llama-server-<date>-<time>.log
 | 0 | running and healthy |
 | 3 | running, `/health` not 200 |
 | 1 | not running |
-| 2 | stale pid file: the recorded pid is gone or is another program |
+| 2 | stale pid file: the recorded pid is not running |
+| 4 | the pid file is malformed, or its pid now runs another program or started at another time: nothing is done, the file is kept |
 
 ## Clients
 
@@ -84,10 +93,15 @@ It then waits up to `STOP_TIMEOUT`. On the card, llama-server exited with status
 bus mastering cleared afterwards (2026-11-25, iCuda `4133cc9`, through the resident LaunchAgent, but not through
 this script: `~/icuda-card-logs/icuda-dverify/20261125-212502/s3c-verbose/result.txt` and `RESULT.md` there).
 
+`/health` turns 200 a few statements before llama-server installs its SIGTERM handler (`tools/server/server.cpp:706`
+and `:717` in llama.cpp `401563f10`). A SIGTERM in that instant reaches libicuda's handler instead, which exits without
+touching the GPU session (`libicuda/src/crash.c:45-48`); that is not tested on the card.
+
 Nothing else is tested on the card yet, so `stop` does not do it. It prints the command for you to run instead, in each
 of these cases:
 - **The model is still loading.** llama-server installs its own SIGTERM handler only after the model has loaded.
-- **A request is being processed.**
+- **A request is being processed.** A request that arrives between the `/slots` check and the SIGTERM is still
+  signalled mid-request; that window is not measured.
 - **`/slots` does not answer**, for example with `--no-slots`, or with `--api-key` (only `/health` is public, per
   `tools/server/server-http.cpp` in llama.cpp; `stop` and `test` send no key, so `test` fails there too).
 - **The server is still running after the wait.** A second SIGTERM makes llama-server call `exit(1)` from its signal
@@ -100,7 +114,10 @@ with `status`, and `stop` it once it is healthy.
 ## Limits
 
 - One program at a time ([README](../../README.md), Limits). While the server runs, no other GPU program can use the
-  card. `start` looks for other GPU programs by process name, so it cannot see every CUDA program.
+  card. `start` finds other GPU programs only by process name, with `pgrep -f` and the pattern in `serve.sh`
+  (`ICUDA_CLIENT_PGREP` replaces it): `llama-*`, `test-backend-ops`, `sd-cli*`, `hello_cuda`, `sm_map`,
+  `test_gpt2*`/`train_gpt2*`, `tinynv-*`, `robench`, `tgbench` and macuda's tools. A CUDA program with any other name is
+  not seen.
 - Loopback only by default (see `HOST` above).
 - On the card, llama-server has served 12 of 12 requests with 4 in parallel, and `--cache-ram` prompt-cache hits
   ([docs/support.md](../../docs/support.md)).

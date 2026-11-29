@@ -247,7 +247,7 @@ examples/llama-server/serve.sh status
 examples/llama-server/serve.sh stop      # 只送一次 SIGTERM 給記錄的 pid
 ```
 
-用戶端的 base URL 是 `http://127.0.0.1:8080/v1`。伺服器在跑的時候，不要再開其他 GPU 程式。
+用戶端的 base URL 是 `http://127.0.0.1:8080/v1`。同一時間只能有一個 `start`（有鎖）。伺服器在跑的時候，不要再開其他 GPU 程式。
 這支腳本本身還沒有在卡上跑過。哪些情況有測過、哪些沒有，見 [examples/llama-server/README.md](../examples/llama-server/README.md)。
 
 ## 故障排除
