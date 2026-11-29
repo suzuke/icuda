@@ -4,8 +4,8 @@ set -u
 R=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$R" || exit 2
 hits=$(grep -rnE '/TinyGPU[ ]server' --include='*.sh' --include='*.py' --include='*.mk' --include=Makefile \
-  Makefile test tools bench examples toolchain launchd shim 2>/dev/null)
-n=$(find Makefile test tools bench examples toolchain launchd shim -type f \( -name '*.sh' -o -name '*.py' -o -name '*.mk' -o -name Makefile \) | wc -l | tr -d ' ')
+  Makefile test tools bench examples toolchain launchd shim libicuda dext icudad mock 2>/dev/null)
+n=$(find Makefile test tools bench examples toolchain launchd shim libicuda dext icudad mock -type f \( -name '*.sh' -o -name '*.py' -o -name '*.mk' -o -name Makefile \) | wc -l | tr -d ' ')
 if [ "$n" -lt 20 ]; then echo "pgrep-pattern-test: only $n files scanned"; exit 1; fi
 if [ -n "$hits" ]; then
   echo "pgrep-pattern-test: FAIL: a command line holding this text is counted as a second server by icuda-supervise:"

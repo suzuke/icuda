@@ -193,8 +193,8 @@ coordinates cooperating starters. An uncooperative program can race between the 
 afterwards does not prevent a momentary duplicate. The private mock reproduction is documented in the queue 7 report.
 
 **The duplicate check reads command-line text.** Every 500 ms the supervisor counts server processes with
-`pgrep -f '(^|/)TinyGPU server([[:space:]]|$)'` (`icudad/server_owner.inc`). Any process whose arguments hold the
-server's path followed by ` server` is counted, not only a server: a `pgrep -f` or `grep` for that path, or a shell
+`pgrep -f '(^|/)TinyGPU server([[:space:]]|$)'` (`icudad/server_owner.inc`). Any process whose arguments hold a
+path ending in `TinyGPU`, then ` server`, is counted, not only a server: a `pgrep -f` or `grep` for that path, or a shell
 command that quotes it. A count other than one ends the session (verified clear, owned server stopped), and the job
 then refuses to start until the socket file is removed by hand. While the job is active, spell such patterns
 `TinyGPU[ ]server`. `test/pgrep-pattern-test.sh` (part of `make test`) fails when a script in this repository holds
