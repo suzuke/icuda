@@ -335,6 +335,7 @@ test: verify-driver-fixtures all
 	bash test/install-test.sh $(B)
 	bash test/own-crash-test.sh $(B)
 	bash test/serve-test.sh
+	bash test/icuda-cli-test.sh
 	bash test/sd-run-test.sh
 	bash test/sd-compare-test.sh
 	$(B)/xporttest $(B)

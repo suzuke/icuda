@@ -58,6 +58,24 @@ Reading a long prompt: **about 3 to 5 times faster than the Mac's own GPU** in t
 4. A local OpenAI-compatible server: [llama-server](examples/llama-server/README.md)
 5. An image: [sd-cli](examples/sd/README.md)
 
+The short path, from the repository root once the service runs:
+
+```sh
+./icuda doctor                  # tools/preflight.sh; it must end in VERDICT: OK
+./icuda run ./your-program      # preflight, then your CUDA program at nice 19 with the service socket
+./icuda serve start             # examples/llama-server/serve.sh start
+```
+
+- `icuda run` refuses when the program is not an executable file, the service socket or `build/firmware` is missing,
+  or preflight does not end in `VERDICT: OK` (`--no-preflight` skips only that last check).
+- `icuda serve`, `icuda sd` and `icuda bench` hand their arguments to `examples/llama-server/serve.sh`,
+  `examples/sd/run.sh` and `examples/llama-bench/run.sh` unchanged. `sd` and `bench` do not run preflight.
+- `icuda doctor` is `tools/preflight.sh`. `icuda version` prints the checkout's git revision.
+- Not written: `icuda quiesce`, `icuda smi`, `icuda install`.
+- To call it from anywhere, link it into a directory already on your PATH, for example
+  `ln -s "$PWD/icuda" ~/bin/icuda`. It finds the repository through the link.
+- Tested with stubs only (`test/icuda-cli-test.sh`). The CLI has not been run on the card.
+
 ## Why a daemon
 
 iCuda is the successor to [macuda](https://github.com/suzuke/macuda). It is built around one rule macuda learned the
@@ -90,7 +108,7 @@ locally built outputs and supplying optional fixtures. [Build guide](docs/build.
 icudad      the card owner daemon: TinyGPU's only client, a protocol-transparent proxy for the driver
 libicuda    the userspace NVIDIA driver (from macuda's libtinynv), C, no Python at run time
 shim        libcudart / libcublas compatible layer, statically linked into the applications
-icuda       one CLI (doctor, run, serve, quiesce, smi, install): not written yet
+icuda       thin CLI over the scripts: doctor, run, serve, sd, bench, version (quiesce, smi, install not written)
 ```
 
 Licence: MIT for the default build. The optional tensor unlock module is GPL-2.0-only; see [NOTICE](NOTICE).
