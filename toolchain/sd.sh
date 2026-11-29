@@ -1,0 +1,84 @@
+#!/bin/bash
+# Origin: macuda setup.sh @ 4dfe821, functions sd() (lines 89-111) and link() (lines 156-158).
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+usage() { echo 'usage: toolchain/sd.sh --sd DIR [--build DIR] [--jobs N] [--arch ARCH --out FILE] [--dry-run] [build] [link]  (link env: ICUDA_LIB_DIR required; ICUDA_OUT)'; }
+d="" bdir="" jobs="" arch=${ICUDA_ARCH:-} out="" steps=() dry=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0;;
+    --dry-run) ICB_DRY=1; dry=(--dry-run);;
+    --sd) d=${2:?--sd needs a directory}; shift;;
+    --build) bdir=${2:?--build needs a directory}; shift;;
+    --jobs) jobs=${2:?--jobs needs a number}; shift;;
+    --arch) arch=${2:?--arch needs a value}; shift;;
+    --out) out=${2:?--out needs a file}; shift;;
+    build|link) steps+=("$1");;
+    *) icb_die "unknown argument: $1 (see --help)";;
+  esac
+  shift
+done
+icb_not_root
+icb_load_pins
+[ -n "$d" ] || icb_die "--sd is required"
+[ "${#steps[@]}" -gt 0 ] || steps=(build link)
+P=$ICB_DIR/patches/stable-diffusion.cpp-upstream-ggml.patch
+if [ ! -d "$d" ]; then
+  icb_die "no checkout at $d. Make one (network):
+  git clone --no-checkout https://github.com/leejet/stable-diffusion.cpp.git $(printf '%q' "$d") && git -C $(printf '%q' "$d") checkout --detach $ICUDA_SD_COMMIT"
+fi
+d=$(cd "$d" && pwd -P)
+B=${bdir:-$d/build-null}
+case "$B" in /*) ;; *) icb_die "--build must be an absolute path";; esac
+if [ -z "$jobs" ]; then if [ "$ICB_DRY" = 1 ]; then jobs=8; else jobs=$(sysctl -n hw.ncpu); fi; fi
+case "$jobs" in *[!0-9]*|0) icb_die "--jobs must be a positive integer";; esac
+
+prepare() {
+  local head llama want got
+  head=$(git -C "$d" rev-parse HEAD 2>/dev/null) || icb_die "$d is not a git checkout"
+  [ "$head" = "$ICUDA_SD_COMMIT" ] || icb_die "$d is at $head, not the pinned $ICUDA_SD_COMMIT"
+  [ -L "$d/ggml" ] && [ -d "$d/ggml/" ] || icb_die "$d/ggml must be a symlink to a pinned llama.cpp checkout's ggml:
+  rmdir $(printf '%q' "$d/ggml") && ln -s ../llama.cpp/ggml $(printf '%q' "$d/ggml")"
+  llama=$(dirname "$(cd "$d/ggml/" && pwd -P)")
+  icb_check_llama "$llama"
+  [ -z "${ICB_LLAMA_DIRTY:-}" ] || icb_die "$llama has local edits; sd.cpp is built against the pinned ggml unmodified"
+  SD_LLAMA=$llama
+  if git -C "$d" apply --check "$P" 2>/dev/null; then
+    icb_run git -C "$d" apply "$P"
+    icb_log "applied $(basename "$P")"
+  elif git -C "$d" apply --check --reverse "$P" 2>/dev/null; then
+    icb_log "$(basename "$P") already applied"
+  else
+    icb_die "$P neither applies nor is already applied to $d: the checkout holds other edits (git -C $(printf '%q' "$d") diff)"
+  fi
+  [ "$ICB_DRY" = 1 ] && return 0
+  want=$(sed -n 's|^diff --git a/\([^ ]*\) b/.*|\1|p' "$P" | sort)
+  got=$(git -C "$d" diff --name-only --ignore-submodules=all HEAD | sort)
+  [ "$got" = "$want" ] || icb_die "$d differs from the pin by more than $(basename "$P"):
+$(comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/  /')"
+}
+
+build() {
+  local pm cfg bld
+  pm="-ffile-prefix-map=$d=stable-diffusion.cpp -ffile-prefix-map=$SD_LLAMA=llama.cpp"
+  cfg=(cmake -S "$d" -B "$B" -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_SHARED_LIBS=OFF
+    -DGGML_METAL=OFF "-DGGML_NATIVE=${GGML_NATIVE:-ON}" -DSD_WEBP=OFF -DSD_WEBM=OFF -DSD_SERVER_BUILD_FRONTEND=OFF
+    "-DCMAKE_C_FLAGS=$pm" "-DCMAKE_CXX_FLAGS=$pm")
+  [ -z "${GGML_CPU_ARM_ARCH:-}" ] || cfg+=("-DGGML_CPU_ARM_ARCH=$GGML_CPU_ARM_ARCH")
+  bld=(cmake --build "$B" "-j$jobs" --target sd-cli)
+  if [ "$ICB_DRY" = 1 ]; then icb_run "${cfg[@]}"; icb_run "${bld[@]}"; return 0; fi
+  mkdir -p "$B"
+  "${cfg[@]}" > "$B/cmake.log" 2>&1 || { tail -20 "$B/cmake.log" >&2; icb_die "cmake configure failed ($B/cmake.log)"; }
+  "${bld[@]}" > "$B/build.log" 2>&1 || { tail -30 "$B/build.log" >&2; icb_die "cmake build failed ($B/build.log)"; }
+  icb_log "stable-diffusion.cpp $(git -C "$d" rev-parse --short HEAD) built in $B"
+}
+
+link() {
+  [ -n "$arch" ] && [ -n "$out" ] || icb_die "link needs --arch and --out"
+  "$ICB_DIR/link-llama.sh" ${dry[@]+"${dry[@]}"} --arch "$arch" --llama-build "$B" \
+    --target-dir examples/cli --target sd-cli --out "$out" || icb_die "link of sd-cli failed"
+}
+
+prepare
+for s in "${steps[@]}"; do "$s"; done
