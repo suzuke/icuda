@@ -236,6 +236,20 @@ TINYNV_FW_DIR="$PWD/build/firmware" \
 
 效能參考（RTX 3060, 0.5B q8_0）：約 250–300 t/s eval。
 
+## 11. 本機 OpenAI 相容伺服器（選用）
+
+步驟 8 有 build 出 `llama-server` 的話，可以用 `examples/llama-server/serve.sh` 在卡上開一個只聽 127.0.0.1 的伺服器：
+
+```sh
+examples/llama-server/serve.sh start     # 先跑 preflight，等 /health 回 200
+examples/llama-server/serve.sh test      # 送一個 chat 請求，印出回答和 tokens/s
+examples/llama-server/serve.sh status
+examples/llama-server/serve.sh stop      # 只送一次 SIGTERM 給記錄的 pid
+```
+
+用戶端的 base URL 是 `http://127.0.0.1:8080/v1`。伺服器在跑的時候，不要再開其他 GPU 程式。
+這支腳本本身還沒有在卡上跑過。哪些情況有測過、哪些沒有，見 [examples/llama-server/README.md](../examples/llama-server/README.md)。
+
 ## 故障排除
 
 | 問題 | 原因 | 解法 |
