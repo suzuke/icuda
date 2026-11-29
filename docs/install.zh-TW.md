@@ -235,7 +235,9 @@ launchctl bootout "gui/$(id -u)/local.icuda.icudad"
 
 想在任何目錄都能打 `icuda`，就在一個已經在 PATH 裡的目錄放一個符號連結，例如
 `ln -s "$PWD/icuda" ~/bin/icuda`；它會沿著連結找到 repo。`quiesce`、`smi`、`install` 還沒寫。
-`icuda` 只用 stub 測過（`test/icuda-cli-test.sh`），還沒在卡上跑過。
+`icuda` 用 stub 測過（`test/icuda-cli-test.sh`），並在 2026-11-29 於卡上跑過一次（GA106，main `727bb9d`，紀錄在
+`~/icuda-card-logs/icuda-cli/20261129-210158`）：`icuda doctor`、`icuda run`（跑 `llama-simple`）、`icuda sd`。
+`icuda serve` 和 `icuda bench` 還沒透過 `icuda` 在卡上跑過。
 
 不用 `icuda` 的寫法（這樣不會先跑 preflight，也沒有 `nice -n 19`）：
 
