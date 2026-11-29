@@ -92,6 +92,9 @@ export OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none
 It then waits up to `STOP_TIMEOUT`. On the card, llama-server exited with status 0 one second after SIGTERM, idle, with
 bus mastering cleared afterwards (2026-11-25, iCuda `4133cc9`, through the resident LaunchAgent, but not through
 this script: `~/icuda-card-logs/icuda-dverify/20261125-212502/s3c-verbose/result.txt` and `RESULT.md` there).
+Through this script, one run on the card 2026-11-29 (iCuda `ec9cf1c`, 0.5B q8 model, `-v`): `start` healthy in 7 s,
+`test` answered "Paris", `stop` ended the idle server 0 s after one SIGTERM; preflight OK before and after, no
+kernel DART line, bus mastering cleared afterwards (`~/icuda-card-logs/icuda-server/20261129-120509/srv1/result.txt`).
 
 `/health` turns 200 a few statements before llama-server installs its SIGTERM handler (`tools/server/server.cpp:706`
 and `:717` in llama.cpp `401563f10`). A SIGTERM in that instant reaches libicuda's handler instead, which exits without
@@ -122,7 +125,7 @@ with `status`, and `stop` it once it is healthy.
 - On the card, llama-server has served 12 of 12 requests with 4 in parallel, and `--cache-ram` prompt-cache hits
   ([docs/support.md](../../docs/support.md)).
 - These are not measured on the card yet:
-  - this script itself: it has run only against a stub and on the null device;
+  - this script beyond one start, test, status and stop of an idle server (above);
   - a server that stays up for many hours;
   - what llama-server does when the service (`icudad`) is restarted under it.
 
