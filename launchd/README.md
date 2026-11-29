@@ -195,7 +195,7 @@ afterwards does not prevent a momentary duplicate. The private mock reproduction
 **The duplicate check reads command-line text, then the executable.** Before starting a server and every 500 ms
 after, the supervisor lists candidates with `pgrep -f '(^|/)TinyGPU server([[:space:]]|$)'` (`icudad/server_owner.inc`)
 and asks the kernel for each candidate's executable (`proc_pidpath`). A candidate is counted as a server when the
-file name of its executable is exactly `TinyGPU`, in whatever directory, so a server started from another copy of
+file name of its executable is `TinyGPU` (letter case ignored), in whatever directory, so a server started from another copy of
 the app is still counted. It is not counted when its executable is another program (a `pgrep -f` or `grep` for that
 path, a shell or `perl` holding it as an argument), or when it no longer exists by the time it is checked (the
 kernel reports a zombie the same way). Every other outcome counts it: if its executable cannot be read for any other

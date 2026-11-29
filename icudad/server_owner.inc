@@ -50,7 +50,7 @@ static int owner_is_server(pid_t pid) {
 #endif
   if (len <= 0) return errno != ESRCH;
   const char *base = strrchr(path, '/');
-  return !base || !strcmp(base + 1, name);
+  return !base || !strcasecmp(base + 1, name);
 }
 
 // pgrep searches the full command line card-wide, not merely this socket. The test-only executable searches a
