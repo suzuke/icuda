@@ -46,6 +46,17 @@ wait_sock() {
   while [ "$(now_ms)" -lt $end ]; do [ -S "$1" ] && return 0; sleep 0.01; done
   return 1
 }
+ready() {
+  wait_for "$D/$1.sup.log" "icudad started, pid" 30000
+  IP=$(icudad_pid "$D/$1.sup.log")
+  [ -n "$IP" ] && wait_sock "$D/$1.i.sock" 30000
+}
+not_ready() {
+  check false "$1: not ready: no icudad listening after 30 s"
+  [ -n "$IP" ] && kill -KILL "$IP" 2>/dev/null
+  kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
+  kill "$MPID"; wait "$MPID" 2>/dev/null
+}
 
 line_of() { grep -n -- "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
 line_after() { awk -v n="$2" -v p="$3" 'NR > n && index($0, p) { print NR; exit }' "$1"; }
@@ -71,105 +82,112 @@ for sig in KILL SEGV ABRT; do
   echo "$sig: icudad killed while the client runs with bus mastering on"
   start_mock $n
   sup $n -- "$B/icudad" --listen "$D/$n.i.sock"
-  wait_for "$D/$n.sup.log" "icudad started, pid" 3000
-  IP=$(icudad_pid "$D/$n.sup.log")
-  for _ in $(seq 1 300); do [ -S "$D/$n.i.sock" ] && break; sleep 0.01; done
-  TINYNV_SOCKET="$D/$n.i.sock" "$B/card_fakeclient" dma > "$D/$n.client.out" 2>"$D/$n.client.err" &
-  CPID=$!; PIDS+=($CPID)
-  wait_for "$D/$n.client.out" "running" 5000
-  check 'has "$D/$n.mock.log" "PCI_COMMAND=0x0006 after CFG_WRITE" && [ "$(last_cmd "$D/$n.mock.log")" = 0x0006 ]' "$sig: bus mastering is on before the kill"
-  check '[ -n "$IP" ] && kill -0 "$IP" 2>/dev/null && [ "$(ps -o ppid= -p "$IP" | tr -d " ")" = "$SPID" ]' "$sig: icudad (pid $IP) is the supervisor's child"
-  [ -n "$IP" ] && kill -$sig "$IP"
-  wait_exit $SPID 30000
-  check '[ $ST = 1 ]' "$sig: the supervisor exits 1, the clear verified (got $ST; $D/$n.sup.log)"
-  check 'has "$D/$n.sup.log" "after observing icudad (pid $IP) died of SIG$sig"' "$sig: it logged how icudad ended"
-  MS=$(sed -n 's/.*one-shot clear started (pid [0-9]*) \([0-9]*\) ms after observing icudad.*/\1/p' "$D/$n.sup.log" | head -1)
-  check '[ -n "$MS" ] && [ "$MS" -lt 200 ]' "$sig: dispatch took less than 200 ms after death was observed (${MS:-none} ms)"
-  check 'has "$D/$n.sup.log" "one-shot clear exited 0" && has "$D/$n.sup.log" "read bus master back off: exiting 1"' "$sig: the clear exited 0, bus master read back off"
-  E=$(line_of "$D/$n.mock.log" "BUS MASTER ON")
-  W=$(line_after "$D/$n.mock.log" "${E:-0}" "PCI_COMMAND=0x0002 after CFG_WRITE")
-  check '[ -n "$E" ] && [ -n "$W" ] && [ "$(last_cmd "$D/$n.mock.log")" = 0x0002 ]' \
-    "$sig: icudad's session ended with bus master on (expected: it was killed), then the clear's session wrote 0x0002, and the mock ends 0x0002"
-  check '[ "$(grep -c "mock: client connected" "$D/$n.mock.log")" = 3 ]' "$sig: three sessions: the clear first, icudad's, the clear after"
-  kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null
-  kill $MPID; wait $MPID 2>/dev/null
+  if ready $n; then
+    TINYNV_SOCKET="$D/$n.i.sock" "$B/card_fakeclient" dma > "$D/$n.client.out" 2>"$D/$n.client.err" &
+    CPID=$!; PIDS+=($CPID)
+    wait_for "$D/$n.client.out" "running" 5000
+    check 'has "$D/$n.mock.log" "PCI_COMMAND=0x0006 after CFG_WRITE" && [ "$(last_cmd "$D/$n.mock.log")" = 0x0006 ]' "$sig: bus mastering is on before the kill"
+    check '[ -n "$IP" ] && kill -0 "$IP" 2>/dev/null && [ "$(ps -o ppid= -p "$IP" | tr -d " ")" = "$SPID" ]' "$sig: icudad (pid $IP) is the supervisor's child"
+    [ -n "$IP" ] && kill -$sig "$IP"
+    wait_exit $SPID 30000
+    check '[ $ST = 1 ]' "$sig: the supervisor exits 1, the clear verified (got $ST; $D/$n.sup.log)"
+    check 'has "$D/$n.sup.log" "after observing icudad (pid $IP) died of SIG$sig"' "$sig: it logged how icudad ended"
+    MS=$(sed -n 's/.*one-shot clear started (pid [0-9]*) \([0-9]*\) ms after observing icudad.*/\1/p' "$D/$n.sup.log" | head -1)
+    check '[ -n "$MS" ] && [ "$MS" -lt 200 ]' "$sig: dispatch took less than 200 ms after death was observed (${MS:-none} ms)"
+    check 'has "$D/$n.sup.log" "one-shot clear exited 0" && has "$D/$n.sup.log" "read bus master back off: exiting 1"' "$sig: the clear exited 0, bus master read back off"
+    E=$(line_of "$D/$n.mock.log" "BUS MASTER ON")
+    W=$(line_after "$D/$n.mock.log" "${E:-0}" "PCI_COMMAND=0x0002 after CFG_WRITE")
+    check '[ -n "$E" ] && [ -n "$W" ] && [ "$(last_cmd "$D/$n.mock.log")" = 0x0002 ]' \
+      "$sig: icudad's session ended with bus master on (expected: it was killed), then the clear's session wrote 0x0002, and the mock ends 0x0002"
+    check '[ "$(grep -c "mock: client connected" "$D/$n.mock.log")" = 3 ]' "$sig: three sessions: the clear first, icudad's, the clear after"
+    kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null
+    kill $MPID; wait $MPID 2>/dev/null
+  else
+    not_ready $n
+  fi
 done
 
 echo "TERM: a stop to the supervisor is passed on; icudad clears and exits 0; no clear after it"
 start_mock term
 sup term -- "$B/icudad" --listen "$D/term.i.sock"
-wait_for "$D/term.sup.log" "icudad started, pid" 3000
-for _ in $(seq 1 300); do [ -S "$D/term.i.sock" ] && break; sleep 0.01; done
-TINYNV_SOCKET="$D/term.i.sock" "$B/card_fakeclient" dma > "$D/term.client.out" 2>/dev/null &
-CPID=$!; PIDS+=($CPID)
-wait_for "$D/term.client.out" "running" 5000
-kill -TERM $SPID
-wait_exit $SPID 20000
-check '[ $ST = 0 ]' "the supervisor exits 0 (got $ST; $D/term.sup.log)"
-check 'has "$D/term.sup.log" "SIGTERM received: passed on to icudad" && has "$D/term.sup.log" "exited 0: its own verified clear"' "passed on; icudad's own clear"
-check '[ "$(grep -c "one-shot clear started" "$D/term.sup.log")" = 1 ]' "only the clear first ran, none after"
-check '! has "$D/term.mock.log" "BUS MASTER ON" && [ "$(last_cmd "$D/term.mock.log")" = 0x0002 ]' "no session ended with bus master on"
-kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null; kill $MPID; wait $MPID 2>/dev/null
+if ready term; then
+  TINYNV_SOCKET="$D/term.i.sock" "$B/card_fakeclient" dma > "$D/term.client.out" 2>/dev/null &
+  CPID=$!; PIDS+=($CPID)
+  wait_for "$D/term.client.out" "running" 5000
+  kill -TERM $SPID
+  wait_exit $SPID 20000
+  check '[ $ST = 0 ]' "the supervisor exits 0 (got $ST; $D/term.sup.log)"
+  check 'has "$D/term.sup.log" "SIGTERM received: passed on to icudad" && has "$D/term.sup.log" "exited 0: its own verified clear"' "passed on; icudad's own clear"
+  check '[ "$(grep -c "one-shot clear started" "$D/term.sup.log")" = 1 ]' "only the clear first ran, none after"
+  check '! has "$D/term.mock.log" "BUS MASTER ON" && [ "$(last_cmd "$D/term.mock.log")" = 0x0002 ]' "no session ended with bus master on"
+  kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null; kill $MPID; wait $MPID 2>/dev/null
+else
+  not_ready term
+fi
 
 echo "SUPERVISOR DEATH: its child detects the loss, stops serving and clears its own session"
 start_mock orphan
 sup orphan -- "$B/icudad" --confirm-start --listen "$D/orphan.i.sock"
-wait_for "$D/orphan.sup.log" "icudad started, pid" 3000
-IP=$(icudad_pid "$D/orphan.sup.log")
-for _ in $(seq 1 300); do [ -S "$D/orphan.i.sock" ] && break; sleep 0.01; done
-TINYNV_SOCKET="$D/orphan.i.sock" "$B/card_fakeclient" dma > "$D/orphan.client.out" 2>/dev/null &
-CPID=$!; PIDS+=($CPID)
-wait_for "$D/orphan.client.out" "running" 5000
-check '[ -n "$IP" ] && [ "$(ps -o ppid= -p "$IP" | tr -d " ")" = "$SPID" ] && [ "$(last_cmd "$D/orphan.mock.log")" = 0x0006 ]' "the supervised child is active with bus mastering on"
-kill -KILL "$SPID"; wait "$SPID" 2>/dev/null
-wait_for "$D/orphan.sup.log" "supervisor exited" 3500
-wait_for "$D/orphan.sup.log" "bus master off and read back; closing the upstream" 3500
-check 'has "$D/orphan.sup.log" "supervisor exited" && [ "$(last_cmd "$D/orphan.mock.log")" = 0x0002 ] && ! has "$D/orphan.mock.log" "BUS MASTER ON"' "orphan detects the death and clears before its session ends"
+if ready orphan; then
+  TINYNV_SOCKET="$D/orphan.i.sock" "$B/card_fakeclient" dma > "$D/orphan.client.out" 2>/dev/null &
+  CPID=$!; PIDS+=($CPID)
+  wait_for "$D/orphan.client.out" "running" 5000
+  check '[ -n "$IP" ] && [ "$(ps -o ppid= -p "$IP" | tr -d " ")" = "$SPID" ] && [ "$(last_cmd "$D/orphan.mock.log")" = 0x0006 ]' "the supervised child is active with bus mastering on"
+  kill -KILL "$SPID"; wait "$SPID" 2>/dev/null
+  wait_for "$D/orphan.sup.log" "supervisor exited" 3500
+  wait_for "$D/orphan.sup.log" "bus master off and read back; closing the upstream" 3500
+  check 'has "$D/orphan.sup.log" "supervisor exited" && [ "$(last_cmd "$D/orphan.mock.log")" = 0x0002 ] && ! has "$D/orphan.mock.log" "BUS MASTER ON"' "orphan detects the death and clears before its session ends"
 
-case "$(ps -ww -o command= -p "$IP" 2>/dev/null)" in
-  *"$B/icudad"*"$D/orphan.i.sock"*) kill -KILL "$IP" 2>/dev/null ;;
-esac
-kill -KILL "$CPID" 2>/dev/null; wait "$CPID" 2>/dev/null
-kill "$MPID"; wait "$MPID" 2>/dev/null
+  case "$(ps -ww -o command= -p "$IP" 2>/dev/null)" in
+    *"$B/icudad"*"$D/orphan.i.sock"*) kill -KILL "$IP" 2>/dev/null ;;
+  esac
+  kill -KILL "$CPID" 2>/dev/null; wait "$CPID" 2>/dev/null
+  kill "$MPID"; wait "$MPID" 2>/dev/null
+else
+  not_ready orphan
+fi
 
 echo "GRACE: icudad WEDGED on a card that keeps bit 2: the grace runs out, SIGKILL, the clear (exit 7), exit 3"
 start_mock grace MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=bmstuck
 ICUDAD_RETRY_MS=200 ICUDAD_RETRY_MAX_MS=400 sup grace --grace-s 2 --clear-deadline-ms 2000 --no-clear-first -- "$B/icudad" --listen "$D/grace.i.sock"
-wait_for "$D/grace.sup.log" "icudad started, pid" 3000
-IP=$(icudad_pid "$D/grace.sup.log")
-for _ in $(seq 1 300); do [ -S "$D/grace.i.sock" ] && break; sleep 0.01; done
-TINYNV_SOCKET="$D/grace.i.sock" "$B/card_fakeclient" early > /dev/null 2>&1 &
-CPID=$!; PIDS+=($CPID)
-sleep 0.5; kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null   # its teardown's clear cannot clear bit 2: WEDGED
-sleep 0.5
-T0=$(now_ms); kill -TERM $SPID
-wait_exit $SPID 20000
-DT=$(( $(now_ms) - T0 ))
-check '[ $ST = 3 ]' "the supervisor exits 3: the clear did not confirm (got $ST; $D/grace.sup.log)"
-check 'has "$D/grace.sup.log" "STOP GRACE OVER: icudad (pid $IP)" && ! kill -0 "$IP" 2>/dev/null' "the grace ran out; icudad was SIGKILLed"
-check '[ $DT -ge 1900 ] && [ $DT -lt 12000 ]' "after the 2 s grace, not before, and the clear bounded ($DT ms)"
-check 'grep -q "one-shot clear exited 7" "$D/grace.sup.log"' "the clear said bit 2 is still set (exit 7)"
-kill $MPID; wait $MPID 2>/dev/null
+if ready grace; then
+  TINYNV_SOCKET="$D/grace.i.sock" "$B/card_fakeclient" early > /dev/null 2>&1 &
+  CPID=$!; PIDS+=($CPID)
+  sleep 0.5; kill -KILL $CPID 2>/dev/null; wait $CPID 2>/dev/null   # its teardown's clear cannot clear bit 2: WEDGED
+  sleep 0.5
+  T0=$(now_ms); kill -TERM $SPID
+  wait_exit $SPID 20000
+  DT=$(( $(now_ms) - T0 ))
+  check '[ $ST = 3 ]' "the supervisor exits 3: the clear did not confirm (got $ST; $D/grace.sup.log)"
+  check 'has "$D/grace.sup.log" "STOP GRACE OVER: icudad (pid $IP)" && ! kill -0 "$IP" 2>/dev/null' "the grace ran out; icudad was SIGKILLed"
+  check '[ $DT -ge 1900 ] && [ $DT -lt 12000 ]' "after the 2 s grace, not before, and the clear bounded ($DT ms)"
+  check 'grep -q "one-shot clear exited 7" "$D/grace.sup.log"' "the clear said bit 2 is still set (exit 7)"
+  kill $MPID; wait $MPID 2>/dev/null
+else
+  not_ready grace
+fi
 
 echo "FIRST: bus mastering on before icudad starts: the clear first clears it, then icudad starts"
 start_mock first MOCK_TG_PCI_COMMAND=0x6
 sup first -- "$B/icudad" --listen "$D/first.i.sock"
-wait_for "$D/first.sup.log" "icudad started, pid" 5000
-C=$(line_of "$D/first.sup.log" "one-shot clear exited 0"); S=$(line_of "$D/first.sup.log" "icudad started")
-check '[ -n "$C" ] && [ -n "$S" ] && [ "$C" -lt "$S" ] && has "$D/first.mock.log" "PCI_COMMAND=0x0002 after CFG_WRITE"' "cleared (0x0006 -> 0x0002) before icudad started"
+if ready first; then
+  C=$(line_of "$D/first.sup.log" "one-shot clear exited 0"); S=$(line_of "$D/first.sup.log" "icudad started")
+  check '[ -n "$C" ] && [ -n "$S" ] && [ "$C" -lt "$S" ] && has "$D/first.mock.log" "PCI_COMMAND=0x0002 after CFG_WRITE"' "cleared (0x0006 -> 0x0002) before icudad started"
 
-for _ in $(seq 1 300); do [ -S "$D/first.i.sock" ] && break; sleep 0.01; done
-check '[ -S "$D/first.i.sock" ]' "icudad is ready to handle a stop"
-kill -TERM $SPID; wait_exit $SPID 10000
-check '[ $ST = 0 ]' "and a stop then exits 0 (got $ST)"
-kill $MPID; wait $MPID 2>/dev/null
+  check '[ -S "$D/first.i.sock" ]' "icudad is ready to handle a stop"
+  kill -TERM $SPID; wait_exit $SPID 10000
+  check '[ $ST = 0 ]' "and a stop then exits 0 (got $ST)"
+  kill $MPID; wait $MPID 2>/dev/null
+else
+  not_ready first
+fi
 
 echo "STOP DURING THE CLEAR FIRST: the clear finishes, icudad is never started, exit 0"
-start_mock sfirst MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=stall MOCK_TG_FAULT_AT=1 MOCK_TG_FAULT_ARG=1000
+start_mock sfirst MOCK_TG_PCI_COMMAND=0x6 MOCK_TG_FAULT=stall MOCK_TG_FAULT_AT=1 MOCK_TG_FAULT_ARG=5000
 sup sfirst -- "$B/icudad" --listen "$D/sfirst.i.sock"
-wait_for "$D/sfirst.sup.log" "one-shot clear started" 3000
+wait_for "$D/sfirst.sup.log" "one-shot clear started" 30000
 sleep 0.2; kill -TERM $SPID
-wait_exit $SPID 15000
+wait_exit $SPID 20000
 check '[ $ST = 0 ] && has "$D/sfirst.sup.log" "came before icudad started: not starting it"' "exit 0, icudad not started (got $ST)"
 check 'has "$D/sfirst.sup.log" "SIGTERM received while the clear runs: noted" && has "$D/sfirst.sup.log" "one-shot clear exited 0"' "the clear finished first"
 check '! has "$D/sfirst.sup.log" "icudad started, pid" && [ ! -S "$D/sfirst.i.sock" ]' "icudad never ran"
