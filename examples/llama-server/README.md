@@ -4,7 +4,7 @@ Run llama.cpp's OpenAI-compatible server on the card, check it, and stop it.
 
 ## Prerequisites
 
-- The install guide, [docs/install.zh-TW.md](../../docs/install.zh-TW.md), up to and including section 9:
+- The install guide, [docs/install.md](../../docs/install.md), up to and including section 9:
   - TinyGPU (section 1), firmware (6) and a model (7);
   - llama.cpp built for the card (8), which produces `build/cuda/sm_86/bin/llama-server`. llama-server's cmake step
     downloads its web UI, so that build needs the network (section 8 says so too);

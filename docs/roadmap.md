@@ -26,7 +26,7 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 - Owner decisions: ~~whether to rewrite author-email history~~ (decided 2026-11-28: the history is not rewritten), and when to go public. ~~Confirm distribution rights
   for compiled fixtures and dependencies before release.~~ Confirmed 2026-11-24: the repository ships no compiled
   GPU code, no CUDA headers and no firmware; all are fetched or built locally by the user (NOTICE documents this).
-- ~~Write a from-zero install guide and walk it on a clean account.~~ Done: [docs/install.zh-TW.md](install.zh-TW.md),
+- ~~Write a from-zero install guide and walk it on a clean account.~~ Done: [docs/install.zh-TW.md](install.zh-TW.md) (English: [docs/install.md](install.md)),
   build path validated 2026-11-24 (setup, make, gate, pipeline cubins/headers/llama steps in a clean clone).
   Remaining: walk on a truly clean machine (a fresh macOS account or VM).
 - ~~Publish a support matrix for GA106 and the tested Macs and macOS versions.~~ Done:

@@ -109,6 +109,6 @@ case "$cmd" in
   version) do_version ;;
   help|-h|--help) usage_text ;;
   quiesce|smi) echo "icuda $cmd: not implemented" >&2; exit 2 ;;
-  install) echo "icuda install: not implemented; follow docs/install.zh-TW.md and launchd/README.md" >&2; exit 2 ;;
+  install) echo "icuda install: not implemented; follow docs/install.md (or docs/install.zh-TW.md) and launchd/README.md" >&2; exit 2 ;;
   *) echo "icuda: unknown command $cmd" >&2; usage ;;
 esac

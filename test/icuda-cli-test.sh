@@ -78,7 +78,7 @@ for c in quiesce smi install; do
   check '[ "$rc" = 2 ] && [ "$(wc -l < "$T/e" | tr -d " ")" = 1 ] && grep -q "icuda $c: not implemented" "$T/e" && [ ! -e "$T/pf-ran" ] && [ ! -e "$T/pt-args" ]' \
     "$c: one line, not implemented, nothing run (rc $rc)"
 done
-check 'grep -q "docs/install.zh-TW.md" "$T/e" && grep -q "launchd/README.md" "$T/e"' "install points to the install guide and launchd/README.md"
+check 'grep -q "docs/install.md" "$T/e" && grep -q "launchd/README.md" "$T/e"' "install points to the install guide and launchd/README.md"
 
 ic "$I" version; rc=$?
 check '[ "$rc" = 0 ] && grep -q "^icuda unknown ($TR)$" "$T/o"' "version outside a git checkout: unknown, rc 0 (rc $rc)"

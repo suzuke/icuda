@@ -4,7 +4,7 @@ Benchmark llama.cpp inference through iCuda on an NVIDIA eGPU connected via Thun
 
 ## Prerequisites
 
-- llama.cpp built through iCuda for the card, as in [docs/install.zh-TW.md](../../docs/install.zh-TW.md), section 8:
+- llama.cpp built through iCuda for the card, as in [docs/install.md](../../docs/install.md), section 8:
   the three iCuda libraries built with `SHIM_ARCH=sm_86` into `build/sm86`, then `toolchain/pipeline.sh --arch sm_86`
   with `ICUDA_LIB_DIR=$PWD/build/sm86`. It produces `build/cuda/sm_86/bin/llama-bench` (`ICUDA_OUT` moves the
   `build/cuda` part; `LLAMA_BENCH` points `run.sh` at another binary). Build the libraries from the checkout you run:
