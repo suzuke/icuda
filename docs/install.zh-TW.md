@@ -4,7 +4,7 @@
 
 最後更新：2026-11-30。在 Mac15,9（M3 Max）+ macOS 15.5 + RTX 3060（GA106）上驗證。
 
-2026-11-30 從 GitHub 重新 clone（main `c78013a`），在作者那台依賴早就裝好的機器上照本指南走過一次：步驟 1 的 ioreg 檢查、步驟 3 的驗證、步驟 4–8，以及步驟 12 到 build 出 `sd-cli` 為止。韌體、模型、llama.cpp 和 stable-diffusion.cpp 都是真的連網下載。步驟 2 的安裝和步驟 3 的 `docker pull` 沒有重做（工具和映像本來就在）。步驟 9–11 那次沒有執行；它們更早之前在卡上驗證過，日期寫在各步驟裡。
+2026-11-30 從 GitHub 重新 clone（main `c78013a`），在作者那台依賴早就裝好的機器上照本指南走過一次：步驟 3 的驗證、步驟 4–8，以及步驟 12 到 build 出 `sd-cli` 為止。韌體、模型、llama.cpp 和 stable-diffusion.cpp 都是真的連網下載。那次走出來的問題已經改進本指南：步驟 1 舊的 ioreg 檢查在正常機器上也找不到卡，現在的兩個指令是之後在同一台機器上跑過的；步驟 5 的 `make gate` 一開始因為四個測試失敗而停下，修好之後在同一份 clone（main 加上這些修正）裡以 `gate: PASS (reduced: ...)` 結束。步驟 2 的安裝和步驟 3 的 `docker pull` 沒有重做（工具和映像本來就在）。步驟 9–11 那次沒有執行；它們更早之前在卡上驗證過，日期寫在各步驟裡。
 
 ## 0. 硬體
 
@@ -127,7 +127,13 @@ ICUDA_FW_DIR="$PWD/build/firmware" nice -n 19 make -j2 gate
 
 `make gate` 依序跑 `all`、`test`（含 `test-toolchain`）、`test-card-mock`、`test-asan`、`analyze`，也就是離線測試、mock 卡測、sanitizer 和靜態分析，在第一個失敗停下（`toolchain/gate.sh`）。
 
-韌體：上面的指令設了 `ICUDA_FW_DIR`，gate 只檢查這個目錄存在。目錄不存在時，它印出 `gate: firmware directory missing`，然後以 `gate: FAILED at firmware` 結束，一個測試都不跑。沒設 `ICUDA_FW_DIR` 時，gate 改用 `build/firmware`，並先跑 `fetch-firmware.sh --verify`（檢查全部 chip），沒通過一樣以 `FAILED at firmware` 結束。所以先做完步驟 6 再跑。另外，`test` 裡的韌體測試要 gb202 的兩個映像（`libicuda/test/drv/test_fw.c`），所以步驟 6 要抓全部 chip；這一點是讀程式碼得知，還沒有實際碰到過。
+韌體：上面的指令設了 `ICUDA_FW_DIR`，gate 只檢查這個目錄存在。目錄不存在時，它印出 `gate: firmware directory missing`，然後以 `gate: FAILED at firmware` 結束，一個測試都不跑。沒設 `ICUDA_FW_DIR` 時，gate 改用 `build/firmware`，並先跑 `fetch-firmware.sh --verify`（檢查全部 chip），沒通過一樣以 `FAILED at firmware` 結束。所以先做完步驟 6 再跑。另外，`test` 裡的韌體測試要 gb202 的兩個映像（`libicuda/test/drv/test_fw.c`），所以步驟 6 要抓全部 chip。
+
+`analyze` 用 PATH 上的 `clang`。已知問題清單（`libicuda/test/drv/analyze-baseline-*.txt`）和測試機上的 Apple clang 17 相符；如果你把
+Homebrew 的 `/opt/homebrew/opt/llvm/bin` 放到 PATH 前面，LLVM 23 的分析器會把清單上的一項報成不同的名稱，`analyze` 就會失敗
+（2026-11-30 實際碰到過）。跑 gate 時讓 `clang` 是 `/usr/bin/clang`。
+
+時間：2026-11-30 在 M3 Max 上，機器負載約 9–12 時，完整跑一次約 30 分鐘。
 
 結尾的 `gate: summary` 先列出每一步的結果，再列出沒跑的選用項目。照本指南第一次安裝時，下面幾行都會出現，屬於正常：
 
