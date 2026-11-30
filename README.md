@@ -43,16 +43,19 @@ Reading a long prompt: **about 3 to 5 times faster than the Mac's own GPU** in t
 
 ## Limits
 
-- Pre-alpha.
-- One program at a time. Do not run macuda programs or a second TinyGPU server next to it.
-- Tested on one Mac (M3 Max, macOS 15.5), one card (RTX 3060), one enclosure. [Support matrix](docs/support.md)
+- Alpha. Tested on exactly one combination: one Mac (M3 Max, macOS 15.5), one card (RTX 3060), one enclosure.
+  [Support matrix](docs/support.md)
+- The install guide has been walked only on the author's own machine (most recently on 2026-11-30, from a fresh
+  GitHub clone, with the dependencies already installed).
+- One program at a time. Do not run macuda programs (macuda is iCuda's predecessor, which talks to the TinyGPU server
+  directly) or a second TinyGPU server next to it.
 - Needs [TinyGPU](https://github.com/tinygrad/tinygpu_releases), tinygrad's signed driver extension, to reach the card.
   The transport is built so that an own extension can replace it.
 - If `icudad` itself dies, the kernel logs one DART fault before the card is shut off. No panic followed in the tests.
 
 ## Try it
 
-1. Install: [guide (Traditional Chinese)](docs/install.zh-TW.md)
+1. Install: [step-by-step guide](docs/install.zh-TW.md) (currently in Traditional Chinese only)
 2. Smallest example: [hello-cuda](examples/hello-cuda/README.md)
 3. A real model: [llama-bench](examples/llama-bench/README.md)
 4. A local OpenAI-compatible server: [llama-server](examples/llama-server/README.md)
@@ -74,8 +77,8 @@ The short path, from the repository root once the service runs:
 - Not written: `icuda quiesce`, `icuda smi`, `icuda install`.
 - To call it from anywhere, link it into a directory already on your PATH, for example
   `ln -s "$PWD/icuda" ~/bin/icuda`. It finds the repository through the link.
-- Tested with stubs (`test/icuda-cli-test.sh`) and run once on the card on 2026-11-29 (GA106, main `727bb9d`, logs
-  `~/icuda-card-logs/icuda-cli/20261129-210158`): `icuda doctor`; `icuda run` with `llama-simple` (25/25 layers offloaded, 32 tokens,
+- Tested with stubs (`test/icuda-cli-test.sh`) and run once on the card on 2026-11-29 (GA106, main `727bb9d`):
+  `icuda doctor`; `icuda run` with `llama-simple` (25/25 layers offloaded, 32 tokens,
   the text begins "The capital of France is Paris"); `icuda sd` (the PNG is byte-identical to the earlier `sd-cli` run).
   `icuda serve` and `icuda bench` have not been run on the card through `icuda`.
 
@@ -95,15 +98,18 @@ resident LaunchAgent in [launchd/README.md](launchd/README.md).
 
 ## Build from source
 
-From the repository root, use the local digest-pinned CUDA image to prepare the headers and shim cubins:
+Follow the [install guide](docs/install.zh-TW.md) (currently in Traditional Chinese only). It lists the
+prerequisites (Xcode Command Line Tools, Homebrew `llvm` and `cmake`, a Docker engine, the digest-pinned CUDA image).
+Its build steps 4 and 5, from the repository root, are:
 
 ```sh
-bash toolchain/setup.sh
+bash toolchain/setup.sh --with-tests   # CUDA headers and shim cubins from the local image, plus the test fixtures
 nice -n 19 make -j2
 ```
 
-Before running `make test`, also run `bash toolchain/setup.sh --with-tests`. The build guide covers reusing
-locally built outputs and supplying optional fixtures. [Build guide](docs/build.md)
+`make test` and `make gate` need the fixtures that `--with-tests` builds. For an RTX 3060 the guide then builds the
+sm_86 archives and the llama.cpp programs (step 8). [docs/build.md](docs/build.md) covers path overrides, reusing
+locally built outputs and supplying optional fixtures.
 
 ## Layout
 
@@ -118,10 +124,13 @@ Licence: MIT for the default build. The optional tensor unlock module is GPL-2.0
 
 ## GA10x tensor unlock (optional)
 
-Build in a separate output directory with `make B=build/tensor TENSOR_UNLOCK=1 libicuda`. This reuses the existing,
+The steps are in the install guide's "Tensor unlock" section: build `libicuda` in a separate output directory with
+`nice -n 19 make -j2 B=build/tensor TENSOR_UNLOCK=1 libicuda`, copy `libicudart.a` and `libicublas.a` from
+`build/sm86` into `build/tensor` (the shim is unaffected), and link the programs with `ICUDA_LIB_DIR="$PWD/build/tensor"`.
+This reuses the existing,
 hash-pinned GA102 `booter_load-570.144.bin`; its signed image and signatures are byte-identical to the 610.43.03
 bundle previously used for the unlock (see [comparison](docs/research/booter-570-vs-610.md)). Set `TINYNV_FW_DIR` to
-the regular firmware directory at runtime, then set
+the regular firmware directory at runtime (`icuda run` does), then set
 `TINYNV_TENSOR_UNLOCK=1` to enable the GA10x selector override, or `=0` to clear its enable bits. An unset or empty
 variable leaves the selectors alone. A selector change requires a cold reset and a fresh firmware boot; the driver
 keeps SEC2 DMA buffers until reset or confirmed bus-master quiesce. This path has offline checks but has not been

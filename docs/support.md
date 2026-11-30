@@ -1,6 +1,6 @@
 # Support matrix
 
-iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner present and the logs were kept. It
+iCuda is an alpha. "Tested" here means it was run on the card with the owner present and the logs were kept. It
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
 checked.
 
