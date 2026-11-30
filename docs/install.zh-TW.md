@@ -65,7 +65,7 @@ Docker Desktop 同樣提供 `docker` 指令，但這次沒有用它測。不管�
 如果 PATH 上有 Apple 的 `container` 指令，toolchain 會優先選它（`toolchain/container-runtime.sh`），然後以
 `Apple 'container' is untested with this pipeline` 拒絕（`toolchain/lib.sh`）。這時先 `export CONTAINER_RUNTIME=docker` 再跑。
 
-需要連網的地方：Homebrew 和 Docker 的安裝；步驟 3 的映像（Docker Hub）；步驟 4 的 clone 和步驟 8、12 的原始碼（github.com）；
+需要連網的地方：Xcode Command Line Tools、Homebrew 和 Docker 的安裝；步驟 3 的映像（Docker Hub）；步驟 4 的 clone 和步驟 8、12 的原始碼（github.com）；
 步驟 6 的韌體（gitlab.com）；步驟 7 的模型和步驟 8 的 `llama-server` 網頁介面（huggingface.co）。
 
 ## 3. 拉取 CUDA Docker 映像
@@ -158,7 +158,7 @@ bash toolchain/fetch-firmware.sh --dest "$PWD/build/firmware" --verify
 # 最後一行應該是 "fetch-firmware: all 10 image(s) under .../build/firmware match their pins"
 ```
 
-`--chip ga102` 可以只抓 GA10x 的 4 個檔，但省不了多少：最大的 `gsp-570.144.bin`（63.5 MB）是三個 chip family 共用的，
+`--chip ga102` 可以只抓 GA10x 的 4 個檔，但省不了多少：最大的 `gsp-570.144.bin`（63.6 MB）是三個 chip family 共用的，
 所以只抓 ga102 也有 63.7 MB，全部是 64.2 MB（`toolchain/firmware.manifest`）。只抓 ga102 的話，驗證也要加 `--chip ga102`
 （不加會以 `6 image(s) missing or wrong` 失敗），而且步驟 5 的 gate 過不了（原因見步驟 5）。建議直接全部抓。
 

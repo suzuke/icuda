@@ -2,9 +2,9 @@
 
 iCuda is an alpha. "Tested" here means it was run on the card with the owner present and the logs were kept. It
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
-checked.
+checked. Paths under `~/icuda-card-logs/` name the run logs on the test machine; they are not in the repository.
 
-Last updated 2026-11-28.
+Last updated 2026-11-30.
 
 ## Tested
 
