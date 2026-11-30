@@ -39,7 +39,7 @@ static void **load(const char *const *dev, int n) {
   for (int i = 0; i < n; i++) {
     unsigned char *s = sh + (size_t)(i + 2) * 64;
     u32 = (uint32_t)at; memcpy(s, &u32, 4); u32 = 1; memcpy(s + 4, &u32, 4);
-    at += (size_t)sprintf((char *)str + at, ".text.%s", dev[i]) + 1;
+    at += (size_t)snprintf((char *)str + at, strsz - at, ".text.%s", dev[i]) + 1;
   }
   g_w.magic = 0x466243b1; g_w.version = 1; g_w.data = g_img;
   return __cudaRegisterFatBinary(&g_w);
