@@ -1,10 +1,10 @@
 # Support matrix
 
-iCuda is a pre-alpha. "Tested" here means it was run on the card with the owner present and the logs were kept. It
+iCuda is an alpha. "Tested" here means it was run on the card with the owner present and the logs were kept. It
 does not mean the setup is supported in any wider sense. Everything else is untested: it may work, and nobody has
-checked.
+checked. Paths under `~/icuda-card-logs/` name the run logs on the test machine; they are not in the repository.
 
-Last updated 2026-11-28.
+Last updated 2026-11-30.
 
 ## Tested
 
@@ -81,9 +81,11 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   llama.cpp from `toolchain/fetch-llama.sh`.
 - The 2026-11-24 card client was built in the main checkout using `fetch-cuda-headers.sh` with the local pinned
   Docker image, `fetch-llama.sh --from` with a local clone, `fetch-firmware.sh --from` with macuda's local firmware
-  copy, and `pipeline.sh`. The network paths of all three fetchers (firmware, llama.cpp and model) remain
-  untested. The from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) has been validated in a clean clone on the
-  test machine (setup, make, gate, pipeline build steps); it has not been walked on a fresh macOS account or machine.
+  copy, and `pipeline.sh`. On 2026-11-30 the from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) was walked
+  from a fresh GitHub clone on the test machine, with the dependencies already installed: the network paths of the
+  firmware, model, llama.cpp and stable-diffusion.cpp fetchers ran for real, `pipeline.sh` and `sd.sh` built their
+  binaries, and `make gate` ended in `PASS (reduced: ...)` after fixes to four tests that the walk showed failing. The card steps
+  were not part of that walk. It has not been walked on a fresh macOS account or machine.
 - Kernels are paired by mangled name between the device code (nvcc in the pinned image, Linux arm64) and the host
   code (clang, macOS arm64). The shim looks a kernel up by its exact name, then a static (`_ZL`) name as `_Z`, then
   by demangled name with `long long` read as `long`, and refuses a demangled match that finds two kernels. Measured

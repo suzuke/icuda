@@ -78,7 +78,7 @@ For the recommended owned-server setup, from the repository root:
 ```sh
 bash toolchain/setup.sh   # once per clone: pinned CUDA inputs from the local Docker image
 nice -n 19 make -j2
-bash launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix "$HOME/.local" --own-server
+bash launchd/install.sh --i-understand-this-writes-a-launch-agent --prefix "$HOME/.local" --own-server --enable-cold-helper
 launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.icuda.icudad.plist"
 ```
 
