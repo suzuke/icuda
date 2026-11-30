@@ -87,7 +87,7 @@ shim: $(B)/libicudart.a $(B)/libicublas.a $(addprefix $(SB)/,findings threads fu
 
 SHIM_RUN := env -u TINYNV_SOCKET -u TINYNV_PCI
 test-shim: shim
-	bash $(SHIM_T)/makefile-guard.sh
+	CUDA_INC="$(abspath $(CUDA_INC))" bash $(SHIM_T)/makefile-guard.sh
 	$(MAKE) --no-print-directory test-shim-run
 	$(MAKE) --no-print-directory test-shim-tsan
 
