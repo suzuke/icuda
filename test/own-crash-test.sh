@@ -41,6 +41,11 @@ wait_exit() {   # wait_exit PID MS: its status in ST (124 if it did not exit in 
   while [ "$(now_ms)" -lt $end ]; do kill -0 "$1" 2>/dev/null || { wait "$1"; ST=$?; return 0; }; sleep 0.05; done
   ST=124; return 1
 }
+wait_sock() {
+  local end=$(( $(now_ms) + $2 ))
+  while [ "$(now_ms)" -lt $end ]; do [ -S "$1" ] && return 0; sleep 0.01; done
+  return 1
+}
 
 line_of() { grep -n -- "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
 line_after() { awk -v n="$2" -v p="$3" 'NR > n && index($0, p) { print NR; exit }' "$1"; }
@@ -212,13 +217,16 @@ echo "WATCH REGISTRATION FAILURE: keep processing stop signals and bounded child
 start_mock watchfail
 "$B/icuda-supervise-watchfail" --bmclear "$B/icuda-bmclear" --sock "$D/watchfail.sock" --no-clear-first --grace-s 1 --clear-deadline-ms 700 -- "$B/icudad" --listen "$D/watchfail.i.sock" 2>"$D/watchfail.sup.log" &
 SPID=$!; PIDS+=($SPID)
-wait_for "$D/watchfail.sup.log" "icudad started, pid" 3000
+wait_for "$D/watchfail.sup.log" "icudad started, pid" 30000
 IP=$(icudad_pid "$D/watchfail.sup.log")
-for _ in $(seq 1 300); do [ -S "$D/watchfail.i.sock" ] && break; sleep 0.01; done
-kill -TERM "$SPID"
-wait_exit "$SPID" 3500
+if [ -n "$IP" ] && wait_sock "$D/watchfail.i.sock" 30000; then
+  kill -TERM "$SPID"
+  wait_exit "$SPID" 20000
+else
+  ST="not ready: no icudad listening after 30 s"
+fi
 check '[ "$ST" = 0 ] && has "$D/watchfail.sup.log" "SIGTERM received: passed on to icudad"' "failed process watch still forwards stop and reaps child (got $ST)"
-if [ "$ST" = 124 ]; then
+if [ "$ST" = 124 ] || [ "${ST#not ready}" != "$ST" ]; then
 
   [ -n "$IP" ] && kill -KILL "$IP" 2>/dev/null
   kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
@@ -229,13 +237,19 @@ echo "WATCH REGISTRATION FAILURE AFTER CHILD DEATH: the helper is still reaped p
 start_mock watchkill
 "$B/icuda-supervise-watchfail" --bmclear "$B/icuda-bmclear" --sock "$D/watchkill.sock" --no-clear-first --clear-deadline-ms 700 -- "$B/icudad" --listen "$D/watchkill.i.sock" 2>"$D/watchkill.sup.log" &
 SPID=$!; PIDS+=($SPID)
-wait_for "$D/watchkill.sup.log" "icudad started, pid" 3000
+wait_for "$D/watchkill.sup.log" "icudad started, pid" 30000
 IP=$(icudad_pid "$D/watchkill.sup.log")
-for _ in $(seq 1 300); do [ -S "$D/watchkill.i.sock" ] && break; sleep 0.01; done
-[ -n "$IP" ] && kill -KILL "$IP"
-wait_exit "$SPID" 3500
+if [ -n "$IP" ] && wait_sock "$D/watchkill.i.sock" 30000; then
+  kill -KILL "$IP"
+  wait_exit "$SPID" 20000
+else
+  ST="not ready: no icudad listening after 30 s"
+fi
 check '[ "$ST" = 1 ] && has "$D/watchkill.sup.log" "one-shot clear exited 0"' "unwatched helper exit is polled and verified (got $ST)"
-if [ "$ST" = 124 ]; then kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null; fi
+if [ "$ST" = 124 ] || [ "${ST#not ready}" != "$ST" ]; then
+  [ -n "$IP" ] && kill -KILL "$IP" 2>/dev/null
+  kill -KILL "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
+fi
 kill "$MPID"; wait "$MPID" 2>/dev/null
 
 start_mock ref

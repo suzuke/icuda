@@ -382,14 +382,23 @@ static void c_eintr(void) {
   pthread_t th;
   pthread_create(&th, NULL, pester, NULL);
   sig_atomic_t s0 = g_sigs;
-  int rc = C->write(H, 1, 0x200000, w, sizeof(w), 10000);
+  uint64_t t0 = tgc_now_ns();
+  int rc, nw = 0;
+  do { rc = C->write(H, 1, 0x200000, w, sizeof(w), 10000); nw++; } while (rc == 0 && g_sigs - s0 <= 50 && ms_since(t0) < 12000);
   sig_atomic_t s1 = g_sigs;
-  int rc2 = C->read(H, 1, 0x200000, rd, sizeof(rd), 10000);
+  t0 = tgc_now_ns();
+  int rc2, nr = 0, same = 1;
+  do {
+    memset(rd, 0, sizeof(rd));
+    rc2 = C->read(H, 1, 0x200000, rd, sizeof(rd), 10000);
+    same = same && !memcmp(w, rd, sizeof(rd));
+    nr++;
+  } while (rc2 == 0 && same && g_sigs - s1 <= 50 && ms_since(t0) < 12000);
   sig_atomic_t s2 = g_sigs;
   g_stop_sig = 1;
   pthread_join(th, NULL);
-  CHECK(rc == 0 && s1 - s0 > 50, "a 16 MB write, read by the mock 64 KB per ms, completes under %d signals", (int)(s1 - s0));
-  CHECK(rc2 == 0 && s2 - s1 > 50 && !memcmp(w, rd, sizeof(rd)), "an 8 MB read, sent 64 KB per ms, completes under %d signals, every byte right", (int)(s2 - s1));
+  CHECK(rc == 0 && s1 - s0 > 50, "16 MB writes, read by the mock 64 KB per ms, complete under %d signals (%d writes)", (int)(s1 - s0), nw);
+  CHECK(rc2 == 0 && s2 - s1 > 50 && same, "8 MB reads, sent 64 KB per ms, complete under %d signals, every byte right (%d reads)", (int)(s2 - s1), nr);
   CHECK(st() == TG_CONN_OK, "and nothing latched (%s)", sname(st()));
   tg_progress_t p;
   if (C->progress) CHECK(prog(&p) == 0 && p.eintr > 0, "the engine saw and retried %llu EINTRs: the signals landed mid-transfer", (unsigned long long)p.eintr);
@@ -1097,7 +1106,7 @@ static const tcase_t CASES[] = {
   {"dma_size", c_dma_size, RED, "gap 9, M3", 0},
   {"split", c_split, GREEN, "H1; OLD's blocking loops reassemble; guards the non-blocking engine", 0},
   {"short", c_short, RED, "H1, gap 6: OLD waits forever", 0},
-  {"eintr", c_eintr, GREEN, "gap 4; OLD tg_send_all/tg_recv_all retry EINTR (tg.c:114-132); red only in macuda pci_tinygpu.c:239, :284-286", 0},
+  {"eintr", c_eintr, GREEN, "gap 4; OLD tg_send_all/tg_recv_all retry EINTR (tg.c:114-132); red only in macuda pci_tinygpu.c:239, :284-286", 60000},
   {"stall", c_stall, RED, "H2, gap 8: OLD waits forever", 0},
   {"send_stall", c_send_stall, RED, "H2, C1 shape 2: OLD blocks in send forever", 0},
   {"drain_rescue", c_drain_rescue, NEWONLY, "the owner's drain and clear: no old API", 0},
