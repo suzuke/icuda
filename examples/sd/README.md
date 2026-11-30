@@ -5,7 +5,7 @@ through iCuda.
 
 ## Prerequisites
 
-- llama.cpp built through iCuda for the card, as in [docs/install.zh-TW.md](../../docs/install.zh-TW.md), section 8
+- llama.cpp built through iCuda for the card, as in [docs/install.md](../../docs/install.md), section 8
   (the `build/sm86` libraries and `toolchain/pipeline.sh --arch sm_86`). sd-cli reuses that run's
   `libggml-cuda.a` and `ggml-backend-reg.cuda.o`: stable-diffusion.cpp is built against llama.cpp's ggml, with
   macuda's patch `toolchain/patches/stable-diffusion.cpp-upstream-ggml.patch` (5 files: precision-API renames, a

@@ -81,7 +81,7 @@ VRAM (roadmap.md, notes of 2026-11-20 run 3 and 2026-11-21). In the soak: 0 kern
   llama.cpp from `toolchain/fetch-llama.sh`.
 - The 2026-11-24 card client was built in the main checkout using `fetch-cuda-headers.sh` with the local pinned
   Docker image, `fetch-llama.sh --from` with a local clone, `fetch-firmware.sh --from` with macuda's local firmware
-  copy, and `pipeline.sh`. On 2026-11-30 the from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md)) was walked
+  copy, and `pipeline.sh`. On 2026-11-30 the from-zero guide ([docs/install.zh-TW.md](install.zh-TW.md); English version [docs/install.md](install.md)) was walked
   from a fresh GitHub clone on the test machine, with the dependencies already installed: the network paths of the
   firmware, model, llama.cpp and stable-diffusion.cpp fetchers ran for real, `pipeline.sh` and `sd.sh` built their
   binaries, and `make gate` ended in `PASS (reduced: ...)` after fixes to four tests that the walk showed failing. The card steps

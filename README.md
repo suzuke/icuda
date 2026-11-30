@@ -55,7 +55,7 @@ Reading a long prompt: **about 3 to 5 times faster than the Mac's own GPU** in t
 
 ## Try it
 
-1. Install: [step-by-step guide](docs/install.zh-TW.md) (currently in Traditional Chinese only)
+1. Install: [step-by-step guide](docs/install.md) (also in [Traditional Chinese](docs/install.zh-TW.md))
 2. Smallest example: [hello-cuda](examples/hello-cuda/README.md)
 3. A real model: [llama-bench](examples/llama-bench/README.md)
 4. A local OpenAI-compatible server: [llama-server](examples/llama-server/README.md)
@@ -91,14 +91,14 @@ resident LaunchAgent in [launchd/README.md](launchd/README.md).
 
 ## More
 
-- Install guide (Traditional Chinese): [docs/install.zh-TW.md](docs/install.zh-TW.md)
+- Install guide: [docs/install.md](docs/install.md) (Traditional Chinese: [docs/install.zh-TW.md](docs/install.zh-TW.md))
 - Design (Traditional Chinese): [docs/design.zh-TW.md](docs/design.zh-TW.md)
 - What is tested and what is not: [docs/support.md](docs/support.md)
 - Roadmap: [docs/roadmap.md](docs/roadmap.md)
 
 ## Build from source
 
-Follow the [install guide](docs/install.zh-TW.md) (currently in Traditional Chinese only). It lists the
+Follow the [install guide](docs/install.md). It lists the
 prerequisites (Xcode Command Line Tools, Homebrew `llvm` and `cmake`, a Docker engine, the digest-pinned CUDA image).
 Its build steps 4 and 5, from the repository root, are:
 
