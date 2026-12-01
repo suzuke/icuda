@@ -410,6 +410,17 @@ void tinynv_test_attach(icd_dev_t *pci) {
   g_inited = 1;
   pthread_mutex_unlock(&g_lock);
 }
+void tinynv_test_exec(int booted, const char *poison) {
+  pthread_mutex_lock(&g_lock);
+  g_dev.booted = booted;
+  memset(&g_dev.exec, 0, sizeof g_dev.exec);
+  g_dev.exec.g = booted ? &g_dev.gpu : NULL;
+  if (poison) {
+    g_dev.exec.poisoned = 1;
+    snprintf(g_dev.exec.poison_why, sizeof g_dev.exec.poison_why, "%s", poison);
+  }
+  pthread_mutex_unlock(&g_lock);
+}
 
 int tinynv_device_count(void) { return 1; }
 
@@ -1266,7 +1277,12 @@ tinynv_status_t tinynv_event_sync(tinynv_event_t e) {
 
 tinynv_status_t tinynv_event_query(tinynv_event_t e, int *complete) {
   if (!e || !complete) return TINYNV_ERR_INVALID;
-  if (!e->dev->has_pci || !e->dev->booted || (!e->value && !e->ce)) { *complete = 1; return TINYNV_OK; }
+  if (!e->dev->has_pci || !e->dev->booted) { *complete = 1; return TINYNV_OK; }
+  if (!e->value && !e->ce) {
+    if (WITH_LOCK(tinynv_exec_refused(&e->dev->exec))) return TINYNV_ERR_DRIVER;
+    *complete = 1;
+    return TINYNV_OK;
+  }
   int r = WITH_LOCK(tinynv_exec_reached(&e->dev->exec, e->value));
   if (r < 0) return TINYNV_ERR_DRIVER;
   if (r && e->ce) { r = WITH_LOCK(tinynv_exec_reached_ce(&e->dev->exec, e->ce)); if (r < 0) return TINYNV_ERR_DRIVER; }

@@ -460,6 +460,7 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds);
 
 
 int tinynv_exec_reached(tinynv_exec_t *ex, uint64_t value);
+int tinynv_exec_refused(tinynv_exec_t *ex);
 
 
 int tinynv_exec_idle(tinynv_exec_t *ex);

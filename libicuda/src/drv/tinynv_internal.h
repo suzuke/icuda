@@ -40,6 +40,7 @@ int tinynv_is_faithful(void);
 
 
 void tinynv_test_attach(icd_dev_t *pci);
+void tinynv_test_exec(int booted, const char *poison);
 
 
 extern int (*tinynv_module_unload_drain)(tinynv_module_t);

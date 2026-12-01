@@ -42,8 +42,8 @@ Closed with what userspace can do. On the card, client death and icudad death ne
   no deadline (unverified); M8 open and latent (no backend maps a device BAR today). D: all nine highs fixed; D-H5,
   D-H9 and `tinynv_module_unload` (which the audit missed) were fixed 2026-11-25 with red tests first (merge
   `a259fa1`), on the fake exec only, not on the card. Open: D-M5 (ring capacity, deferred with a bound no code
-  enforces), D-M6 (several waits still hold `g_lock`), and a poisoned exec's `cudaEventQuery` returning OK for an
-  event whose recorded value is 0 (it rings no doorbell).
+  enforces) and D-M6 (several waits still hold `g_lock`). A poisoned exec's `cudaEventQuery` returning OK for an
+  event whose recorded value is 0 was fixed 2026-12-01 with a red test first (`7560b56`), on the null device only.
 - Provide a one-command offline gate including replay (CI later), and run a 1–2 hour soak test. **Soak test PASSED 2026-11-23** (18:00–19:30, owner present; main fdbf98e on the LaunchAgent with owned server and cold helper; rule fixed in advance in ~/icuda-card-logs/scripts/soak.sh; logs ~/icuda-card-logs/icuda-soak/20261123-180022): 846 back-to-back macuda clients through icudad, all exit 0. These were 705 runs of 0.5B q8 at a median 254.8 t/s and 141 runs of 7B q4 at 61.9 t/s. Greedy output was byte-identical within each model, and there were 0 kernel fault lines. Preflight was OK at every 10-minute sample, the dext instance did not change, and no process restarted. After every client the cold helper exited 0 (846 times; the card was already cold each time) and every clear read back off. After warm-up icudad's RSS went from 25.6 MB to 30.8 MB, with fds flat at 15; the server stayed at 15 MB. Not covered: client crashes under load, and the stuck-server, competing-session and dead-supervisor cases.
 
 - Gate re-run 2026-11-25 on `b85ca96`, in a separate worktree with the LaunchAgent service running: PASS, reduced.
