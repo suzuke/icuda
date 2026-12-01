@@ -46,6 +46,16 @@ int main(void) {
   CHECK(!tinynv_tensor_plm_restore_matches(0xffffff8f, TINYNV_FEAT_BADF), "BADF PLM readback rejected");
   CHECK(tinynv_tensor_plm_restore_matches(UINT32_MAX, UINT32_MAX), "already-open PLM stays open");
 
+  {
+    uint64_t one[16], split[16];
+    for (int i = 0; i < 16; i++) { one[i] = 0x80000000ull + i * 0x1000ull; split[i] = one[i] + (i >= 8 ? 0x100000ull : 0); }
+    CHECK(tinynv_tensor_pages_contiguous(one, 16, 0xFA00, 0x1000), "one contiguous V67 range accepted");
+    CHECK(!tinynv_tensor_pages_contiguous(split, 16, 0xFA00, 0x1000), "two-segment V67 range rejected");
+    CHECK(!tinynv_tensor_pages_contiguous(one, 15, 0xFA00, 0x1000), "too few pages for V67 rejected");
+    CHECK(!tinynv_tensor_pages_contiguous(NULL, 16, 0xFA00, 0x1000), "missing page list rejected");
+    CHECK(tinynv_tensor_pages_contiguous(one, 1, 0x1000, 0x1000), "single page accepted");
+  }
+
   CHECK(tinynv_tensor_retry_after_reset(1, 1, 1, 3), "pending transaction retries before limit");
   CHECK(!tinynv_tensor_retry_after_reset(1, 1, 3, 3), "pending transaction stops at limit");
   CHECK(!tinynv_tensor_retry_after_reset(1, 0, 1, 3), "non-retryable failure stops");

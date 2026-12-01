@@ -292,6 +292,11 @@ int tinynv_tensor_unlock(tinynv_gpu_t *g) {
     }
     free(v67);
     if (nv_dead(d->pci)) { tinynv_tensor_cleanup(g); return -1; }
+    if (!tinynv_tensor_pages_contiguous(v67_mem->addrs, v67_mem->naddrs, V67_SIZE, 0x1000)) {
+      size_t n = v67_mem->naddrs;
+      tinynv_tensor_cleanup(g);
+      return tinynv_fail("tensor_unlock: the V67 payload is not one contiguous DMA range (%zu pages); nothing was fired", n);
+    }
 
 
     tinynv_wpr_meta_t meta;
