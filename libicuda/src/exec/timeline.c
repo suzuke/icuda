@@ -199,6 +199,8 @@ int tinynv_exec_reached_ce(tinynv_exec_t *ex, uint64_t value) {
   return ce_read(ex) >= value;
 }
 
+int tinynv_exec_refused(tinynv_exec_t *ex) { return exi_refuse(ex); }
+
 int tinynv_exec_reached(tinynv_exec_t *ex, uint64_t value) {
   if (exi_refuse(ex)) return -1;
   if (exi_ring(ex)) return -1;

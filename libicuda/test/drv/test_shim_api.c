@@ -102,6 +102,45 @@ static void lost(void) {
   tinynv_test_attach(NULL);
 }
 
+static void poisoned_event(void) {
+  attach_card(0);
+  tinynv_event_t e = NULL;
+  tinynv_stream_t s = NULL;
+  CHECK(tinynv_event_create(dev, &e) == TINYNV_OK && tinynv_stream_create(dev, &s) == TINYNV_OK, "event and stream");
+  int c = -1;
+  CHECK(tinynv_event_query(e, &c) == TINYNV_OK && c == 1, "not booted: a never-recorded event is complete (got %d)", c);
+  tinynv_test_exec(1, NULL);
+  c = -1;
+  CHECK(tinynv_event_query(e, &c) == TINYNV_OK && c == 1, "healthy exec: a never-recorded event is complete (got %d)", c);
+  tinynv_test_exec(1, "test cause");
+  c = -1;
+  tinynv_fail("unrelated stale sentinel");
+  tinynv_status_t st = tinynv_event_query(e, &c);
+  CHECK(st == TINYNV_ERR_DRIVER && strstr(tinynv_last_error(), "poisoned") && strstr(tinynv_last_error(), "test cause"),
+        "poisoned exec: a query of an event at value 0 is refused with the cause (status %d, complete %d): %s", (int)st, c,
+        tinynv_last_error());
+  CHECK(c == -1, "poisoned exec: a refused query wrote an answer (%d)", c);
+  tinynv_fail("unrelated stale sentinel");
+  st = tinynv_event_sync(e);
+  CHECK(st == TINYNV_ERR_DRIVER && strstr(tinynv_last_error(), "poisoned"), "poisoned exec: event_sync at value 0 (status %d): %s",
+        (int)st, tinynv_last_error());
+  tinynv_fail("unrelated stale sentinel");
+  st = tinynv_stream_sync(s);
+  CHECK(st == TINYNV_ERR_DRIVER && strstr(tinynv_last_error(), "poisoned"), "poisoned exec: stream_sync (status %d): %s",
+        (int)st, tinynv_last_error());
+  tinynv_fail("unrelated stale sentinel");
+  st = tinynv_stream_flush(s);
+  CHECK(st == TINYNV_ERR_DRIVER && strstr(tinynv_last_error(), "poisoned"), "poisoned exec: stream_flush (status %d): %s",
+        (int)st, tinynv_last_error());
+  tinynv_test_exec(0, NULL);
+  c = -1;
+  CHECK(tinynv_event_query(e, &c) == TINYNV_OK && c == 1, "not booted again: a never-recorded event is complete (got %d)", c);
+  CHECK(nops == 0, "no device op was made (%d)", nops);
+  tinynv_event_destroy(e);
+  tinynv_stream_destroy(s);
+  tinynv_test_attach(NULL);
+}
+
 static void sm_fits(void) {
   static const unsigned sms[] = {0, 75, 80, 86, 87, 89, 90, 100, 120, 121}, ccs[] = {0, 80, 86, 89, 90, 120, 121};
   for (size_t i = 0; i < sizeof sms / sizeof *sms; i++)
@@ -144,11 +183,11 @@ static void boot_gate(void) {
 }
 
 int main(int argc, char **argv) {
-  if (argc < 2) { fprintf(stderr, "usage: %s <vecadd cubin> [ptr_kind|null_stream|lost|sm_fits|boot_gate ...]\n", argv[0]); return 2; }
+  if (argc < 2) { fprintf(stderr, "usage: %s <vecadd cubin> [ptr_kind|null_stream|lost|sm_fits|boot_gate|poisoned_event ...]\n", argv[0]); return 2; }
   cubin_path = argv[1];
   if (tinynv_init() != TINYNV_OK || tinynv_device_get(&dev, 0) != TINYNV_OK) { printf("init: %s\n", tinynv_last_error()); return 1; }
   static const struct { const char *name; void (*fn)(void); } cases[] = {
-    {"ptr_kind", ptr_kind}, {"null_stream", null_stream}, {"lost", lost}, {"sm_fits", sm_fits}, {"boot_gate", boot_gate}};
+    {"ptr_kind", ptr_kind}, {"null_stream", null_stream}, {"lost", lost}, {"sm_fits", sm_fits}, {"boot_gate", boot_gate}, {"poisoned_event", poisoned_event}};
   for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
     int want = argc == 2;
     for (int a = 2; a < argc; a++) want |= !strcmp(argv[a], cases[i].name);
