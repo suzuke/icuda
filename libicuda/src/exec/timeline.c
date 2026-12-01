@@ -100,13 +100,29 @@ static uint64_t ce_read(tinynv_exec_t *ex) {
 }
 
 
-int exi_ce_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
+static int yield_lock(tinynv_exec_t *ex) {
+  ex->waiters++;
+  ex->unlock(ex->lock_arg);
+  sched_yield();
+  ex->relock(ex->lock_arg);
+  ex->waiters--;
+  if (ex->closing) return tinynv_fail("the gpu was put down while this wait was in progress");
+  if (ex->poisoned) return exi_refuse(ex);
+  return 0;
+}
+
+static int ce_wait(tinynv_exec_t *ex, uint64_t value, double seconds, int yield) {
   if (value > ex->ce_reserved) value = ex->ce_reserved;
   if (!value || ce_read(ex) >= value) return 0;
   if (exi_ring(ex)) return -1;
+  int may_yield = yield && ex->unlock && ex->relock;
   double t0 = exi_now(), deadline = t0 + seconds, next_probe = t0 + PROBE_AFTER_S;
   while (ce_read(ex) < value) {
     double t = exi_now();
+    if (may_yield && t - t0 > 50e-6) {
+      if (yield_lock(ex)) return -1;
+      t = exi_now();
+    }
     if (t >= next_probe) {
       next_probe = t + PROBE_EVERY_S;
       if (tinynv_gpu_probe(ex->g, "a copy-channel wait's health check")) return -1;
@@ -125,8 +141,10 @@ int exi_ce_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
   return 0;
 }
 
+int exi_ce_wait(tinynv_exec_t *ex, uint64_t value, double seconds) { return ce_wait(ex, value, seconds, 0); }
+
 int tinynv_exec_wait_ce(tinynv_exec_t *ex, uint64_t value, double seconds) {
-  return ex->ce_route && value ? exi_ce_wait(ex, value, seconds) : 0;
+  return ex->ce_route && value ? ce_wait(ex, value, seconds, 1) : 0;
 }
 
 
@@ -344,13 +362,7 @@ int tinynv_exec_wait(tinynv_exec_t *ex, uint64_t value, double seconds) {
 
 
     if (may_yield && t - t0 > 50e-6) {
-      ex->waiters++;
-      ex->unlock(ex->lock_arg);
-      sched_yield();
-      ex->relock(ex->lock_arg);
-      ex->waiters--;
-      if (ex->closing) return tinynv_fail("the gpu was put down while this wait was in progress");
-      if (ex->poisoned) return exi_refuse(ex);
+      if (yield_lock(ex)) return -1;
       t = exi_now();
     }
     if (t >= next_probe) {
@@ -507,7 +519,7 @@ static int idle(tinynv_exec_t *ex, int yield) {
 
   int bad = (yield ? tinynv_exec_wait_yield(ex, upto, 30.0) : tinynv_exec_wait(ex, upto, 30.0)) != 0;
 
-  if (ex->ce_route && exi_ce_wait(ex, ce_upto, 30.0)) bad = 1;
+  if (ex->ce_route && ce_wait(ex, ce_upto, 30.0, yield)) bad = 1;
   if (bad) return -1;
 
 
