@@ -1,6 +1,6 @@
 # Roadmap
 
-## Forward roadmap (2026-11-23, updated 2026-11-25)
+## Forward roadmap (2026-11-23, updated 2026-12-01)
 
 This is the current plan; the dated notes below preserve the project's history. Card tests, installation and deployment remain the owner's decisions.
 
@@ -21,14 +21,17 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 - An opt-in cold helper resets resident firmware after each client and verifies WPR2 down, with a second icudad clear; it is off by default. On the card (2026-11-23) it reset resident firmware in 0.41 s with bus mastering off throughout, and the owner reported the fans back to normal; since 68a62cd it also runs once at start, which brought the card cold after stage 3 killed icudad together with its client ([launchd/README.md](../launchd/README.md)).
 - Exit: every CUDA program goes through icudad; client or icudad death cannot panic the machine. Mock evidence alone does not establish this exit condition: a stuck server, competing session or dead supervisor can still prevent a timely clear.
 
-### Phase 2 — public alpha
+### Phase 2 — public alpha: the repository is public since 2026-11-30
 
-- Owner decisions: ~~whether to rewrite author-email history~~ (decided 2026-11-28: the history is not rewritten), and when to go public. ~~Confirm distribution rights
+- Owner decisions: ~~whether to rewrite author-email history~~ (decided 2026-11-28: the history is not rewritten), and ~~when to go public~~ (public on 2026-11-30, made public by the owner's decision). ~~Confirm distribution rights
   for compiled fixtures and dependencies before release.~~ Confirmed 2026-11-24: the repository ships no compiled
   GPU code, no CUDA headers and no firmware; all are fetched or built locally by the user (NOTICE documents this).
 - ~~Write a from-zero install guide and walk it on a clean account.~~ Done: [docs/install.zh-TW.md](install.zh-TW.md) (English: [docs/install.md](install.md)),
   build path validated 2026-11-24 (setup, make, gate, pipeline cubins/headers/llama steps in a clean clone).
-  Remaining: walk on a truly clean machine (a fresh macOS account or VM).
+  2026-11-30: walked from a fresh GitHub clone on the test machine, with the dependencies already installed and real
+  network fetches; the walk found four failing tests (fixed) and several guide errors (fixed); `make gate` then ended
+  in `PASS (reduced: ...)` ([support.md](support.md)). Not done, by the owner's choice: a walk on a fresh macOS account
+  or machine, so the system prerequisites (Xcode tools, Homebrew, Docker) were checked by reading only.
 - ~~Publish a support matrix for GA106 and the tested Macs and macOS versions.~~ Done:
   [docs/support.md](support.md), 2026-11-23 (a second copy written on 2026-11-25 as support-matrix.md was folded
   back into it the same day). Tested: Mac15,9 (M3 Max) + macOS 15.5 +
@@ -58,19 +61,17 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 Added 2026-11-25, from reading the repository against this phase's exit: a stranger with a 3060, a clean Mac and no
 macuda checkout runs a model.
 
-- **Fetch paths.** The network paths of the firmware, llama.cpp and model fetchers have never been run, and there is
-  no recorded pull of the pinned CUDA image; the 2026-11-24 card client was built from local copies
-  ([support.md](support.md)), and the clean-clone check of that day ran the fetch scripts against local copies too
-  (commit `fdbf98e` records that the https fetch was not exercised). Each needs one run from a clean clone. That needs
-  the network, so it is the owner's run.
+- **Fetch paths.** Run for real on 2026-11-30 from a fresh clone: firmware (all chips), model, llama.cpp and
+  stable-diffusion.cpp, each matching its pins. Still no recorded pull of the pinned CUDA image (it was already
+  present).
 - **The install guide's link step.** As written until 2026-11-25 the guide built with the default `SHIM_ARCH`
   (sm_120) and handed that build to the sm_86 pipeline; `toolchain/link-llama.sh` does not check the shim's
   architecture, and [first-model.zh-TW.md](first-model.zh-TW.md) says a 3060 cannot run that. The guide now follows
   the recipe that ran on the card (`SHIM_ARCH=sm_86` into `build/sm86`). This was corrected by reading, not by
-  running: the clean-machine walk has to cover the link and the first run, which the 2026-11-24 clean-clone check
-  did not reach.
-- **The release list in [import-plan.md](import-plan.md)** ("Must be settled before any public release") is not
-  closed: whether application GPU code can reach host memory (item 1), the M18 remainder of item 2, and
+  running; the 2026-11-30 walk built and linked with it (`llama-simple`, `llama-bench`, `llama-server`,
+  `test-backend-ops`, `sd-cli` for sm_86) but did not run them on the card.
+- **The release list in [import-plan.md](import-plan.md)** ("Must be settled before any public release") was not
+  closed when the repository went public on 2026-11-30, and is still open: whether application GPU code can reach host memory (item 1), the M18 remainder of item 2, and
   `tensor_unlock.c` reviewed by a human or rewritten (item 3; an audit was written on 2026-11-25,
   [audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md), and whether it settles the item is the owner's
   call). Item 5 is not struck through either.
@@ -97,7 +98,7 @@ macuda checkout runs a model.
   Measured for the record (~/icuda-card-logs/icuda-pramin/20261127-212711, probe on the unmerged feat/pramin-probe):
   on the cold card the BAR0 PRAMIN window reaches all of VRAM, BAR1 is 256 MiB, writes run at about 71 MB/s and
   reads at about 1 MB/s.
-- **Inputs to the two owner decisions above.** The history question is settled (2026-11-28: not rewritten). What weighed against it: rewriting the author-email history changes every hash: the Makefile
+- **Inputs to the two owner decisions above** (both now made). The history question is settled (2026-11-28: not rewritten). What weighed against it: rewriting the author-email history changes every hash: the Makefile
   pins four commits of this repository for its red tests (`OWN_PREV`, `P0`, `RED1`, `RED2`), and this file cites
   about a dozen more. For the date: the fetch paths and the clean-machine walk are the two items a stranger cannot
   work around; the rest can ship as stated limits.
