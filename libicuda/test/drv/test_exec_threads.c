@@ -87,6 +87,61 @@ static void arm_needswait(void) {
   h_retire_now();
 }
 
+static int ce_rc = -2;
+static void *ce_waiter(void *arg) {
+  pthread_mutex_lock(&mu);
+  ce_rc = arg ? tinynv_exec_idle_yield(ex) : tinynv_exec_wait_ce(ex, 5, 3.0);
+  pthread_mutex_unlock(&mu);
+  return NULL;
+}
+static void arm_ce(const char *arm, void *idle) {
+  ex = fresh();
+  ex->unlock = u; ex->relock = l; ex->lock_arg = &mu;
+  ex->ce_route = 1;
+  ex->ce_reserved = 5;
+  ce_rc = -2;
+  pthread_t t;
+  pthread_create(&t, NULL, ce_waiter, idle);
+  nap_us(20000);
+  int got = lock_within(1.0);
+  CHECK(got, "%s: another thread could not take the lock for 1 s while a copy-channel wait polled (the wait holds it)", arm);
+  if (got) {
+    CHECK(ce_rc == -2, "%s: the wait ended before the copy channel reached its value (rc %d)", arm, ce_rc);
+    pthread_mutex_unlock(&mu);
+  }
+  pthread_mutex_lock(&h_mu); h_land(2, 5); pthread_mutex_unlock(&h_mu);
+  pthread_join(t, NULL);
+  CHECK(ce_rc == 0, "%s: the wait did not end with the copy channel's release (rc %d: %s)", arm, ce_rc, tinynv_last_error());
+  CHECK(!ex->waiters, "%s: %d waiters left", arm, ex->waiters);
+}
+
+static char ce_why[256];
+static void *ce_closer(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&mu);
+  ce_rc = tinynv_exec_wait_ce(ex, 5, 3.0);
+  snprintf(ce_why, sizeof ce_why, "%s", tinynv_last_error());
+  pthread_mutex_unlock(&mu);
+  return NULL;
+}
+static void arm_ce_close(void) {
+  ex = fresh();
+  ex->unlock = u; ex->relock = l; ex->lock_arg = &mu;
+  ex->ce_route = 1;
+  ex->ce_reserved = 5;
+  ce_rc = -2;
+  pthread_t t;
+  pthread_create(&t, NULL, ce_closer, NULL);
+  nap_us(20000);
+  int got = lock_within(1.0);
+  CHECK(got, "ceclose: could not take the lock while a copy-channel wait polled");
+  if (got) { ex->closing = 1; pthread_mutex_unlock(&mu); }
+  pthread_join(t, NULL);
+  CHECK(ce_rc == -1 && strstr(ce_why, "put down"), "ceclose: a copy-channel wait that saw the exec put down returned %d "
+        "(%s)", ce_rc, ce_why);
+  CHECK(!ex->waiters, "ceclose: %d waiters left", ex->waiters);
+}
+
 #define THREADS 4
 #define ROUNDS 150
 static atomic_int stop, bad;
@@ -127,6 +182,9 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "yield")) arm_yield();
   if (!only || !strcmp(only, "stress")) arm_stress();
   if (!only || !strcmp(only, "needswait")) arm_needswait();
+  if (!only || !strcmp(only, "ceyield")) arm_ce("ceyield", NULL);
+  if (!only || !strcmp(only, "ceidle")) arm_ce("ceidle", (void *)1);
+  if (!only || !strcmp(only, "ceclose")) arm_ce_close();
   printf(fails ? "%d of %d checks failed\n" : "exec threads: all %d checks passed\n", fails ? fails : checks, checks);
   return fails ? 1 : 0;
 }
