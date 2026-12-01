@@ -242,8 +242,8 @@ repository: `~/icuda-card-logs/icuda-tensor/20261201-235324/`.
   20.76, stock speed. The card was left at `SS0=0 SS1=0`, not its original cold values; only an enclosure power
   cycle restores those.
 - **TU-M2 revert confirmed.** The revert (805623b) was exercised: boot 2 of U1 and of L1 ran the post-reset selector
-  check, read the selectors and verified them. The other branch fix (3c0a56b, contiguous V67 range; V67 was one
-  segment) was exercised by the same fires.
+  check, read the selectors and verified them. The other branch fix (3c0a56b, contiguous V67 range) ran before both fires
+  and did not refuse; the segment count of the 64000-byte mapping is not logged.
 
 Open items:
 
