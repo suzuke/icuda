@@ -17,7 +17,7 @@ dart_verdict() { if [ "$1" = 1 ]; then [ "$2" = 1 ] && [ "$3" = 1 ] && echo stal
 dext_verdict() { if [ "$1" = 0 ]; then echo first; elif [ "$2" -gt "$1" ]; then echo newer; else echo same; fi; }
 
 
-boot_verdict() { if [ "$1" = 0 ]; then echo unknown; elif [ "$1" != "$2" ]; then echo rebooted; else echo same-boot; fi; }
+boot_verdict() { if [ "$1" = 0 ]; then echo unknown; elif [ $(( $1 > $2 ? $1 - $2 : $2 - $1 )) -gt 60 ]; then echo rebooted; else echo same-boot; fi; }
 dextcount_verdict() { if [ "$1" -ge 5 ]; then echo refuse; elif [ "$1" -ge 2 ]; then echo warn; else echo ok; fi; }
 if [ "${1:-}" = --selftest ]; then
   ok=1; chk() { r=$(dart_verdict $1 $2 $3); [ "$r" = "$4" ] || { echo "SELFTEST FAIL: dart_verdict $1 $2 $3 = $r, expected $4"; ok=0; }; }
@@ -26,9 +26,10 @@ if [ "${1:-}" = --selftest ]; then
   chd 0 1000 first; chd 1000 1000 same; chd 1000 999 same; chd 1000 1001 newer
   chb() { r=$(boot_verdict $1 $2); [ "$r" = "$3" ] || { echo "SELFTEST FAIL: boot_verdict $1 $2 = $r, expected $3"; ok=0; }; }
   chb 0 1763500000 unknown; chb 1763400000 1763500000 rebooted; chb 1763500000 1763500000 same-boot
+  chb 1795014798 1795014797 same-boot; chb 1763500000 1763500060 same-boot; chb 1763500060 1763500000 same-boot; chb 1763500000 1763500061 rebooted
   chn() { r=$(dextcount_verdict $1); [ "$r" = "$2" ] || { echo "SELFTEST FAIL: dextcount_verdict $1 = $r, expected $2"; ok=0; }; }
   chn 0 ok; chn 1 ok; chn 2 warn; chn 4 warn; chn 5 refuse; chn 9 refuse
-  [ $ok = 1 ] && { echo "preflight --selftest: dart_verdict OK on all 8 combinations (absent+snapshot REFUSES); dext_verdict OK on 4 (a newer instance REFUSES); boot_verdict OK on 3 (wording only); dextcount_verdict OK on 6 (5 or more REFUSES)"; exit 0; } || exit 1
+  [ $ok = 1 ] && { echo "preflight --selftest: dart_verdict OK on all 8 combinations (absent+snapshot REFUSES); dext_verdict OK on 4 (a newer instance REFUSES); boot_verdict OK on 7 (wording only; kern.boottime within 60 s is the same boot); dextcount_verdict OK on 6 (5 or more REFUSES)"; exit 0; } || exit 1
 fi
 echo "== $(date '+%F %T')  preflight =="
 
