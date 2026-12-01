@@ -74,7 +74,8 @@ macuda checkout runs a model.
   closed when the repository went public on 2026-11-30, and is still open: whether application GPU code can reach host memory (item 1), the M18 remainder of item 2, and
   `tensor_unlock.c` reviewed by a human or rewritten (item 3; an audit was written on 2026-11-25,
   [audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md), and whether it settles the item is the owner's
-  call). Item 5 is not struck through either.
+  call; on 2026-12-01 the owner chose to run on the audit and the run book without a human review, so the review
+  itself is still open). Item 5 is not struck through either.
 - **Stage 3's rule.** `test/card/kill-client.sh` fails on any DART fault from the second of the kill onwards, so it
   fails both 2026-11-23 runs, whose one ignored event is accepted residue (phase 1 above). The rule that passed the
   second run is outside the repository (`~/icuda-card-logs/scripts/stage3b.sh`), and so are the soak's script and
@@ -118,8 +119,11 @@ macuda checkout runs a model.
   stable-diffusion.cpp: ported 2026-11-29 (`toolchain/fetch-sd.sh`, `toolchain/sd.sh`, [examples/sd](../examples/sd/README.md));
   one card run each with CUDA graphs on and off, SD 1.5 512x512 4 steps, byte-identical PNGs, PSNR 44.51 dB against the
   CPU (support.md). Tensor unlock was measured on this card with macuda on
-  2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) has no
-  recorded card run yet.
+  2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) ran on the card on
+  2026-12-01 and reproduced it: 1.090x / 1.459x / 1.450x at 2048³ / 4096³ / 8192³, 14 steps valid, no fault lines
+  ([audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md)). Open: the stock `SS0` read (`0x71000104`) differs
+  from macuda's `0x51000104` after a power cycle, cause unknown; the client-issued RESET is not in icudad's joblog;
+  the human review above.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
   which, so each new program starts with an offline link and coverage run.
   Coverage read 2026-11-25 for `llama-server` and `test-backend-ops` (by reading source and symbols; nothing run):

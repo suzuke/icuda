@@ -133,6 +133,6 @@ bundle previously used for the unlock (see [comparison](docs/research/booter-570
 the regular firmware directory at runtime (`icuda run` does), then set
 `TINYNV_TENSOR_UNLOCK=1` to enable the GA10x selector override, or `=0` to clear its enable bits. An unset or empty
 variable leaves the selectors alone. A selector change requires a cold reset and a fresh firmware boot; the driver
-keeps SEC2 DMA buffers until reset or confirmed bus-master quiesce. This path has offline checks but has not been
-verified on an icuda hardware session. The default build still refuses `TINYNV_TENSOR_UNLOCK=1` before touching the
+keeps SEC2 DMA buffers until reset or confirmed bus-master quiesce. The path ran on an icuda hardware session on 2026-12-01 and reproduced
+the speedup (see the audit). The default build still refuses `TINYNV_TENSOR_UNLOCK=1` before touching the
 card.
