@@ -365,7 +365,4 @@ void tinynv_tensor_cleanup(tinynv_gpu_t *g) {
   if (g->tensor.meta.size) tinynv_free_boot_mem(&g->mm, &g->tensor.meta);
   g->tensor.pending = 0;
   g->tensor.retry = 0;
-  g->tensor.verify_after_reset = 0;
-  g->tensor.expected_ss0 = 0;
-  g->tensor.expected_ss1 = 0;
 }

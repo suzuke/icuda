@@ -57,6 +57,13 @@ The tensor_unlock module is well-structured with consistent error handling and c
 - **Impact**: False negative on retry: a valid selector state is rejected because it does not match the stale expectation from a prior (cleaned-up) attempt. The retry fails unnecessarily. This is mitigated by the fact that the retry loop in gpu.c calls unmake_boot (which calls tinynv_tensor_cleanup) and then re-enters tinynv_gpu_init_hw -> tinynv_flcn_init_hw -> tinynv_tensor_unlock, so the memset in gpu_open already zeroed the struct. However, this relies on gpu_open being called before each retry, which is not the case -- the retry loop in gpu.c:67-97 does not call gpu_open.
 - **Recommendation**: Clear all tensor state fields in tinynv_tensor_cleanup: add `g->tensor.verify_after_reset = 0; g->tensor.expected_ss0 = 0; g->tensor.expected_ss1 = 0;`.
 - **Status**: FIXED — all three fields cleared in tinynv_tensor_cleanup.
+- **Update 2026-12-01 (branch card/tensor-unlock, before any iCuda card run)**: the fix is reverted. `unmake_boot`
+  (`gpu.c:51`) calls `tinynv_tensor_cleanup` between the attempt that wrote the selectors and the next one, so clearing
+  `verify_after_reset` there meant the selector check after the cold reset (`tensor_unlock.c`, the
+  `verify_after_reset` branch) could never run; a selector change that did not survive the reset would have fired the
+  exploit again on the next attempt instead of failing. The check consumes the flag, so it is not stale on a later
+  attempt, and `tinynv_gpu_open` zeroes the struct. macuda's cleanup, the one run on the card on 2026-11-18, also kept
+  the three fields. `test_tensor_unlock_state` now checks that cleanup keeps them.
 
 ### [Medium] TU-M3: getenv("TINYNV_TENSOR_UNLOCK") called twice without synchronization
 
