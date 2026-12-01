@@ -2,8 +2,8 @@
 
 Update 2026-11-25: an agent-written source review of the optional tensor unlock module exists
 (`docs/audit/tensor-unlock-audit.md`, 2026-11-25: 2 high and 3 medium findings, all marked fixed). The human review
-that item 3 of docs/import-plan.md's pre-release list requires ("reviewed by a human or rewritten") has not been done,
-and neither has a live icuda card run with `TENSOR_UNLOCK=1`. The last sentence of the next paragraph is kept as
+that item 3 of docs/import-plan.md's pre-release list requires ("reviewed by a human or rewritten") has not been done.
+A live icuda card run with `TENSOR_UNLOCK=1` passed on 2026-12-01 (docs/audit/tensor-unlock-audit.md). The last sentence of the next paragraph is kept as
 written.
 
 Update 2026-11-23: The GA10x tensor unlock path is available as an optional `TENSOR_UNLOCK=1` build. The fp8 cut

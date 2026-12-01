@@ -361,7 +361,7 @@ Only one setup has been run on the card, once each (2026-11-29: SD 1.5, 512x512,
 ## Tensor unlock (optional, GPL-2.0-only)
 
 On GA10x consumer cards the firmware limits the tensor core speed. The tensor unlock lifts the limit with a SEC2 exploit. On 2026-11-18, on the test machine's RTX 3060, macuda
-measured these FP16 GEMM speed ratios: 1.45x for 4096³, 1.44x for 8192³, 1.10x for 2048³. The iCuda port (`TENSOR_UNLOCK=1`) has no record of running on the card yet.
+measured these FP16 GEMM speed ratios: 1.45x for 4096³, 1.44x for 8192³, 1.10x for 2048³. On 2026-12-01 the iCuda port (`TENSOR_UNLOCK=1`) reproduced it on the same card: 1.09x, 1.46x and 1.45x.
 
 ```sh
 # Build only libicuda (with the tensor unlock)

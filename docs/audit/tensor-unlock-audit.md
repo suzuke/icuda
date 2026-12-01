@@ -57,6 +57,13 @@ The tensor_unlock module is well-structured with consistent error handling and c
 - **Impact**: False negative on retry: a valid selector state is rejected because it does not match the stale expectation from a prior (cleaned-up) attempt. The retry fails unnecessarily. This is mitigated by the fact that the retry loop in gpu.c calls unmake_boot (which calls tinynv_tensor_cleanup) and then re-enters tinynv_gpu_init_hw -> tinynv_flcn_init_hw -> tinynv_tensor_unlock, so the memset in gpu_open already zeroed the struct. However, this relies on gpu_open being called before each retry, which is not the case -- the retry loop in gpu.c:67-97 does not call gpu_open.
 - **Recommendation**: Clear all tensor state fields in tinynv_tensor_cleanup: add `g->tensor.verify_after_reset = 0; g->tensor.expected_ss0 = 0; g->tensor.expected_ss1 = 0;`.
 - **Status**: FIXED — all three fields cleared in tinynv_tensor_cleanup.
+- **Update 2026-12-01 (branch card/tensor-unlock, before any iCuda card run)**: the fix is reverted. `unmake_boot`
+  (`gpu.c:51`) calls `tinynv_tensor_cleanup` between the attempt that wrote the selectors and the next one, so clearing
+  `verify_after_reset` there meant the selector check after the cold reset (`tensor_unlock.c`, the
+  `verify_after_reset` branch) could never run; a selector change that did not survive the reset would have fired the
+  exploit again on the next attempt instead of failing. The check consumes the flag, so it is not stale on a later
+  attempt, and `tinynv_gpu_open` zeroes the struct. macuda's cleanup, the one run on the card on 2026-11-18, also kept
+  the three fields. `test_tensor_unlock_state` now checks that cleanup keeps them.
 
 ### [Medium] TU-M3: getenv("TINYNV_TENSOR_UNLOCK") called twice without synchronization
 
@@ -213,3 +220,36 @@ Ordered by priority (considering both severity and implementation cost):
 8. **(Test gap)** Add a `tinynv_feat_block_responds(0)` test.
 
 9. **(Test gap)** Add a `build_v67` unit test verifying patch application and fill values.
+
+## Card run 2026-12-01 (branch card/tensor-unlock)
+
+First iCuda run of this module on the card. Binary `icuda 805623b40173` (the branch HEAD), RTX 3060 (GA106) through
+a Thunderbolt eGPU, enclosure power-cycled just before the run so the card started stock. Workload: macuda's
+`tensor_unlock_bench.c`, unmodified, FP16 GEMM, 3 warmup and 7 timed batches of 5. Logs are local, not in the
+repository: `~/icuda-card-logs/icuda-tensor/20261201-235324/`.
+
+- **All 14 steps valid** (B1-B6 stock, U1-U6 unlocked, L1 relock, L2 unset): rc 0, CHECK `mismatches=0 max_abs_err=0`,
+  0 kernel DART / apciec / Read Response lines, service pids, server and dext unchanged, preflight OK before and
+  after every step.
+- **Medians (TFLOP/s) and ratios:** stock 13.97 / 20.78 / 21.26 at n=2048 / 4096 / 8192; unlocked 15.23 / 30.31 /
+  30.83; ratio 1.090x / 1.459x / 1.450x (macuda 2026-11-18: 1.105x / 1.453x / 1.442x). The pre-set threshold for
+  "reproduced" was at least 1.30x at 4096 and 8192: reproduced.
+- **U1 (first unlocked run) fired once:** initial `PLM=0xffffff8f SS0=0x71000104 SS1=0x5`; PLM opened after 0.228 s;
+  wrote `SS0=0x88888888 SS1=0x8`, readout 0; cold reset 0.41 s; boot 2 read `PLM=0xffffffef` (the GA106 pair
+  assessed above) and "already present"; firmware up on boot attempt 2. U2-U6: 0 fires, "already present".
+- **L1 (`TINYNV_TENSOR_UNLOCK=0`) fired once:** PLM opened after 0.229 s; wrote `SS0=0 SS1=0`, readout `0x400080`;
+  cold reset 0.41 s; boot 2 "selector override enable bits already clear". L1 4096 median 20.79. L2 (variable unset)
+  20.76, stock speed. The card was left at `SS0=0 SS1=0`, not its original cold values; only an enclosure power
+  cycle restores those.
+- **TU-M2 revert confirmed.** The revert (805623b) was exercised: boot 2 of U1 and of L1 ran the post-reset selector
+  check, read the selectors and verified them. The other branch fix (3c0a56b, contiguous V67 range) ran before both fires
+  and did not refuse; the segment count of the 64000-byte mapping is not logged.
+
+Open items:
+
+1. The stock `SS0` read here, `0x71000104`, differs from macuda's recorded post-power-cycle `0x51000104` (bit 29).
+   Cause unknown.
+2. The client-issued RESET during the tensor transaction is not logged in icudad's joblog; the joblog shows only
+   teardown and the cold helper ("firmware region already down; card cold, no boot or reset"). The reset evidence is
+   in the client's stderr only.
+3. The human review in item 3 of `docs/import-plan.md` is still open.

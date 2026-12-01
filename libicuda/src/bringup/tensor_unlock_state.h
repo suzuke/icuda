@@ -2,6 +2,7 @@
 #define TINYNV_TENSOR_UNLOCK_STATE_H
 // SPDX-License-Identifier: GPL-2.0-only
 // From physicsdolphin/nv-uefi-unlocker
+#include <stddef.h>
 #include <stdint.h>
 
 #define TINYNV_FEAT_BADF 0xbadf5040u
@@ -37,6 +38,13 @@ static inline int tinynv_tensor_selectors_match(uint32_t want0, uint32_t want1,
 
 static inline int tinynv_tensor_plm_restore_matches(uint32_t before, uint32_t after) {
   return after == before || (before == 0xffffff8fu && after == 0xffffffefu);
+}
+
+static inline int tinynv_tensor_pages_contiguous(const uint64_t *pages, size_t n, size_t need, uint64_t page) {
+  if (!pages || !page || n < (need + page - 1) / page) return 0;
+  for (size_t i = 1; i < n; i++)
+    if (pages[i] != pages[0] + i * page) return 0;
+  return 1;
 }
 
 static inline int tinynv_tensor_retry_after_reset(int pending, int retry,

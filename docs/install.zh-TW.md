@@ -361,7 +361,7 @@ examples/sd/run.sh                  # 或 ./icuda sd（同一支腳本，參數�
 ## Tensor unlock（選用，GPL-2.0-only）
 
 GA10x 消費級卡的 tensor core 被韌體限速。tensor unlock 用 SEC2 exploit 解除限制。2026-11-18 在測試機的 RTX 3060 上以 macuda
-實測 FP16 GEMM 的速度比：4096³ 為 1.45 倍、8192³ 為 1.44 倍、2048³ 為 1.10 倍。iCuda 移植後的版本（`TENSOR_UNLOCK=1`）還沒有上卡的記錄。
+實測 FP16 GEMM 的速度比：4096³ 為 1.45 倍、8192³ 為 1.44 倍、2048³ 為 1.10 倍。2026-12-01 iCuda 移植後的版本（`TENSOR_UNLOCK=1`）在同一張卡上重現：1.09 倍、1.46 倍、1.45 倍。
 
 ```sh
 # 只 build libicuda（含 tensor unlock）
