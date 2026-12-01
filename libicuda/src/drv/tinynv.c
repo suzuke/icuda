@@ -1277,7 +1277,12 @@ tinynv_status_t tinynv_event_sync(tinynv_event_t e) {
 
 tinynv_status_t tinynv_event_query(tinynv_event_t e, int *complete) {
   if (!e || !complete) return TINYNV_ERR_INVALID;
-  if (!e->dev->has_pci || !e->dev->booted || (!e->value && !e->ce)) { *complete = 1; return TINYNV_OK; }
+  if (!e->dev->has_pci || !e->dev->booted) { *complete = 1; return TINYNV_OK; }
+  if (!e->value && !e->ce) {
+    if (WITH_LOCK(tinynv_exec_refused(&e->dev->exec))) return TINYNV_ERR_DRIVER;
+    *complete = 1;
+    return TINYNV_OK;
+  }
   int r = WITH_LOCK(tinynv_exec_reached(&e->dev->exec, e->value));
   if (r < 0) return TINYNV_ERR_DRIVER;
   if (r && e->ce) { r = WITH_LOCK(tinynv_exec_reached_ce(&e->dev->exec, e->ce)); if (r < 0) return TINYNV_ERR_DRIVER; }
