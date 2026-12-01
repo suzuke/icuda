@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
@@ -1004,6 +1005,44 @@ static void part_k(void) {
 }
 
 
+static double mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static void part_n(void) {
+  char path[400];
+  snprintf(path, sizeof(path), "%s/never-accepts.sock", g_dir);
+  int lis = tg_listen(path, 1);
+  CHECK(lis >= 0, "N: a listener with backlog 1 that never accepts");
+  if (lis < 0) return;
+  int held[256], nheld = 0, err = 0, refused = 0, other = 0;
+  double worst = 0;
+  while (nheld < 256) {
+    double t0 = mono_ms();
+    int fd = tg_connect_try(path, 0, &err);
+    double ms = mono_ms() - t0;
+    if (ms > worst) worst = ms;
+    if (fd >= 0) { held[nheld++] = fd; continue; }
+    if (err == ECONNREFUSED) refused = 1; else other = err;
+    break;
+  }
+  CHECK(nheld >= 1, "N: tg_connect_try returned connected with no accept on the far side (%d queued)", nheld);
+  CHECK(refused && !other, "N: once the backlog was full tg_connect_try was refused (err %s), not left waiting", strerror(other ? other : err));
+  double t0 = mono_ms();
+  int a = tg_connect(path);
+  double ma = mono_ms() - t0;
+  t0 = mono_ms();
+  int b = tg_connect_unguarded(path);
+  double mb = mono_ms() - t0;
+  CHECK(a < 0 && b < 0, "N: tg_connect and tg_connect_unguarded fail on the full backlog");
+  if (ma > worst) worst = ma;
+  if (mb > worst) worst = mb;
+  CHECK(worst < 500, "N: no connect() waited: slowest %.1f ms", worst);
+  if (a >= 0) close(a);
+  if (b >= 0) close(b);
+  while (nheld) close(held[--nheld]);
+  close(lis);
+  unlink(path);
+}
+
+
 static void on_alarm(int sig) {
   (void)sig;
   static const char m[] = "tgtest: TIMEOUT after 300 s; counting it as a failure\n";
@@ -1032,6 +1071,7 @@ int main(int argc, char **argv) {
   snprintf(log_b, sizeof(log_b), "%s/mock-behind.log", g_dir);
   snprintf(log_p, sizeof(log_p), "%s/icudad.log", g_dir);
   printf("tgtest: working in %s\n", g_dir);
+  part_n();
   D.tail = malloc(TAILCAP);
   P.tail = malloc(TAILCAP);
 

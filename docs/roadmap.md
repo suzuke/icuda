@@ -38,8 +38,8 @@ Closed with what userspace can do. On the card, client death and icudad death ne
 - A/B and D audit fix status checked 2026-11-25 against `b85ca96`, and the critical and high rows of each table then
   attacked by a fresh-context verifier ([audit/A-B-status.md](audit/A-B-status.md), [audit/D-status.md](audit/D-status.md)). The
   fixes date from the import of 2026-11-19/20; this is the tabulation and a re-check by reading, with no test written
-  or run. A/B: the critical and four of five highs fixed; H2 fixed except two `connect()` calls in icudad that have
-  no deadline (unverified); M8 open and latent (no backend maps a device BAR today). D: all nine highs fixed; D-H5,
+  or run. A/B: the critical and all five highs fixed; H2's two icudad `connect()` calls were shown 2026-12-01 not to
+  wait (a full AF_UNIX backlog is refused at once; `test/tgtest.c` part N); M8 open and latent (no backend maps a device BAR today). D: all nine highs fixed; D-H5,
   D-H9 and `tinynv_module_unload` (which the audit missed) were fixed 2026-11-25 with red tests first (merge
   `a259fa1`), on the fake exec only, not on the card. Open: D-M5 (ring capacity, deferred with a bound no code
   enforces), D-M6 (several waits still hold `g_lock`), and a poisoned exec's `cudaEventQuery` returning OK for an
