@@ -410,6 +410,17 @@ void tinynv_test_attach(icd_dev_t *pci) {
   g_inited = 1;
   pthread_mutex_unlock(&g_lock);
 }
+void tinynv_test_exec(int booted, const char *poison) {
+  pthread_mutex_lock(&g_lock);
+  g_dev.booted = booted;
+  memset(&g_dev.exec, 0, sizeof g_dev.exec);
+  g_dev.exec.g = booted ? &g_dev.gpu : NULL;
+  if (poison) {
+    g_dev.exec.poisoned = 1;
+    snprintf(g_dev.exec.poison_why, sizeof g_dev.exec.poison_why, "%s", poison);
+  }
+  pthread_mutex_unlock(&g_lock);
+}
 
 int tinynv_device_count(void) { return 1; }
 
