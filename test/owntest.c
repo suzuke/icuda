@@ -566,15 +566,29 @@ static void c_pipe_order(void) {
   stop();
 }
 
+static double line_ms(const char *log, const char *needle) {
+  FILE *f = fopen(log, "r");
+  if (!f) return -1;
+  char line[1024];
+  double v = -1;
+  while (fgets(line, sizeof(line), f)) {
+    char *p = strstr(line, needle);
+    if (p && (p = strstr(p, " after "))) v = strtod(p + 7, NULL);
+  }
+  fclose(f);
+  return v;
+}
+#define RST "client-issued RESET"
 static void c_reset_joblog(void) {
   if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
   int fd = client();
   tg_resp_t r;
   int ok = fd >= 0 && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0;
   CHECK(ok, "the client's RESET is answered ok");
-  CHECK(wait_log(g_ilog, "client 1: client-issued RESET -> ok (status 0) after ", 1000), "icudad's log says client 1's RESET was answered ok");
-  CHECK(count_lines(g_ilog, "client-issued RESET") == 1, "one RESET, one line");
-  CHECK(tgc_log_has(g_ilog, " ms") && cfg_read0(fd) && count_lines(g_ilog, "client-issued RESET") == 1, "other commands add no RESET line");
+  CHECK(wait_log(g_ilog, "client 1: " RST " -> ok (status 0) after ", 1000), "icudad's log says client 1's RESET was answered ok");
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 0 && ms < 10000, "with a plausible elapsed time (%.1f ms)", ms);
+  CHECK(cfg_read0(fd) && count_lines(g_ilog, RST) == 1, "one RESET, one line; another command adds none");
   if (fd >= 0) close(fd);
   stop();
 }
@@ -586,7 +600,78 @@ static void c_reset_joblog_err(void) {
   size_t tl = 0;
   int ok = fd >= 0 && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, m, sizeof(m), &tl, NULL) == 1;
   CHECK(ok, "the client's RESET is refused by the server");
-  CHECK(wait_log(g_ilog, "client 1: client-issued RESET -> error (status 1) after ", 1000), "icudad's log carries the server's status");
+  CHECK(wait_log(g_ilog, "client 1: " RST " -> error (status 1) after ", 1000), "icudad's log carries the server's status");
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 0 && ms < 10000 && count_lines(g_ilog, RST) == 1, "exactly one line, with a plausible elapsed time (%.1f ms)", ms);
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_burst(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=300", NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 8; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 8, 4, 0);
+  ok = ok && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0);
+  for (int i = 0; ok && i < 8; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 8, 4, 0);
+  CHECK(ok, "8 reads, a RESET and 8 reads pipelined");
+  int bad = 0;
+  for (int i = 0; ok && i < 17; i++) {
+    tg_resp_t r;
+    uint32_t v;
+    size_t tl = 0;
+    bad += tgc_take(fd, i == 8 ? CMD_RESET : CMD_MMIO_READ, 4, &r, &v, 4, &tl) != 0;
+  }
+  CHECK(ok && !bad, "all 17 answered (%d wrong)", bad);
+  CHECK(wait_log(g_ilog, "client 1: " RST " -> ok (status 0) after ", 1000) && count_lines(g_ilog, RST) == 1, "one line for the pipelined RESET");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "client 1 gone", 2000), "the session ended");
+  FILE *f = fopen(g_ilog, "r");
+  char line[1024];
+  long bursts = -1;
+  while (f && fgets(line, sizeof(line), f)) {
+    char *p = strstr(line, "client 1 gone");
+    char *q = p ? strstr(p, " requests (") : NULL;
+    char *w = p ? strstr(p, " replies taken in bursts") : NULL;
+    if (q && w) { while (w > p && w[-1] >= '0' && w[-1] <= '9') w--; bursts = strtol(w, NULL, 10); }
+  }
+  if (f) fclose(f);
+  CHECK(bursts >= 9, "the replies were taken in bursts (%ld)", bursts);
+  stop();
+}
+static void c_reset_joblog_gone(void) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 64; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 16, 32 << 10, 0);
+  ok = ok && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0);
+  CHECK(ok, "64 reads of 32 KB and a RESET sent");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "client 1: " RST, 3000) && wait_log(g_ilog, "not delivered (client gone)", 1000), "the log says the RESET was not delivered");
+  usleep(200000);
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 0 && ms < 10000 && count_lines(g_ilog, RST) == 1, "exactly one line, with a plausible elapsed time (%.1f ms)", ms);
+  stop();
+}
+static void c_reset_joblog_term(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=1500", NULL}, NULL, NULL)) return;
+  int fd = client();
+  CHECK(fd >= 0 && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0), "a RESET sent to a slow server");
+  usleep(150000);
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 5000, &st), "icudad exits on SIGTERM");
+  CHECK(tgc_log_has(g_ilog, "client 1: " RST " not delivered (icudad stopping) after "), "the log says the RESET was not delivered because icudad was stopping");
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 100 && ms < 10000 && count_lines(g_ilog, RST) == 1, "exactly one line, with a plausible elapsed time (%.1f ms)", ms);
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_dead(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=eof", "MOCK_TG_FAULT_AT=1", NULL}, NULL, NULL)) return;
+  int fd = client();
+  CHECK(fd >= 0 && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0), "a RESET sent to a server that dies on it");
+  CHECK(wait_log(g_ilog, "client 1: " RST " not delivered (server failed) after ", 3000), "the log says the RESET was not delivered because the server failed");
+  CHECK(count_lines(g_ilog, RST) == 1, "exactly one line");
   if (fd >= 0) close(fd);
   stop();
 }
@@ -1122,6 +1207,10 @@ static const tcase_t CASES[] = {
   {"pipe_order", c_pipe_order, GREEN, "phase 0 pipelines in order too"},
   {"reset_joblog", c_reset_joblog, RED, "a client RESET is in icudad's log"},
   {"reset_joblog_err", c_reset_joblog_err, RED, "a refused client RESET is in icudad's log with the status"},
+  {"reset_joblog_burst", c_reset_joblog_burst, RED, "a pipelined client RESET is in icudad's log"},
+  {"reset_joblog_gone", c_reset_joblog_gone, RED, "a RESET whose client left is in icudad's log as not delivered"},
+  {"reset_joblog_term", c_reset_joblog_term, RED, "a RESET owed at SIGTERM is in icudad's log as not delivered"},
+  {"reset_joblog_dead", c_reset_joblog_dead, RED, "a RESET the server dies on is in icudad's log as not delivered"},
   {"pipe_eof_next", c_pipe_eof_next, RED, "a pipelined client leaves; the next gets only its own"},
   {"pipe_half_close", c_pipe_half_close, GREEN, "phase 0 answers after a half-close too"},
   {"pipe_drain_clear", c_pipe_drain_clear, RED, "a lot owed at the end: drained before the clear"},

@@ -497,8 +497,18 @@ static int out_flush(int cfd) {
   return rc ? R_CLIENT_GONE : 0;
 }
 
+static uint64_t g_rst_t;
+static void reset_line(const tg_resp_t *r, int delivered) {
+  char st[48];
+  snprintf(st, sizeof(st), r->status ? "error (status %u)" : "ok (status 0)", r->status);
+  say("client %u: client-issued RESET -> %s%s after %.1f ms", g_session, st, delivered ? "" : ", not delivered (client gone)", ms_since(g_rst_t));
+}
+static void reset_lost(uint64_t t0, const char *why) {
+  say("client %u: client-issued RESET not delivered (%s) after %.1f ms", g_session, why, ms_since(t0));
+}
+
 static int out_reply(int cfd, const tg_resp_t *r, const void *tail, size_t tl, int pass) {
-  if (pass < 0 && sizeof(*r) + tl <= OUTBUF - g_outn) {
+  if (!g_rst_t && pass < 0 && sizeof(*r) + tl <= OUTBUF - g_outn) {
     memcpy(g_out + g_outn, r, sizeof(*r));
     if (tl) memcpy(g_out + g_outn + sizeof(*r), tail, tl);
     g_outn += sizeof(*r) + tl;
@@ -510,9 +520,14 @@ static int out_reply(int cfd, const tg_resp_t *r, const void *tail, size_t tl, i
     return 0;
   }
   int rc = out_flush(cfd);
-  if (!rc && pass < 0 && sizeof(*r) + tl <= OUTBUF) return out_reply(cfd, r, tail, tl, -1);
+  if (!rc && !g_rst_t && pass < 0 && sizeof(*r) + tl <= OUTBUF) return out_reply(cfd, r, tail, tl, -1);
   uint64_t dl = tg_deadline_ms(g_client_ms);
-  if (rc || cl_send(cfd, r, sizeof(*r), pass, dl) || cl_send(cfd, tail, tl, -1, dl)) { g_n_dropped += sizeof(*r) + tl; return R_CLIENT_GONE; }
+  if (rc || cl_send(cfd, r, sizeof(*r), pass, dl) || cl_send(cfd, tail, tl, -1, dl)) {
+    g_n_dropped += sizeof(*r) + tl;
+    if (g_rst_t) reset_line(r, 0);
+    return R_CLIENT_GONE;
+  }
+  if (g_rst_t) reset_line(r, 1);
   if (g_stats && g_cur.on) st_delivered(g_cur.in, g_cur.q, g_cur.rep, tg_now_ns());
   return 0;
 }
@@ -536,14 +551,6 @@ static void replied(void) {
 }
 
 
-static void reset_answered(const struct item *it, const tg_resp_t *r) {
-  if (it->kind != I_UP || it->cmd != CMD_RESET) return;
-  if (r->status == 0)
-    say("client %u: client-issued RESET -> ok (status 0) after %.1f ms", g_session, ms_since(it->t_rst));
-  else
-    say("client %u: client-issued RESET -> error (status %u) after %.1f ms", g_session, r->status, ms_since(it->t_rst));
-}
-
 static int deliver_one(int cfd, size_t *took) {
   struct item it = g_q[atomic_load_explicit(&g_qh, memory_order_relaxed) % QMAX];
   *took = 0;
@@ -563,7 +570,6 @@ static int deliver_one(int cfd, size_t *took) {
   if (g_stats) g_cur.in = it.t_in, g_cur.q = it.t_q, g_cur.rep = tg_now_ns(), g_cur.on = 1;
   consumed(&it, 1);
   *took = sizeof(r) + tl;
-  reset_answered(&it, &r);
   if (q.cmd == CMD_MAP_SYSMEM_FD)
     say("MAP_SYSMEM_FD -> status %u, %llu bytes, index %llu", r.status, (unsigned long long)r.resp0, (unsigned long long)r.resp1);
   int refused = tg_conn_state(&g_up, NULL, 0) == TG_CONN_CLOSED;
@@ -574,9 +580,12 @@ static int deliver_one(int cfd, size_t *took) {
     if (pass >= 0) close(pass);
     say("internal: a reply to cmd %u with a %zu-byte tail where cmd %u and %llu bytes were expected; the client is dropped", q.cmd, tl,
         it.cmd, (unsigned long long)want);
+    if (it.t_rst) reset_lost(it.t_rst, "server reply out of step");
     return R_INTERNAL;
   }
+  g_rst_t = it.t_rst;
   rc = out_reply(cfd, &r, g_rbuf, tl, pass);
+  g_rst_t = 0;
   if (pass >= 0) close(pass);
   return refused ? R_UPSTREAM : rc;
 }
@@ -603,10 +612,12 @@ static int burst(int cfd) {
           out[i].q.cmd, out[i].tail_len, it->cmd, (unsigned long long)want);
       return -R_INTERNAL;
     }
+    uint64_t rst = it->t_rst;
     consumed(it, 0);
-    reset_answered(it, &out[i].r);
     replied();
+    g_rst_t = rst;
     int rc = out_reply(cfd, &out[i].r, out[i].tail, out[i].tail_len, -1);
+    g_rst_t = 0;
     if (rc) { room_made(); return -rc; }
   }
   if (n) room_made();
@@ -926,6 +937,13 @@ static int serve_client(int cfd) {
   pthread_join(rt, NULL);
   close(rs.kq);
   int r = atomic_load(&g_r_end);
+  {
+    int e = r > 0 ? r : 0;
+    const char *why = e == R_UPSTREAM || e == R_INTERNAL || rc == R_UPSTREAM || rc == R_INTERNAL ? "server failed"
+                      : e == R_TERM || rc == R_TERM ? "icudad stopping" : "client gone";
+    for (unsigned i = atomic_load(&g_qh); i != atomic_load(&g_qt); i++)
+      if (g_q[i % QMAX].t_rst) reset_lost(g_q[i % QMAX].t_rst, why);
+  }
   if (r == R_UPSTREAM || r == R_INTERNAL) rc = r;
   else if (r == R_CLIENT_GONE && delivers_after(rc) && atomic_load(&g_qt) != atomic_load(&g_qh))
     say("client %u: the replies owed to it after its %s were not delivered (it is gone); the drain drops them", g_session, reason_name(rc));

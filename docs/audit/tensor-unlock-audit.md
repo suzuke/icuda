@@ -247,12 +247,20 @@ repository: `~/icuda-card-logs/icuda-tensor/20261201-235324/`.
 
 Open items:
 
-1. Closed: the stock `SS0` read here, `0x71000104`, is not a discrepancy of this run. macuda's own 2026-11-18 logs show
-   both values before firing on a power-cycled card: `SS0=0x51000104` (`logs/shim-bench-20261118-191805.log`,
+1. Closed as not a discrepancy of this run: the stock `SS0` read here, `0x71000104`. macuda's own 2026-11-18 logs show
+   both values before firing, on a card that opened cold: `SS0=0x51000104` (`logs/shim-bench-20261118-191805.log`,
    `logs/shim-probe-20261118-212503.log`, `logs/shim-probe-20261118-213106.log`) and `SS0=0x71000104`
-   (`logs/archive-worktrees/macuda-tensor-unlock/shim-bench-20261118-193458.log`). Bit 29 varies in the stock state.
-2. Closed: a client-issued RESET is now logged in icudad's joblog, one line per RESET, as
-   `icudad: client N: client-issued RESET -> ok (status 0) after X ms`, or
-   `icudad: client N: client-issued RESET -> error (status S) after X ms` when the server refuses it. The 2026-12-01 run
-   predates this line, so its reset evidence is in the client's stderr only.
+   (`logs/archive-worktrees/macuda-tensor-unlock/shim-bench-20261118-193458.log`). Bit 29 varies in the stock state; why
+   it varies is unknown.
+2. Closed: icudad's joblog now ends every client RESET it forwarded with one line (the cold helper's own RESET is not
+   covered):
+   - `icudad: client N: client-issued RESET -> ok (status 0) after X ms`, or `-> error (status S) after X ms`, once the
+     reply has been sent to the client;
+   - `icudad: client N: client-issued RESET -> ok (status 0), not delivered (client gone) after X ms` when the server
+     answered and sending to the client failed;
+   - `icudad: client N: client-issued RESET not delivered (client gone | icudad stopping | server failed) after X ms`
+     when no reply was taken before the session ended.
+   X runs from icudad queuing the request. A RESET that never reached the batch to the server (the client's session
+   failing first) can be reported as not delivered although the server never saw it. The 2026-12-01 run predates these
+   lines, so its reset evidence is in the client's stderr only.
 3. The human review in item 3 of `docs/import-plan.md` is still open.
