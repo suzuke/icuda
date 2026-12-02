@@ -298,13 +298,15 @@ static int up_connect(void) {
 
 static _Atomic int g_c_end;
 static int delivers_after(int c);
+enum { R_EOF = 1, R_CLIENT_ERR, R_CLIENT_GONE, R_VIOLATION, R_UPSTREAM, R_TERM, R_INTERNAL };
+static int g_send_end;
 
 
 static int wait_client(int fd, short ev, uint64_t deadline, int stoppable, int wfd) {
   for (;;) {
     if (stoppable) {
-      int c = atomic_load(&g_c_end);
-      if (stop_serving() || (c && !delivers_after(c))) return -1;
+      int c = atomic_load(&g_c_end), s = stop_serving();
+      if (s || (c && !delivers_after(c))) { g_send_end = s ? R_TERM : c; return -1; }
     }
     uint64_t now = tg_now_ns();
     if (now >= deadline) return 0;
@@ -342,7 +344,10 @@ static int cl_send_x(int fd, const void *buf, size_t len, int pass, uint64_t dea
   return 0;
 }
 
-static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadline) { return cl_send_x(fd, buf, len, pass, deadline, 1, g_ctl[0]); }
+static int cl_send(int fd, const void *buf, size_t len, int pass, uint64_t deadline) {
+  g_send_end = R_CLIENT_GONE;
+  return cl_send_x(fd, buf, len, pass, deadline, 1, g_ctl[0]);
+}
 static void client_socket(int cfd) {
   int one = 1, lowat = 2048;
   setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -383,7 +388,6 @@ static void refuse_client(int cfd) {
 }
 
 
-enum { R_EOF = 1, R_CLIENT_ERR, R_CLIENT_GONE, R_VIOLATION, R_UPSTREAM, R_TERM, R_INTERNAL };
 static const char *reason_name(int r) {
   switch (r) {
   case R_EOF: return "end of file";
@@ -498,13 +502,17 @@ static int out_flush(int cfd) {
 }
 
 static uint64_t g_rst_t;
-static void reset_line(const tg_resp_t *r, int delivered) {
-  char st[48];
-  snprintf(st, sizeof(st), r->status ? "error (status %u)" : "ok (status 0)", r->status);
-  say("client %u: client-issued RESET -> %s%s after %.1f ms", g_session, st, delivered ? "" : ", not delivered (client gone)", ms_since(g_rst_t));
+static const char *lost_why(int e) {
+  return e == R_TERM ? "icudad stopping" : e == R_UPSTREAM ? "server failed" : e == R_INTERNAL ? "icudad internal error" : "client gone";
 }
-static void reset_lost(uint64_t t0, const char *why) {
-  say("client %u: client-issued RESET not delivered (%s) after %.1f ms", g_session, why, ms_since(t0));
+static void reset_line(const tg_resp_t *r, int delivered) {
+  char st[48], nd[64] = "";
+  snprintf(st, sizeof(st), r->status ? "error (status %u)" : "ok (status 0)", r->status);
+  if (!delivered) snprintf(nd, sizeof(nd), ", not delivered (%s)", lost_why(g_send_end));
+  say("client %u: client-issued RESET -> %s%s after %.1f ms", g_session, st, nd, ms_since(g_rst_t));
+}
+static void reset_lost(uint64_t t0, const char *why, int unsent) {
+  say("client %u: client-issued RESET %s (%s) after %.1f ms", g_session, unsent ? "never sent to the server" : "not delivered", why, ms_since(t0));
 }
 
 static int out_reply(int cfd, const tg_resp_t *r, const void *tail, size_t tl, int pass) {
@@ -580,7 +588,7 @@ static int deliver_one(int cfd, size_t *took) {
     if (pass >= 0) close(pass);
     say("internal: a reply to cmd %u with a %zu-byte tail where cmd %u and %llu bytes were expected; the client is dropped", q.cmd, tl,
         it.cmd, (unsigned long long)want);
-    if (it.t_rst) reset_lost(it.t_rst, "server reply out of step");
+    if (it.t_rst) reset_lost(it.t_rst, lost_why(R_INTERNAL), 0);
     return R_INTERNAL;
   }
   g_rst_t = it.t_rst;
@@ -593,6 +601,7 @@ static int deliver_one(int cfd, size_t *took) {
 static int delivers_after(int c) { return c == R_EOF || c == R_CLIENT_ERR || c == R_VIOLATION; }
 
 
+static int g_r_why;
 static uint8_t g_burst[32 << 10];
 static int burst(int cfd) {
   tg_reply_t out[TG_BATCH_N];
@@ -648,7 +657,7 @@ static void *reply_side(void *arg) {
     if (stop_serving() && !c) c = R_TERM;
     if (h == t || (c && !delivers_after(c))) {
       if ((rc = out_flush(cfd))) break;
-      if (c && (h == t || !delivers_after(c))) break;
+      if (c && (h == t || !delivers_after(c))) { g_r_why = c; break; }
 
       struct kevent ev[2];
       struct timespec ts = {.tv_sec = 0, .tv_nsec = TICK_MS * 1000000L};
@@ -706,14 +715,20 @@ static void *reply_side(void *arg) {
 }
 
 
+static unsigned g_unsent;
+static int g_unsent_cut;
+static uint64_t g_rst_drop;
 static int batch_flush(void) {
   if (!g_bn) return 0;
   unsigned n = g_bn, sent = 0;
   g_bn = 0;
   g_bwire = g_bpay = 0;
   int rc = tg_send_batch(&g_up, g_bq, g_bp, n, &sent, tg_deadline_ms(g_up_ms));
-  if (rc == 0) return 0;
+  if (rc == 0) { g_unsent = 0; return 0; }
   if (rc != TG_E_DEAD) { say("internal: a batch of %u requests refused by the engine (rc %d); nothing of it sent", n, rc); return R_INTERNAL; }
+  g_unsent = 0;
+  for (unsigned i = sent; i < n; i++) g_unsent += tg_req_answered(g_bq[i].cmd);
+  g_unsent_cut = sent < n && tg_req_answered(g_bq[sent].cmd);
   const tg_req_t *q = &g_bq[sent < n ? sent : n - 1];
   if (sent < n) keep_cut(q, g_bp[sent], q->cmd == CMD_MMIO_WRITE ? q->arg1 : 0);
   up_failed(q->cmd, rc);
@@ -757,6 +772,7 @@ static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint6
 
 static int dispatch(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
   int rc;
+  uint64_t t0 = q->cmd == CMD_RESET ? tg_now_ns() : 0;
   note_request(q);
   g_sess_forwarded++;
   uint64_t wire = sizeof(tg_req_t) + pay;
@@ -775,9 +791,9 @@ static int dispatch(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
     budget = sizeof(tg_resp_t) + cap;
     if (q->cmd == CMD_MAP_SYSMEM_FD) g_sess_dma++;
   }
-  if ((rc = room(budget))) return rc;
-  if (g_bn == TG_BATCH_N || g_bwire + wire > TG_BATCH_MAX) {
-    if ((rc = batch_flush())) return rc;
+  if ((rc = room(budget)) || ((g_bn == TG_BATCH_N || g_bwire + wire > TG_BATCH_MAX) && (rc = batch_flush()))) {
+    g_rst_drop = t0;
+    return rc;
   }
   g_bq[g_bn] = *q;
   g_bp[g_bn] = NULL;
@@ -788,7 +804,10 @@ static int dispatch(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
   }
   g_bn++;
   g_bwire += (size_t)wire;
-  if (budget) q_push(I_UP, q->cmd, q->cmd == CMD_MMIO_READ ? q->arg1 : 0, cap, budget);
+  if (budget) {
+    q_push(I_UP, q->cmd, q->cmd == CMD_MMIO_READ ? q->arg1 : 0, cap, budget);
+    g_unsent++;
+  }
   return 0;
 }
 
@@ -827,6 +846,11 @@ static int serve_client(int cfd) {
   g_bn = 0;
   g_bwire = g_bpay = g_outn = 0;
   g_npend = 0;
+  g_unsent = 0;
+  g_unsent_cut = 0;
+  g_rst_drop = 0;
+  g_r_why = 0;
+  g_send_end = 0;
   g_t_sess = tg_now_ns();
   if (g_stats) {
     for (unsigned i = 0; i < ST_CMDS; i++) atomic_store(&g_st_n[i], 0), atomic_store(&g_st_b[i], 0);
@@ -938,11 +962,14 @@ static int serve_client(int cfd) {
   close(rs.kq);
   int r = atomic_load(&g_r_end);
   {
-    int e = r > 0 ? r : 0;
-    const char *why = e == R_UPSTREAM || e == R_INTERNAL || rc == R_UPSTREAM || rc == R_INTERNAL ? "server failed"
-                      : e == R_TERM || rc == R_TERM ? "icudad stopping" : "client gone";
-    for (unsigned i = atomic_load(&g_qh); i != atomic_load(&g_qt); i++)
-      if (g_q[i % QMAX].t_rst) reset_lost(g_q[i % QMAX].t_rst, why);
+    const char *why = lost_why(r > 0 ? (r == R_CLIENT_GONE ? g_send_end : r) : g_r_why);
+    unsigned h = atomic_load(&g_qh), t = atomic_load(&g_qt), from = t, left = g_unsent;
+    tg_progress_t p;
+    if (left && g_unsent_cut && !tg_conn_progress(&g_up, &p) && p.send_partial) left--;
+    for (; from != h && left; from--) left -= g_q[(from - 1) % QMAX].kind == I_UP;
+    for (unsigned i = h; i != t; i++)
+      if (g_q[i % QMAX].t_rst) reset_lost(g_q[i % QMAX].t_rst, why, i - h >= from - h);
+    if (g_rst_drop) reset_lost(g_rst_drop, why, 1);
   }
   if (r == R_UPSTREAM || r == R_INTERNAL) rc = r;
   else if (r == R_CLIENT_GONE && delivers_after(rc) && atomic_load(&g_qt) != atomic_load(&g_qh))

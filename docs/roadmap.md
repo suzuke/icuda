@@ -123,11 +123,14 @@ macuda checkout runs a model.
   2026-12-01 and reproduced it: 1.090x / 1.459x / 1.450x at 2048³ / 4096³ / 8192³, 14 steps valid, no fault lines
   ([audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md)). The stock `SS0` difference is closed as not a discrepancy of this run: macuda's own
   2026-11-18 logs show both `0x51000104` and `0x71000104` before firing, on a card that opened cold, so bit 29 varies in
-  the stock state; why it varies is unknown. icudad's joblog now ends every client RESET it forwarded with one line:
-  `icudad: client N: client-issued RESET -> ok (status 0) after X ms` or `-> error (status S) after X ms` when the reply
-  reached the client, `... -> ok (status 0), not delivered (client gone) after X ms` when the server answered but the
-  client was gone, and `icudad: client N: client-issued RESET not delivered (client gone | icudad stopping | server
-  failed) after X ms` when no reply was taken. The cold helper's own RESET is not logged by this line. Open: the human review above.
+  the stock state; why it varies is unknown. icudad's joblog ends every client RESET it takes up with exactly one line:
+  `icudad: client N: client-issued RESET -> ok (status 0) after X ms` or `-> error (status S) after X ms` (written to the
+  client), `-> ok (status 0), not delivered (REASON) after X ms` or `-> error (status S), not delivered (REASON) after X
+  ms` (reply taken, writing it to the client failed), `not delivered (REASON) after X ms` (sent to the server, the
+  session ended before its reply reached the client) or `never sent to the server (REASON) after X ms`. REASON is
+  `client gone`, `icudad stopping`, `server failed` or `icudad internal error`. The cold helper's own RESET is not
+  logged by this line. The full meanings, and the two untested paths (`icudad internal error`, and `never sent` after a
+  batch cut mid-send), are in the audit's open items. Open: the human review above.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
   which, so each new program starts with an offline link and coverage run.
   Coverage read 2026-11-25 for `llama-server` and `test-backend-ops` (by reading source and symbols; nothing run):

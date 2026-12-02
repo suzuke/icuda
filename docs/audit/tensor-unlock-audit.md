@@ -252,15 +252,39 @@ Open items:
    `logs/shim-probe-20261118-212503.log`, `logs/shim-probe-20261118-213106.log`) and `SS0=0x71000104`
    (`logs/archive-worktrees/macuda-tensor-unlock/shim-bench-20261118-193458.log`). Bit 29 varies in the stock state; why
    it varies is unknown.
-2. Closed: icudad's joblog now ends every client RESET it forwarded with one line (the cold helper's own RESET is not
-   covered):
-   - `icudad: client N: client-issued RESET -> ok (status 0) after X ms`, or `-> error (status S) after X ms`, once the
-     reply has been sent to the client;
-   - `icudad: client N: client-issued RESET -> ok (status 0), not delivered (client gone) after X ms` when the server
-     answered and sending to the client failed;
-   - `icudad: client N: client-issued RESET not delivered (client gone | icudad stopping | server failed) after X ms`
-     when no reply was taken before the session ended.
-   X runs from icudad queuing the request. A RESET that never reached the batch to the server (the client's session
-   failing first) can be reported as not delivered although the server never saw it. The 2026-12-01 run predates these
-   lines, so its reset evidence is in the client's stderr only.
+2. Closed: icudad's joblog ends every client RESET it takes up (a whole request that passed its checks) with exactly
+   one line. The cold helper's own RESET is not covered, and a RESET the client cut mid-message is never taken up, so it
+   gets no such line. The four forms:
+   - `icudad: client N: client-issued RESET -> ok (status 0) after X ms`, or `... -> error (status S) after X ms`: the
+     server's reply was written to the client's socket.
+   - `icudad: client N: client-issued RESET -> ok (status 0), not delivered (REASON) after X ms`, or
+     `... -> error (status S), not delivered (REASON) after X ms`: icudad took the server's reply, and writing it to the
+     client failed.
+   - `icudad: client N: client-issued RESET not delivered (REASON) after X ms`: the request went to the server (a
+     request cut mid-send counts: the drain after the session finishes sending it), and the session ended before its
+     reply was written to the client. This does not mean no reply was read: a burst reads several replies at once and
+     can stop before passing this one on, and a reply out of step with icudad's queue is read and dropped.
+   - `icudad: client N: client-issued RESET never sent to the server (REASON) after X ms`: no byte of the request went
+     to the server. The session ended while the request waited in icudad's unsent batch, behind the cut point of a
+     batch whose send failed, or before it joined a batch (waiting for room in icudad's queue, or the batch ahead of it
+     failing).
+
+   REASON is one of:
+   - `client gone`: the client closed, a write to it failed, or it took no reply for `ICUDAD_CLIENT_MS`.
+   - `icudad stopping`: icudad was asked to exit (a signal, or its supervisor exiting).
+   - `server failed`: the upstream call failed, broke contract, or the server ended the stream.
+   - `icudad internal error`: icudad's own failure (out of memory, the engine refusing a batch, kevent failing, or a reply
+     out of step with icudad's queue).
+
+   REASON names why the session stopped passing replies on, so RESETs queued behind the first failure carry the same
+   reason. When two causes race (a signal landing as the server fails), the line names the one icudad acted on first.
+   X runs from icudad taking the request up. owntest's `reset_joblog*` cases pin each of the four forms and the reasons
+   `client gone`, `icudad stopping` and `server failed`. Two paths have no test because no fake reaches them reliably:
+   - `icudad internal error`: the engine checks every reply against its own record of the request (`common/tg.h`
+     `tg_resp_check`), so the out-of-step check cannot fire from the server. The other causes need an allocation failure,
+     a kernel failure, or an engine refusal that icudad's own limits rule out.
+   - `never sent to the server` after a batch cut mid-send: a batch is at most 2 KB, and the socket would have to
+     break partway through writing it.
+
+   The 2026-12-01 run predates these lines, so its reset evidence is in the client's stderr only.
 3. The human review in item 3 of `docs/import-plan.md` is still open.
