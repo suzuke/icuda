@@ -120,7 +120,21 @@ shim        libcudart / libcublas compatible layer, statically linked into the a
 icuda       thin CLI over the scripts: doctor, run, serve, sd, bench, version (quiesce, smi, install not written)
 ```
 
-Licence: MIT for the default build. The optional tensor unlock module is GPL-2.0-only; see [NOTICE](NOTICE).
+## Licence
+
+The repository is MIT-licensed ([LICENSE](LICENSE)), with one exception: the optional tensor unlock module is
+GPL-2.0-only ([LICENSES/GPL-2.0-only.txt](LICENSES/GPL-2.0-only.txt)). It is a port of
+[physicsdolphin/nv-uefi-unlocker](https://github.com/physicsdolphin/nv-uefi-unlocker), and these four files carry
+`SPDX-License-Identifier: GPL-2.0-only`:
+
+- `libicuda/src/bringup/tensor_unlock.c`
+- `libicuda/src/bringup/tensor_unlock.h`
+- `libicuda/src/bringup/tensor_unlock_state.h`
+- `libicuda/test/drv/test_tensor_unlock_state.c`
+
+The default build leaves the module out, so its output contains no GPL code. A build with `TENSOR_UNLOCK=1` links
+the module in; GPL-2.0's conditions apply when a binary from such a build is distributed, including offering its
+source. Third-party notices, including the other upstream licences, are in [NOTICE](NOTICE).
 
 ## GA10x tensor unlock (optional)
 
