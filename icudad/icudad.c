@@ -505,14 +505,20 @@ static uint64_t g_rst_t;
 static const char *lost_why(int e) {
   return e == R_TERM ? "icudad stopping" : e == R_UPSTREAM ? "server failed" : e == R_INTERNAL ? "icudad internal error" : "client gone";
 }
+static const char *reset_who(char *b, size_t n) {
+  if (g_cold_active) snprintf(b, n, "cold helper: RESET");
+  else snprintf(b, n, "client %u: client-issued RESET", g_session);
+  return b;
+}
 static void reset_line(const tg_resp_t *r, int delivered) {
-  char st[48], nd[64] = "";
+  char who[64], st[48], nd[64] = "";
   snprintf(st, sizeof(st), r->status ? "error (status %u)" : "ok (status 0)", r->status);
   if (!delivered) snprintf(nd, sizeof(nd), ", not delivered (%s)", lost_why(g_send_end));
-  say("client %u: client-issued RESET -> %s%s after %.1f ms", g_session, st, nd, ms_since(g_rst_t));
+  say("%s -> %s%s after %.1f ms", reset_who(who, sizeof(who)), st, nd, ms_since(g_rst_t));
 }
 static void reset_lost(uint64_t t0, const char *why, int unsent) {
-  say("client %u: client-issued RESET %s (%s) after %.1f ms", g_session, unsent ? "never sent to the server" : "not delivered", why, ms_since(t0));
+  char who[64];
+  say("%s %s (%s) after %.1f ms", reset_who(who, sizeof(who)), unsent ? "never sent to the server" : "not delivered", why, ms_since(t0));
 }
 
 static int out_reply(int cfd, const tg_resp_t *r, const void *tail, size_t tl, int pass) {
@@ -756,12 +762,12 @@ static int room(uint64_t budget) {
     pthread_mutex_unlock(&g_mx);
   }
 }
-static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint64_t budget) {
+static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint64_t budget, uint64_t t_rst) {
   unsigned t = atomic_load_explicit(&g_qt, memory_order_relaxed);
   uint64_t deadline = tg_deadline_ms(g_up_ms);
   g_q[t % QMAX] = (struct item){.kind = kind, .cmd = cmd, .rlen = rlen, .cap = cap, .budget = budget, .deadline = deadline,
                                 .t_in = g_t_in, .t_q = deadline - g_up_ms * 1000000u,
-                                .t_rst = kind == I_UP && cmd == CMD_RESET ? tg_now_ns() : 0};
+                                .t_rst = t_rst};
   if (kind == I_UP) {
     atomic_fetch_add(&g_up_in, 1);
     atomic_fetch_add(&g_bytes_in, budget);
@@ -805,7 +811,7 @@ static int dispatch(const tg_req_t *q, const uint8_t *payload, uint64_t pay) {
   g_bn++;
   g_bwire += (size_t)wire;
   if (budget) {
-    q_push(I_UP, q->cmd, q->cmd == CMD_MMIO_READ ? q->arg1 : 0, cap, budget);
+    q_push(I_UP, q->cmd, q->cmd == CMD_MMIO_READ ? q->arg1 : 0, cap, budget, t0);
     g_unsent++;
   }
   return 0;
@@ -817,7 +823,7 @@ static int answer_unknown(const tg_req_t *q) {
   say("command %u is not one server.c handles; answered status 1 here, nothing forwarded", q->cmd);
   int rc = room(0);
   if (rc) return rc;
-  q_push(I_LOCAL, q->cmd, 0, 0, 0);
+  q_push(I_LOCAL, q->cmd, 0, 0, 0, 0);
   ctl_wake();
   return 0;
 }

@@ -207,7 +207,7 @@ test-own-crash: all
 	bash test/own-crash-test.sh $(B)
 
 OWN_PREV := c9bf8b1
-OWN_RED := term_wedged_cut readonly_wedged_cut reply_side_end recycle_defer recycle_confirm recycle_queued_refuse recycle_queued_term confirm_start reset_joblog reset_joblog_err reset_joblog_burst reset_joblog_gone reset_joblog_term reset_joblog_dead reset_joblog_held_term reset_joblog_held_gone reset_joblog_unsent
+OWN_RED := term_wedged_cut readonly_wedged_cut reply_side_end recycle_defer recycle_confirm recycle_queued_refuse recycle_queued_term confirm_start reset_joblog reset_joblog_err reset_joblog_burst reset_joblog_gone reset_joblog_term reset_joblog_dead reset_joblog_held_term reset_joblog_held_gone reset_joblog_unsent reset_joblog_unsent_batch reset_joblog_cold
 $(B)/icudad-prev: | $(B)
 	rm -rf $(B)/icudad-prev.src && mkdir -p $(B)/icudad-prev.src/icudad $(B)/icudad-prev.src/common
 	git show $(OWN_PREV):icudad/icudad.c > $(B)/icudad-prev.src/icudad/icudad.c

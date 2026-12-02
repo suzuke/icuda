@@ -252,39 +252,51 @@ Open items:
    `logs/shim-probe-20261118-212503.log`, `logs/shim-probe-20261118-213106.log`) and `SS0=0x71000104`
    (`logs/archive-worktrees/macuda-tensor-unlock/shim-bench-20261118-193458.log`). Bit 29 varies in the stock state; why
    it varies is unknown.
-2. Closed: icudad's joblog ends every client RESET it takes up (a whole request that passed its checks) with exactly
-   one line. The cold helper's own RESET is not covered, and a RESET the client cut mid-message is never taken up, so it
-   gets no such line. The four forms:
-   - `icudad: client N: client-issued RESET -> ok (status 0) after X ms`, or `... -> error (status S) after X ms`: the
-     server's reply was written to the client's socket.
-   - `icudad: client N: client-issued RESET -> ok (status 0), not delivered (REASON) after X ms`, or
-     `... -> error (status S), not delivered (REASON) after X ms`: icudad took the server's reply, and writing it to the
-     client failed.
-   - `icudad: client N: client-issued RESET not delivered (REASON) after X ms`: the request went to the server (a
-     request cut mid-send counts: the drain after the session finishes sending it), and the session ended before its
-     reply was written to the client. This does not mean no reply was read: a burst reads several replies at once and
-     can stop before passing this one on, and a reply out of step with icudad's queue is read and dropped.
-   - `icudad: client N: client-issued RESET never sent to the server (REASON) after X ms`: no byte of the request went
-     to the server. The session ended while the request waited in icudad's unsent batch, behind the cut point of a
-     batch whose send failed, or before it joined a batch (waiting for room in icudad's queue, or the batch ahead of it
-     failing).
+2. Closed: icudad's joblog ends every RESET it takes up (a whole request that passed its checks) with exactly one line,
+   for a client's RESET and for the cold helper's alike. A RESET refused before forwarding gets no RESET line: one in
+   `--readonly` mode, one that fails `tg_req_check`, one sent by a client that icudad refuses (WEDGED, queued, or
+   while the cold helper runs), and one the client cut mid-message. The four forms, where WHO is
+   `client N: client-issued RESET` for client N and `cold helper: RESET` in the cold helper's session:
+   - `icudad: WHO -> ok (status 0) after X ms`, or `icudad: WHO -> error (status S) after X ms`: the server's reply was
+     written to the requester's socket.
+   - `icudad: WHO -> ok (status 0), not delivered (REASON) after X ms`, or
+     `icudad: WHO -> error (status S), not delivered (REASON) after X ms`: icudad took the server's reply, and writing
+     it to the requester failed.
+   - `icudad: WHO not delivered (REASON) after X ms`: the request went to the server (a request cut mid-send counts:
+     the drain after the session finishes sending it), and the session ended before its reply was written to the
+     requester. This does not mean no reply was read: a burst reads several replies at once and can stop before
+     passing this one on, and a reply out of step with icudad's queue is read and dropped.
+   - `icudad: WHO never sent to the server (REASON) after X ms`: no byte of the request went to the server. The session
+     ended while the request waited in icudad's unsent batch, in a batch whose send failed before reaching it,
+     or before it joined a batch (waiting for room in icudad's queue, or the batch ahead of it failing).
 
-   REASON is one of:
-   - `client gone`: the client closed, a write to it failed, or it took no reply for `ICUDAD_CLIENT_MS`.
-   - `icudad stopping`: icudad was asked to exit (a signal, or its supervisor exiting).
+   For example, the cold helper's reset with resident firmware logs `icudad: cold helper: RESET -> ok (status 0) after X
+   ms`. REASON is one of:
+   - `client gone`: the requester closed, a write to it failed, it took no reply for `ICUDAD_CLIENT_MS`, or polling
+     its socket failed. In the cold helper's session the requester is the helper.
+   - `icudad stopping`: icudad was asked to exit (a signal, or its supervisor exiting). A cold helper's session is not
+     stopped this way, so its lines never carry this reason.
    - `server failed`: the upstream call failed, broke contract, or the server ended the stream.
    - `icudad internal error`: icudad's own failure (out of memory, the engine refusing a batch, kevent failing, or a reply
      out of step with icudad's queue).
 
    REASON names why the session stopped passing replies on, so RESETs queued behind the first failure carry the same
-   reason. When two causes race (a signal landing as the server fails), the line names the one icudad acted on first.
-   X runs from icudad taking the request up. owntest's `reset_joblog*` cases pin each of the four forms and the reasons
-   `client gone`, `icudad stopping` and `server failed`. Two paths have no test because no fake reaches them reliably:
+   reason. When causes coincide, the line names one of them, not necessarily the first: a write to the requester that
+   is waiting for room reports `icudad stopping` once an exit has been asked for, even if the server or the requester
+   failed at the same time. Otherwise it is the cause that ended the reply side; when the reading side ended first, that
+   is the reading side's cause. X runs from icudad taking the request up (the start of its dispatch), for every
+   form. owntest's `reset_joblog*` cases pin each of the four forms, the cold helper's attribution, and the reasons
+   `client gone`, `icudad stopping` and `server failed`; `never sent to the server` is pinned both for a request
+   waiting for room (`reset_joblog_unsent`) and for one in a batch whose send failed before any byte left
+   (`reset_joblog_unsent_batch`). Three paths have no test because no fake reaches them reliably:
    - `icudad internal error`: the engine checks every reply against its own record of the request (`common/tg.h`
      `tg_resp_check`), so the out-of-step check cannot fire from the server. The other causes need an allocation failure,
      a kernel failure, or an engine refusal that icudad's own limits rule out.
    - `never sent to the server` after a batch cut mid-send: a batch is at most 2 KB, and the socket would have to
      break partway through writing it.
+   - `never sent to the server` for a request still in a batch icudad never tried to send. The session must end
+     between two messages of one client read, which only an exit request arriving in that window does (icudad checks
+     for one before each message and flushes the batch at the end of every read).
 
    The 2026-12-01 run predates these lines, so its reset evidence is in the client's stderr only.
 3. The human review in item 3 of `docs/import-plan.md` is still open.
