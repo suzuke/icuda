@@ -295,8 +295,9 @@ Open items:
    - `never sent to the server` after a batch cut mid-send: a batch is at most 2 KB, and the socket would have to
      break partway through writing it.
    - `never sent to the server` for a request still in a batch icudad never tried to send. The session must end
-     between two messages of one client read, which only an exit request arriving in that window does (icudad checks
-     for one before each message and flushes the batch at the end of every read).
+     after the RESET joins the batch and before the end of that client read flushes it: an exit request arriving
+     between two messages, or a later message of the same read finding the reply side already ended (client gone,
+     server failed or internal error; `room()` returns without flushing), or a failure growing the read buffer.
 
    The 2026-12-01 run predates these lines, so its reset evidence is in the client's stderr only.
 3. The human review in item 3 of `docs/import-plan.md` is still open.

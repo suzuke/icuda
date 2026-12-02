@@ -131,7 +131,10 @@ macuda checkout runs a model.
   reached the requester) or `icudad: WHO never sent to the server (REASON) after X ms`. REASON is `client gone`,
   `icudad stopping`, `server failed` or `icudad internal error`. A RESET refused before forwarding (readonly mode, a
   failed request check, a refused client, a message cut short) gets no RESET line. The full meanings, and the three
-  untested paths, are in the audit's open items. Open: the human review above.
+  untested paths, are in the audit's open items. Test debt from the 2026-12-02 review: `OWN_RED` measures
+  `reset_joblog_cold` against `OWN_PREV`, which has no `--cold-helper` option, so that case goes red at startup rather
+  than at the attribution check (the check itself was shown red against cd38c00); test-tsan's case list has no
+  `reset_joblog*` case. Open: the human review above.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
   which, so each new program starts with an offline link and coverage run.
   Coverage read 2026-11-25 for `llama-server` and `test-backend-ops` (by reading source and symbols; nothing run):

@@ -385,7 +385,7 @@ test-readonly: all
 	bash test/readonly-script-test.sh $(B)
 
 
-test-own-isolation: $(B)/icudad $(B)/mock_tg $(B)/owntest
+test-own-isolation: $(B)/icudad $(B)/mock_tg $(B)/owntest $(B)/cold-fake
 	bash test/own-isolation.sh $(B)
 
 test-card-mock: all
