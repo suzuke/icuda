@@ -121,9 +121,20 @@ macuda checkout runs a model.
   CPU (support.md). Tensor unlock was measured on this card with macuda on
   2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) ran on the card on
   2026-12-01 and reproduced it: 1.090x / 1.459x / 1.450x at 2048³ / 4096³ / 8192³, 14 steps valid, no fault lines
-  ([audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md)). Open: the stock `SS0` read (`0x71000104`) differs
-  from macuda's `0x51000104` after a power cycle, cause unknown; the client-issued RESET is not in icudad's joblog;
-  the human review above.
+  ([audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md)). The stock `SS0` difference is closed as not a discrepancy of this run: macuda's own
+  2026-11-18 logs show both `0x51000104` and `0x71000104` before firing, on a card that opened cold, so bit 29 varies in
+  the stock state; why it varies is unknown. icudad's joblog ends every RESET it takes up with exactly one line, WHO being
+  `client N: client-issued RESET` or, in the cold helper's session, `cold helper: RESET`: `icudad: WHO -> ok (status 0)
+  after X ms` or `-> error (status S) after X ms` (written to the requester), `-> ok (status 0), not delivered (REASON)
+  after X ms` or `-> error (status S), not delivered (REASON) after X ms` (reply taken, writing it to the requester
+  failed), `icudad: WHO not delivered (REASON) after X ms` (sent to the server, the session ended before its reply
+  reached the requester) or `icudad: WHO never sent to the server (REASON) after X ms`. REASON is `client gone`,
+  `icudad stopping`, `server failed` or `icudad internal error`. A RESET refused before forwarding (readonly mode, a
+  failed request check, a refused client, a message cut short) gets no RESET line. The full meanings, and the three
+  untested paths, are in the audit's open items. Test debt from the 2026-12-02 review: `OWN_RED` measures
+  `reset_joblog_cold` against `OWN_PREV`, which has no `--cold-helper` option, so that case goes red at startup rather
+  than at the attribution check (the check itself was shown red against cd38c00); test-tsan's case list has no
+  `reset_joblog*` case. Open: the human review above.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
   which, so each new program starts with an offline link and coverage run.
   Coverage read 2026-11-25 for `llama-server` and `test-backend-ops` (by reading source and symbols; nothing run):

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -20,7 +21,7 @@
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 
-static char g_dir[256], g_mock[600], g_icudad[600];
+static char g_dir[256], g_mock[600], g_icudad[600], g_cold[600];
 static int g_old;
 static tgc_proc_t g_mp, g_ip;
 static char g_sock[400], g_mlog[400], g_isock[400], g_ilog[400];
@@ -112,8 +113,12 @@ static int start(const char *const menv[], const char *const ienv[], const char 
   putenv("ICUDAD_RETRY_MS=200");
   putenv("ICUDAD_RETRY_MAX_MS=400");
   for (int i = 0; ienv && ienv[i]; i++) putenv((char *)ienv[i]);
-  int rc = extra ? tgc_spawn(&g_ip, g_ilog, (char *[]){g_icudad, (char *)extra, "--listen", g_isock, "--upstream", g_sock, NULL})
-                 : tgc_spawn(&g_ip, g_ilog, (char *[]){g_icudad, "--listen", g_isock, "--upstream", g_sock, NULL});
+  char *argv[9] = {g_icudad, "--listen", g_isock, "--upstream", g_sock};
+  int na = 5;
+  if (extra && !strcmp(extra, "--cold-helper")) argv[na++] = (char *)extra, argv[na++] = g_cold;
+  else if (extra) argv[na++] = (char *)extra;
+  argv[na] = NULL;
+  int rc = tgc_spawn(&g_ip, g_ilog, argv);
   if (rc || tgc_wait_path(g_isock, 5000)) {
     CHECK(0, "icudad started");
     return -1;
@@ -562,6 +567,194 @@ static void c_pipe_order(void) {
     bad += tgc_take(fd, 8, 0, &r, m, sizeof(m), &tl) != 1 || tl || r.resp0;
   }
   CHECK(ok && !bad, "every reply in order with its own value (%d wrong)", bad);
+  if (fd >= 0) close(fd);
+  stop();
+}
+
+static double line_ms(const char *log, const char *needle) {
+  FILE *f = fopen(log, "r");
+  if (!f) return -1;
+  char line[1024];
+  double v = -1;
+  while (fgets(line, sizeof(line), f)) {
+    char *p = strstr(line, needle);
+    if (p && (p = strstr(p, " after "))) v = strtod(p + 7, NULL);
+  }
+  fclose(f);
+  return v;
+}
+#define RST "client-issued RESET"
+static void c_reset_joblog(void) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
+  int fd = client();
+  tg_resp_t r;
+  int ok = fd >= 0 && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0;
+  CHECK(ok, "the client's RESET is answered ok");
+  CHECK(wait_log(g_ilog, "client 1: " RST " -> ok (status 0) after ", 1000), "icudad's log says client 1's RESET was answered ok");
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 0 && ms < 10000, "with a plausible elapsed time (%.1f ms)", ms);
+  CHECK(cfg_read0(fd) && count_lines(g_ilog, RST) == 1, "one RESET, one line; another command adds none");
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_err(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=40", NULL}, NULL, NULL)) return;
+  int fd = client();
+  tg_resp_t r;
+  char m[64];
+  size_t tl = 0;
+  int ok = fd >= 0 && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, m, sizeof(m), &tl, NULL) == 1;
+  CHECK(ok, "the client's RESET is refused by the server");
+  CHECK(wait_log(g_ilog, "client 1: " RST " -> error (status 1) after ", 1000), "icudad's log carries the server's status");
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 0 && ms < 10000 && count_lines(g_ilog, RST) == 1, "exactly one line, with a plausible elapsed time (%.1f ms)", ms);
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_burst(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=300", NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 8; i++) ok = !tgc_send_req(fd, CMD_CFG_READ, 0, 0, 4, 0);
+  ok = ok && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0);
+  for (int i = 0; ok && i < 8; i++) ok = !tgc_send_req(fd, CMD_CFG_READ, 0, 0, 4, 0);
+  CHECK(ok, "8 config reads, a RESET and 8 config reads pipelined, every reply without a tail");
+  int bad = 0;
+  for (int i = 0; ok && i < 17; i++) {
+    tg_resp_t r;
+    size_t tl = 0;
+    bad += tgc_take(fd, i == 8 ? CMD_RESET : CMD_CFG_READ, 4, &r, NULL, 0, &tl) != 0 || r.resp0 != (i == 8 ? 0 : ID);
+  }
+  CHECK(ok && !bad, "all 17 answered (%d wrong)", bad);
+  CHECK(wait_log(g_ilog, "client 1: " RST " -> ok (status 0) after ", 1000) && count_lines(g_ilog, RST) == 1, "one line for the pipelined RESET");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "client 1 gone", 2000), "the session ended");
+  FILE *f = fopen(g_ilog, "r");
+  char line[1024];
+  long bursts = -1;
+  while (f && fgets(line, sizeof(line), f)) {
+    char *p = strstr(line, "client 1 gone");
+    char *q = p ? strstr(p, " requests (") : NULL;
+    char *w = p ? strstr(p, " replies taken in bursts") : NULL;
+    if (q && w) { while (w > p && w[-1] >= '0' && w[-1] <= '9') w--; bursts = strtol(w, NULL, 10); }
+  }
+  if (f) fclose(f);
+  CHECK(bursts >= 15, "only the session's first reply and the last were taken outside a burst (%ld of 17 in bursts)", bursts);
+  stop();
+}
+static void c_reset_joblog_gone(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=300", NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 64; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 16, 32 << 10, 0);
+  ok = ok && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0);
+  CHECK(ok, "64 reads of 32 KB and a RESET sent to a slow server");
+  if (fd >= 0) close(fd);
+  CHECK(wait_log(g_ilog, "client 1: " RST " not delivered (client gone) after ", 3000),
+        "the RESET's reply was never taken: the client was gone before the first reply, which is larger than a burst takes");
+  usleep(200000);
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 0 && ms < 10000 && count_lines(g_ilog, RST) == 1 && count_lines(g_ilog, ", not delivered") == 0,
+        "exactly one line, of that form, with a plausible elapsed time (%.1f ms)", ms);
+  stop();
+}
+static void reset_behind_full(int term) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  uint64_t big = 1u << 20, cap = 8u << 20, last = big - 2000 - 8 * sizeof(tg_resp_t);
+  int sb = 0;
+  socklen_t sl = sizeof(sb);
+  CHECK(fd >= 0 && !getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, &sl) && (uint64_t)sb == cap, "a client socket holds %d bytes (%llu expected)", sb,
+        (unsigned long long)cap);
+  for (int i = 0; ok && i < 8; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, 0, i < 7 ? big : last, 0);
+  ok = ok && !tgc_send_req(fd, CMD_MMIO_READ, 1, 0, 8192, 0) && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0);
+  CHECK(ok, "reads filling the client's socket to 2000 bytes short, an 8 KB read and a RESET sent, nothing read");
+  CHECK(wait_log(g_mlog, "mock: served 10", 5000), "the server answered all ten");
+  usleep(300000);
+  CHECK(count_lines(g_ilog, RST) == 0, "the RESET's reply is held while the 8 KB before it waits for room");
+  if (term) {
+    kill(g_ip.pid, SIGTERM);
+    int st = 0;
+    CHECK(tgc_wait_exit(&g_ip, 5000, &st), "icudad exits on SIGTERM");
+  } else if (fd >= 0) {
+    close(fd);
+    fd = -1;
+  }
+  const char *want = term ? "client 1: " RST " -> ok (status 0), not delivered (icudad stopping) after " : "client 1: " RST " -> ok (status 0), not delivered (client gone) after ";
+  CHECK(wait_log(g_ilog, want, 3000), "the log says the answered RESET was not delivered because %s", term ? "icudad was stopping" : "the client was gone");
+  usleep(100000);
+  CHECK(count_lines(g_ilog, RST) == 1, "exactly one line");
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_held_term(void) { reset_behind_full(1); }
+static void c_reset_joblog_held_gone(void) { reset_behind_full(0); }
+static void c_reset_joblog_unsent_batch(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=eof", "MOCK_TG_FAULT_AT=11", NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 10; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, 0, 1u << 20, 0);
+  ok = ok && !tgc_send_req(fd, CMD_CFG_READ, 0, 0, 4, 0);
+  CHECK(ok, "10 MB of reads nobody reads, then a config read the server dies on");
+  CHECK(wait_log(g_mlog, "mock: FAULT eof on request 11", 5000) && wait_log(g_mlog, "mock: client disconnected", 2000), "the server read all eleven and ended");
+  usleep(100000);
+  CHECK(!tgc_log_has(g_ilog, "the client is dropped"), "icudad has not noticed: its reply side waits on the full client");
+  CHECK(ok && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0), "a RESET sent after the server is gone");
+  CHECK(wait_log(g_ilog, "client 1: " RST " never sent to the server (server failed) after ", 5000),
+        "its batch failed before any byte left, and the log says it never went to the server");
+  CHECK(count_lines(g_ilog, RST) == 1, "exactly one line");
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_cold(void) {
+  putenv("COLD_FAKE_MODE=reset");
+  if (start((const char *[]){BM_ON, NULL}, NULL, "--cold-helper")) return;
+  CHECK(served_now(), "client 1 is served and leaves");
+  CHECK(wait_log(g_ilog, "cold helper session ended", 5000), "the cold helper ran its session");
+  CHECK(tgc_log_has(g_ilog, "icudad: cold helper: RESET -> ok (status 0) after "), "the helper's RESET is logged as the cold helper's");
+  CHECK(count_lines(g_ilog, RST) == 0 && count_lines(g_ilog, "cold helper: RESET") == 1, "and not as a client's, in exactly one line");
+  stop();
+}
+static void c_reset_joblog_unsent(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=1500", NULL}, NULL, NULL)) return;
+  int fd = client();
+  int ok = fd >= 0;
+  for (int i = 0; ok && i < 192; i++) ok = !tgc_send_req(fd, CMD_MMIO_READ, 1, (uint64_t)i << 8, 4, 0);
+  ok = ok && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0);
+  CHECK(ok, "192 reads to a slow server, then a RESET that waits for room in icudad");
+  usleep(300000);
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 5000, &st), "icudad exits on SIGTERM");
+  CHECK(tgc_log_has(g_ilog, "client 1: " RST " never sent to the server (icudad stopping) after "), "the log says the RESET never went to the server");
+  CHECK(count_lines(g_ilog, RST) == 1, "exactly one line");
+  char seen[32];
+  snprintf(seen, sizeof(seen), "mock: req cmd=%u ", CMD_RESET);
+  CHECK(count_lines(g_mlog, "mock: req cmd=") >= 192 && !tgc_log_has(g_mlog, seen), "and the server saw the reads but no RESET");
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_term(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=stall", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=1500", NULL}, NULL, NULL)) return;
+  int fd = client();
+  CHECK(fd >= 0 && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0), "a RESET sent to a slow server");
+  usleep(150000);
+  kill(g_ip.pid, SIGTERM);
+  int st = 0;
+  CHECK(tgc_wait_exit(&g_ip, 5000, &st), "icudad exits on SIGTERM");
+  CHECK(tgc_log_has(g_ilog, "client 1: " RST " not delivered (icudad stopping) after "), "the log says the RESET was not delivered because icudad was stopping");
+  double ms = line_ms(g_ilog, RST);
+  CHECK(ms >= 100 && ms < 10000 && count_lines(g_ilog, RST) == 1, "exactly one line, with a plausible elapsed time (%.1f ms)", ms);
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_dead(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=eof", "MOCK_TG_FAULT_AT=1", NULL}, NULL, NULL)) return;
+  int fd = client();
+  CHECK(fd >= 0 && !tgc_send_req(fd, CMD_RESET, 0, 0, 0, 0), "a RESET sent to a server that dies on it");
+  CHECK(wait_log(g_ilog, "client 1: " RST " not delivered (server failed) after ", 3000), "the log says the RESET was not delivered because the server failed");
+  CHECK(count_lines(g_ilog, RST) == 1, "exactly one line");
   if (fd >= 0) close(fd);
   stop();
 }
@@ -1095,6 +1288,17 @@ static const tcase_t CASES[] = {
   {"hup_wedged", c_hup_wedged, RED, "SIGHUP while WEDGED"},
   {"term_wedged_backoff", c_term_wedged_backoff, RED, "SIGTERM while WEDGED in a long backoff"},
   {"pipe_order", c_pipe_order, GREEN, "phase 0 pipelines in order too"},
+  {"reset_joblog", c_reset_joblog, RED, "a client RESET is in icudad's log"},
+  {"reset_joblog_err", c_reset_joblog_err, RED, "a refused client RESET is in icudad's log with the status"},
+  {"reset_joblog_burst", c_reset_joblog_burst, RED, "a pipelined client RESET is in icudad's log"},
+  {"reset_joblog_gone", c_reset_joblog_gone, RED, "a RESET whose client left is in icudad's log as not delivered"},
+  {"reset_joblog_term", c_reset_joblog_term, RED, "a RESET owed at SIGTERM is in icudad's log as not delivered"},
+  {"reset_joblog_dead", c_reset_joblog_dead, RED, "a RESET the server dies on is in icudad's log as not delivered"},
+  {"reset_joblog_held_term", c_reset_joblog_held_term, RED, "an answered RESET held behind a full client socket at SIGTERM: icudad stopping"},
+  {"reset_joblog_held_gone", c_reset_joblog_held_gone, RED, "an answered RESET held behind a full client socket, client leaves: client gone"},
+  {"reset_joblog_unsent", c_reset_joblog_unsent, RED, "a RESET still waiting for room at SIGTERM: never sent to the server"},
+  {"reset_joblog_unsent_batch", c_reset_joblog_unsent_batch, RED, "a RESET whose batch fails before any byte leaves: never sent to the server"},
+  {"reset_joblog_cold", c_reset_joblog_cold, RED, "the cold helper's RESET is logged as the cold helper's, not the last client's"},
   {"pipe_eof_next", c_pipe_eof_next, RED, "a pipelined client leaves; the next gets only its own"},
   {"pipe_half_close", c_pipe_half_close, GREEN, "phase 0 answers after a half-close too"},
   {"pipe_drain_clear", c_pipe_drain_clear, RED, "a lot owed at the end: drained before the clear"},
@@ -1162,6 +1366,9 @@ int main(int argc, char **argv) {
   int nsel = 0;
   const char *sel[64];
   snprintf(g_mock, sizeof(g_mock), "%s/mock_tg", argv[1]);
+  snprintf(g_cold, sizeof(g_cold), "%s/cold-fake", argv[1]);
+  char abs_cold[PATH_MAX];
+  if (realpath(g_cold, abs_cold)) snprintf(g_cold, sizeof(g_cold), "%s", abs_cold);
   snprintf(g_icudad, sizeof(g_icudad), "%s/icudad", argv[1]);
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "--old") && i + 1 < argc) { g_old = 1; snprintf(g_icudad, sizeof(g_icudad), "%s", argv[++i]); }

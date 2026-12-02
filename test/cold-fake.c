@@ -15,6 +15,7 @@ int main(int argc, char **argv) {
   if (tgc_rpc(fd, CMD_CFG_WRITE, 0, TG_PCI_COMMAND, 2, 6, NULL, 0, &r, NULL, 0, NULL, NULL)) return 3;
   fprintf(stderr, "cold-fake: wrote bus master on (%s)\n", mode);
 
+  if (!strcmp(mode, "reset") && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, NULL, 0, NULL, NULL)) return 4;
   if (!strcmp(mode, "hang")) { sleep(4); return 0; }
   if (!strcmp(mode, "crash")) return 17;
   return 0;
