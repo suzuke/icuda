@@ -121,9 +121,10 @@ macuda checkout runs a model.
   CPU (support.md). Tensor unlock was measured on this card with macuda on
   2026-11-18 (FP16 GEMM 1.45x at 4096³, 1.44x at 8192³, 1.10x at 2048³); its port here (`TENSOR_UNLOCK=1`) ran on the card on
   2026-12-01 and reproduced it: 1.090x / 1.459x / 1.450x at 2048³ / 4096³ / 8192³, 14 steps valid, no fault lines
-  ([audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md)). Open: the stock `SS0` read (`0x71000104`) differs
-  from macuda's `0x51000104` after a power cycle, cause unknown; the client-issued RESET is not in icudad's joblog;
-  the human review above.
+  ([audit/tensor-unlock-audit.md](audit/tensor-unlock-audit.md)). The stock `SS0` difference is closed: macuda's own
+  2026-11-18 logs show both `0x51000104` and `0x71000104` before firing on a power-cycled card, so bit 29 varies in the
+  stock state. A client-issued RESET is now in icudad's joblog (`icudad: client N: client-issued RESET -> ok (status 0)
+  after X ms`, or `-> error (status S) after X ms`). Open: the human review above.
   `shim/docs/api-coverage.md` lists 88 entry points (44 complete, 36 partial, 8 stub) but not which program needs
   which, so each new program starts with an offline link and coverage run.
   Coverage read 2026-11-25 for `llama-server` and `test-backend-ops` (by reading source and symbols; nothing run):

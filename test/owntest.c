@@ -566,6 +566,31 @@ static void c_pipe_order(void) {
   stop();
 }
 
+static void c_reset_joblog(void) {
+  if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
+  int fd = client();
+  tg_resp_t r;
+  int ok = fd >= 0 && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, NULL, 0, NULL, NULL) == 0;
+  CHECK(ok, "the client's RESET is answered ok");
+  CHECK(wait_log(g_ilog, "client 1: client-issued RESET -> ok (status 0) after ", 1000), "icudad's log says client 1's RESET was answered ok");
+  CHECK(count_lines(g_ilog, "client-issued RESET") == 1, "one RESET, one line");
+  CHECK(tgc_log_has(g_ilog, " ms") && cfg_read0(fd) && count_lines(g_ilog, "client-issued RESET") == 1, "other commands add no RESET line");
+  if (fd >= 0) close(fd);
+  stop();
+}
+static void c_reset_joblog_err(void) {
+  if (start((const char *[]){BM_ON, "MOCK_TG_FAULT=longerr", "MOCK_TG_FAULT_AT=1", "MOCK_TG_FAULT_ARG=40", NULL}, NULL, NULL)) return;
+  int fd = client();
+  tg_resp_t r;
+  char m[64];
+  size_t tl = 0;
+  int ok = fd >= 0 && tgc_rpc(fd, CMD_RESET, 0, 0, 0, 0, NULL, 0, &r, m, sizeof(m), &tl, NULL) == 1;
+  CHECK(ok, "the client's RESET is refused by the server");
+  CHECK(wait_log(g_ilog, "client 1: client-issued RESET -> error (status 1) after ", 1000), "icudad's log carries the server's status");
+  if (fd >= 0) close(fd);
+  stop();
+}
+
 static void c_pipe_eof_next(void) {
   if (start((const char *[]){BM_ON, NULL}, NULL, NULL)) return;
   int a = client();
@@ -1095,6 +1120,8 @@ static const tcase_t CASES[] = {
   {"hup_wedged", c_hup_wedged, RED, "SIGHUP while WEDGED"},
   {"term_wedged_backoff", c_term_wedged_backoff, RED, "SIGTERM while WEDGED in a long backoff"},
   {"pipe_order", c_pipe_order, GREEN, "phase 0 pipelines in order too"},
+  {"reset_joblog", c_reset_joblog, RED, "a client RESET is in icudad's log"},
+  {"reset_joblog_err", c_reset_joblog_err, RED, "a refused client RESET is in icudad's log with the status"},
   {"pipe_eof_next", c_pipe_eof_next, RED, "a pipelined client leaves; the next gets only its own"},
   {"pipe_half_close", c_pipe_half_close, GREEN, "phase 0 answers after a half-close too"},
   {"pipe_drain_clear", c_pipe_drain_clear, RED, "a lot owed at the end: drained before the clear"},

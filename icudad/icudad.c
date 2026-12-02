@@ -452,7 +452,7 @@ static int grow(uint8_t **b, size_t *cap, size_t need) {
 #define TICK_MS 20
 _Static_assert(OWED_LIMIT + TG_BATCH_N <= TG_OWED_MAX, "the engine's owed queue holds a full pipeline");
 enum { I_UP = 1, I_LOCAL };
-static struct item { uint8_t kind, cmd; uint64_t rlen, cap, budget, deadline, t_in, t_q; } g_q[QMAX];
+static struct item { uint8_t kind, cmd; uint64_t rlen, cap, budget, deadline, t_in, t_q, t_rst; } g_q[QMAX];
 static _Atomic unsigned g_qh, g_qt;
 static _Atomic uint64_t g_up_in, g_up_out, g_bytes_in, g_bytes_out;
 static _Atomic int g_r_end;
@@ -536,6 +536,14 @@ static void replied(void) {
 }
 
 
+static void reset_answered(const struct item *it, const tg_resp_t *r) {
+  if (it->kind != I_UP || it->cmd != CMD_RESET) return;
+  if (r->status == 0)
+    say("client %u: client-issued RESET -> ok (status 0) after %.1f ms", g_session, ms_since(it->t_rst));
+  else
+    say("client %u: client-issued RESET -> error (status %u) after %.1f ms", g_session, r->status, ms_since(it->t_rst));
+}
+
 static int deliver_one(int cfd, size_t *took) {
   struct item it = g_q[atomic_load_explicit(&g_qh, memory_order_relaxed) % QMAX];
   *took = 0;
@@ -555,6 +563,7 @@ static int deliver_one(int cfd, size_t *took) {
   if (g_stats) g_cur.in = it.t_in, g_cur.q = it.t_q, g_cur.rep = tg_now_ns(), g_cur.on = 1;
   consumed(&it, 1);
   *took = sizeof(r) + tl;
+  reset_answered(&it, &r);
   if (q.cmd == CMD_MAP_SYSMEM_FD)
     say("MAP_SYSMEM_FD -> status %u, %llu bytes, index %llu", r.status, (unsigned long long)r.resp0, (unsigned long long)r.resp1);
   int refused = tg_conn_state(&g_up, NULL, 0) == TG_CONN_CLOSED;
@@ -595,6 +604,7 @@ static int burst(int cfd) {
       return -R_INTERNAL;
     }
     consumed(it, 0);
+    reset_answered(it, &out[i].r);
     replied();
     int rc = out_reply(cfd, &out[i].r, out[i].tail, out[i].tail_len, -1);
     if (rc) { room_made(); return -rc; }
@@ -724,7 +734,8 @@ static void q_push(uint8_t kind, uint8_t cmd, uint64_t rlen, uint64_t cap, uint6
   unsigned t = atomic_load_explicit(&g_qt, memory_order_relaxed);
   uint64_t deadline = tg_deadline_ms(g_up_ms);
   g_q[t % QMAX] = (struct item){.kind = kind, .cmd = cmd, .rlen = rlen, .cap = cap, .budget = budget, .deadline = deadline,
-                                .t_in = g_t_in, .t_q = deadline - g_up_ms * 1000000u};
+                                .t_in = g_t_in, .t_q = deadline - g_up_ms * 1000000u,
+                                .t_rst = kind == I_UP && cmd == CMD_RESET ? tg_now_ns() : 0};
   if (kind == I_UP) {
     atomic_fetch_add(&g_up_in, 1);
     atomic_fetch_add(&g_bytes_in, budget);
