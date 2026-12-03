@@ -207,14 +207,22 @@ test-own-crash: all
 	bash test/own-crash-test.sh $(B)
 
 OWN_PREV := c9bf8b1
-OWN_RED := term_wedged_cut readonly_wedged_cut reply_side_end recycle_defer recycle_confirm recycle_queued_refuse recycle_queued_term confirm_start reset_joblog reset_joblog_err reset_joblog_burst reset_joblog_gone reset_joblog_term reset_joblog_dead reset_joblog_held_term reset_joblog_held_gone reset_joblog_unsent reset_joblog_unsent_batch reset_joblog_cold
+OWN_RED := term_wedged_cut readonly_wedged_cut reply_side_end recycle_defer recycle_confirm recycle_queued_refuse recycle_queued_term confirm_start reset_joblog reset_joblog_err reset_joblog_burst reset_joblog_gone reset_joblog_term reset_joblog_dead reset_joblog_held_term reset_joblog_held_gone reset_joblog_unsent reset_joblog_unsent_batch
+OWN_COLD_PREV := cd38c00
+OWN_COLD_RED := reset_joblog_cold
 $(B)/icudad-prev: | $(B)
 	rm -rf $(B)/icudad-prev.src && mkdir -p $(B)/icudad-prev.src/icudad $(B)/icudad-prev.src/common
 	git show $(OWN_PREV):icudad/icudad.c > $(B)/icudad-prev.src/icudad/icudad.c
 	for f in tg.c tg.h tg_conn.c tg_conn.h; do git show $(OWN_PREV):common/$$f > $(B)/icudad-prev.src/common/$$f; done
 	$(CC) $(CFLAGS) -o $@ $(B)/icudad-prev.src/icudad/icudad.c $(B)/icudad-prev.src/common/tg_conn.c $(B)/icudad-prev.src/common/tg.c
-test-red-own: $(B)/mock_tg $(B)/owntest $(B)/icudad-prev
+$(B)/icudad-cold-prev: | $(B)
+	rm -rf $(B)/icudad-cold-prev.src && mkdir -p $(B)/icudad-cold-prev.src/icudad $(B)/icudad-cold-prev.src/common
+	git show $(OWN_COLD_PREV):icudad/icudad.c > $(B)/icudad-cold-prev.src/icudad/icudad.c
+	for f in tg.c tg.h tg_conn.c tg_conn.h; do git show $(OWN_COLD_PREV):common/$$f > $(B)/icudad-cold-prev.src/common/$$f; done
+	$(CC) $(CFLAGS) -o $@ $(B)/icudad-cold-prev.src/icudad/icudad.c $(B)/icudad-cold-prev.src/common/tg_conn.c $(B)/icudad-cold-prev.src/common/tg.c
+test-red-own: $(B)/mock_tg $(B)/owntest $(B)/cold-fake $(B)/icudad-prev $(B)/icudad-cold-prev
 	$(B)/owntest $(B) --old $(B)/icudad-prev $(OWN_RED)
+	$(B)/owntest $(B) --old $(B)/icudad-cold-prev $(OWN_COLD_RED)
 .PHONY: test-bmclear test-install test-own-crash test-red-own
 
 
@@ -425,12 +433,13 @@ test-tsan: verify-driver-fixtures
 	TINYNV_SOCKET= TSAN_OPTIONS=halt_on_error=1 $(BT)/drv/test_null_threads "$(DRIVER_FIXTURE_DIR)/spike/vecadd.sm86.cubin" unload 2>$(BT)/null_threads_unload.log
 
 
-	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/icudad $(BT)/owntest
+	$(MAKE) B=$(BT) CFLAGS="-O1 -g -Wall -Wextra -Werror -std=c11 -D_DARWIN_C_SOURCE -fsanitize=thread" $(BT)/icudad $(BT)/owntest $(BT)/cold-fake
 	@d=$$(mktemp -d $(abspath $(BT))/tsan.XXXXXX) && echo "test-tsan: icudad's reports go to $$d" && \
 	TSAN_OPTIONS=log_path=$$d/tsan:halt_on_error=1 $(BT)/owntest $(BT) pipe_order pipe_eof_next pipe_half_close pipe_drain_clear \
 	  pipe_fault_fd pipe_fault_badstatus pipe_fault_mmiolen pipe_fault_stall eof_owed kill_mid_message drain_stall sigterm \
 	  sig_hup sig_trap hup_wedged term_wedged_backoff dma_recycle term_wedged_cut reply_side_end recycle_confirm recycle_defer \
-	  recycle_queued_refuse stats stats_off && \
+	  recycle_queued_refuse stats stats_off reset_joblog reset_joblog_err reset_joblog_burst reset_joblog_gone reset_joblog_term \
+  reset_joblog_dead reset_joblog_held_term reset_joblog_held_gone reset_joblog_unsent reset_joblog_unsent_batch reset_joblog_cold && \
 	if [ -n "$$(ls -A $$d)" ]; then echo "test-tsan: ThreadSanitizer reports:"; cat $$d/*; exit 1; fi && \
 	echo "test-tsan: no ThreadSanitizer report from icudad"
 	$(MAKE) --no-print-directory test-shim-tsan
